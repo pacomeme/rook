@@ -45,8 +45,13 @@ superseded PR runs are cancelled.
 The lightweight path applies only to PRs changing `.md` files outside
 `.github/` and `release/notes/`. The comparison includes both paths of a
 rename. Every merge group, `main` push and manual run requires all platforms,
-including `Metal capture and DMG` on GitHub's `macos-26` runner. If a PR
+including `Metal capture and DMG` on Blacksmith's `blacksmith-6vcpu-macos-15`
+runner. Linux, Windows and Pages use GitHub-hosted runners. If a PR
 predates the `Rook CI` check, update it with `main` after the workflow lands.
+
+Full builds require the Blacksmith GitHub App to have access to the repository
+and consume Blacksmith minutes. Keep the Mac runner label in sync with
+[actionlint's allowlist](../.github/actionlint.yaml).
 
 ## GitHub Pages
 
