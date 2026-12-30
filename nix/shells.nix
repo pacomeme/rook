@@ -20,6 +20,8 @@ let
       pkgs.gnumake
       node
       pkgs.esbuild
+      pkgs.zip
+      pkgs.unzip
       oraclePython
     ];
     BLOOD_CC = if isDarwin then "${macClang}/bin/clang" else "${llvm.clang}/bin/clang";
@@ -28,8 +30,7 @@ let
       if isDarwin then "${pkgs.stdenv.cc.cc}/bin/clang" else "${llvm.clang-unwrapped}/bin/clang";
     BLOOD_WASM_LD = "${llvm.lld}/bin/wasm-ld";
     BLOOD_GIT = "${pkgs.gitMinimal}/bin/git";
-    BLOOD_LIBLLVM =
-      "${llvm.libllvm.lib}/lib/" + (if isDarwin then "libLLVM.dylib" else "libLLVM.so");
+    BLOOD_LIBLLVM = "${llvm.libllvm.lib}/lib/" + (if isDarwin then "libLLVM.dylib" else "libLLVM.so");
     BLOOD_STD_STORE = stdStore;
     BLOOD_TOOLCHAIN_AUTO = "0";
   };
@@ -49,7 +50,13 @@ in
       oraclePython
     ];
   };
-  release = pkgs.mkShellNoCC { packages = [ node ]; };
+  release = pkgs.mkShellNoCC {
+    packages = [
+      node
+      pkgs.zip
+      pkgs.unzip
+    ];
+  };
 }
 // pkgs.lib.optionalAttrs isDarwin {
   default = webShell;

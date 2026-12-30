@@ -1,18 +1,20 @@
 // Exercise the release lifecycle with a local GitHub API fixture, without credentials.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { packages } from '../web/downloads.mjs';
 import { buildIdentity } from './identity.mjs';
-import { candidate, checkRun, promote, smoke } from './github.mjs';
+import { candidate, candidateArtifact, checkRun, extractCandidate, promote, smoke } from './github.mjs';
 
 const commit = 'a'.repeat(40);
 const workflow = { id: 42, path: '.github/workflows/build.yml' };
 const run = {
-  workflow_id: workflow.id, head_repository: { full_name: 'pacomeme/rook' },
+  id: 9, workflow_id: workflow.id, path: workflow.path, repository: { id: 7, full_name: 'pacomeme/rook' },
+  head_repository: { id: 7, full_name: 'pacomeme/rook' },
   head_sha: commit, head_branch: 'main', event: 'push', status: 'completed', conclusion: 'success',
 };
 
@@ -66,11 +68,57 @@ test('only the exact successful main push for build.yml is eligible', () => {
   checkRun(workflow, run, commit);
   for (const change of [
     { event: 'pull_request' }, { event: 'workflow_dispatch' }, { workflow_id: 0 },
+    { path: '.github/workflows/other.yml' }, { repository: { full_name: 'fork/rook' } },
     { head_branch: 'other' }, { head_repository: { full_name: 'fork/rook' } },
     { head_sha: 'b'.repeat(40) }, { conclusion: 'failure' }, { status: 'queued' },
   ]) {
     assert.throws(() => checkRun(workflow, { ...run, ...change }, commit), /successful build/);
   }
+});
+
+test('candidate artifact requires the exact run, source and a SHA-256 digest', async () => {
+  const artifact = {
+    id: 11, name: 'candidate', expired: false, digest: `sha256:${'f'.repeat(64)}`,
+    workflow_run: { id: 9, head_sha: commit, head_branch: 'main', repository_id: 7, head_repository_id: 7 },
+  };
+  let current = artifact;
+  const request = path => {
+    if (path === '/actions/workflows/build.yml') return workflow;
+    if (path === '/actions/runs/9') return run;
+    if (path === '/actions/runs/9/artifacts?name=candidate&per_page=100') {
+      return { total_count: 1, artifacts: [current] };
+    }
+    assert.fail(`Unexpected request: ${path}`);
+  };
+  assert.deepEqual(await candidateArtifact('9', commit, request), { id: 11, digest: artifact.digest });
+  for (const change of [
+    { digest: null }, { digest: 'sha256:bad' }, { expired: true },
+    { workflow_run: { ...artifact.workflow_run, head_sha: 'b'.repeat(40) } },
+    { workflow_run: { ...artifact.workflow_run, repository_id: 8 } },
+    { workflow_run: { ...artifact.workflow_run, id: 10 } },
+  ]) {
+    current = { ...artifact, ...change };
+    await assert.rejects(candidateArtifact('9', commit, request), /artifact provenance or digest/);
+  }
+});
+
+test('candidate archive is hashed before extraction', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'rook-archive-'));
+  t.after(() => rmSync(root, { recursive: true }));
+  const source = join(root, 'source');
+  const downloads = join(root, 'downloads');
+  const destination = join(root, 'destination');
+  mkdirSync(source);
+  mkdirSync(downloads);
+  for (const name of ['Rook.html', ...Object.keys(packages), 'manifest.json']) {
+    writeFileSync(join(source, name), name);
+  }
+  const archive = join(downloads, 'candidate.zip');
+  execFileSync('zip', ['-q', archive, ...readdirSync(source)], { cwd: source });
+  const hash = `sha256:${createHash('sha256').update(readFileSync(archive)).digest('hex')}`;
+  await assert.rejects(extractCandidate(downloads, `sha256:${'0'.repeat(64)}`, destination), /digest mismatch/);
+  await extractCandidate(downloads, hash, destination);
+  assert.equal(readFileSync(join(destination, 'Rook.html'), 'utf8'), 'Rook.html');
 });
 
 test('the offline smoke test works with a released engine that has no save exports', async () => {
