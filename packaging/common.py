@@ -2,6 +2,7 @@
 
 import filecmp
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -18,6 +19,14 @@ class PackageError(Exception):
 def require(condition, message):
     if not condition:
         raise PackageError(message)
+
+
+def build_info(directory, version, env):
+    commit = env.get("GITHUB_SHA")
+    if commit is None:
+        return
+    require(re.fullmatch("[0-9a-f]{40}", commit), "invalid GITHUB_SHA")
+    (directory / "BUILD.txt").write_text(f"Rook {version} {commit}\n", encoding="ascii")
 
 
 def run(*args, cwd=ROOT, env=None, capture=False, timeout=900):

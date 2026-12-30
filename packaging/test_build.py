@@ -5,12 +5,23 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from common import PackageError, check_payload
+from common import PackageError, build_info, check_payload
 
 from build import ARTIFACTS, deliver, host_target, package_version, pe_header
 
 
 class PackageTests(unittest.TestCase):
+    def test_ci_packages_identify_the_exact_commit(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            folder = Path(scratch)
+            commit = "a" * 40
+            build_info(folder, "1.2.3", {"GITHUB_SHA": commit})
+            self.assertEqual(
+                (folder / "BUILD.txt").read_text(), f"Rook 1.2.3 {commit}\n"
+            )
+            with self.assertRaisesRegex(PackageError, "invalid GITHUB_SHA"):
+                build_info(folder, "1.2.3", {"GITHUB_SHA": "main"})
+
     def test_supported_hosts_are_native(self):
         self.assertEqual(host_target("Darwin", "arm64"), "macOS")
         self.assertEqual(host_target("Windows", "AMD64"), "Windows")

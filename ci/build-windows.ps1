@@ -43,3 +43,10 @@ $actual = (Get-FileHash -LiteralPath (Join-Path $installed 'Rook.exe')).Hash
 if ($actual -ne $portable) {
     throw "Installed Rook.exe has SHA-256 $actual; the portable Rook.exe has SHA-256 $portable."
 }
+if ($env:GITHUB_SHA) {
+    $build = Get-Content -Raw -LiteralPath (Join-Path $installed 'BUILD.txt')
+    if ($build.Trim() -ne (Get-Content -Raw -LiteralPath (Join-Path $unpacked 'Rook\BUILD.txt')).Trim() -or
+        -not $build.Trim().EndsWith(" $env:GITHUB_SHA")) {
+        throw 'Installed build identity differs from the verified commit.'
+    }
+}

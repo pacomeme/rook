@@ -4,6 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { downloadsModule } from './downloads.mjs';
+import { buildIdentity } from '../release/identity.mjs';
 
 const { ROOK_WASM_CC, BLOOD_WASM_LD, ROOK_DOWNLOADS_JSON } = process.env;
 if (!ROOK_WASM_CC || !BLOOD_WASM_LD) {
@@ -47,10 +48,11 @@ try {
   const js = execFileSync('esbuild', ['app.mjs', '--bundle', '--loader:.wasm=binary', '--minify'],
     { cwd: stage, encoding: 'utf8' });
   const css = execFileSync('esbuild', ['site/page.css', '--bundle', '--minify'], { encoding: 'utf8' });
+  const stamp = process.env.GITHUB_SHA ? `<!-- ${buildIdentity(process.env.GITHUB_SHA)} -->\n` : '';
   const page = readFileSync('site/index.html', 'utf8')
     .replace('/* styles */', () => css)
     .replace('/* script */', () => js)
-    .concat(`\n<!--\n${license}\n\n${notices}\n-->\n`);
+    .concat(`\n${stamp}<!--\n${license}\n\n${notices}\n-->\n`);
   writeFileSync('build/site/play.html', page);
   copyFileSync('build/site/play.html', 'build/Rook.html');
   console.log(`Built build/site/play.html (${Buffer.byteLength(page)} bytes)`);

@@ -15,6 +15,7 @@ from common import (
     PACKAGING,
     ROOT,
     build_executable,
+    build_info,
     check_payload,
     require,
     run,
@@ -201,7 +202,7 @@ def build_appimage(stage, appdir, tools, artifact, version, env):
     check_payload(appdir, stage / "squashfs-root")
 
 
-def linux(stage, output, names, version, env):
+def linux(stage, output, names, version, env, check):
     for name in (
         "patchelf",
         "dpkg-deb",
@@ -216,7 +217,12 @@ def linux(stage, output, names, version, env):
     fetch_tools(tools)
     appdir = stage / "Rook.AppDir"
     executable = appdir / "usr/bin/rook"
-    build_executable(executable, toolchain(tools, clang, env))
+    native = toolchain(tools, clang, env)
+    if check:
+        # The oracle and art generator link the native package, including UI.
+        run("blood", "pkg", "fetch", env=native)
+        run("make", "ci", env={**native, "LD_LIBRARY_PATH": str(tools / "lib")})
+    build_executable(executable, native)
 
     library = appdir / "usr/lib/rook/libwgpu_native.so"
     library.parent.mkdir(parents=True)
@@ -225,6 +231,7 @@ def linux(stage, output, names, version, env):
 
     docs = appdir / "usr/share/doc/rook"
     docs.mkdir(parents=True)
+    build_info(docs, version, env)
     shutil.copyfile(ROOT / "LICENSE", docs / "LICENSE")
     shutil.copyfile(ROOT / NOTICE, docs / NOTICE)
     for name in ("wgpu-native.LICENSE.APACHE", "wgpu-native.LICENSE.MIT"):
