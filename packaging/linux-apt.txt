@@ -3,6 +3,7 @@ curl
 python3
 git
 make
+time
 clang-20
 lld-20
 libclang-rt-20-dev
@@ -20,6 +21,7 @@ libvulkan1
 mesa-vulkan-drivers
 libfuse2t64
 desktop-file-utils
+file
 dpkg-dev
 binutils
 patchelf

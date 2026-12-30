@@ -6,11 +6,17 @@
   outputs =
     { nixpkgs, ... }:
     let
-      forEachSystem = nixpkgs.lib.genAttrs [ "aarch64-darwin" "x86_64-linux" ];
+      forEachSystem = nixpkgs.lib.genAttrs [
+        "aarch64-darwin"
+        "x86_64-linux"
+      ];
       node = forEachSystem (system: nixpkgs.legacyPackages.${system}.nodejs_24);
     in
     {
-      packages = forEachSystem (system: { node = node.${system}; });
+      packages = forEachSystem (system: {
+        node = node.${system};
+        linux = import ./nix/linux.nix { pkgs = nixpkgs.legacyPackages.${system}; };
+      });
       devShells = forEachSystem (
         system:
         import ./nix/shells.nix {

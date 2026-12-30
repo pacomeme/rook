@@ -234,17 +234,13 @@ jobs:
           operation: restore
           path: ${{ runner.temp }}/rook-blood-pkg
           key: blood-pkg-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.key }}-${{ hashFiles('package.lock') }}
-      - uses: ./.github/actions/linux
-        env:
-          ROOK_DOWNLOAD_CACHE: ${{ runner.temp }}/rook-downloads
-      - name: Verify the engine, AppImage and Debian package
+      - uses: ./.github/actions/nix
+      - name: Test and package on Ubuntu, then launch each package on clean Ubuntu
         env:
           ROOK_DOWNLOAD_CACHE: ${{ runner.temp }}/rook-downloads
           BLOOD_PKG_CACHE: ${{ runner.temp }}/rook-blood-pkg
           ROOK_ORACLE_DIR: ${{ runner.temp }}/rook-oracles
-        run: |
-          blood --version
-          python3 packaging/build.py --check-linux
+        run: time nix run --no-update-lock-file .#linux
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name != 'pull_request'
         with:

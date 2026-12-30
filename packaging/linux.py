@@ -272,6 +272,7 @@ def linux(stage, output, names, version, env, check):
     cache = download_cache(env)
     timing = env.get("CI") == "true"
     for name in (
+        "file",
         "patchelf",
         "dpkg-deb",
         "dpkg-shlibdeps",
