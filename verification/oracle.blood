@@ -81,56 +81,135 @@ priv fn result_name(p: rook.Position) -> str {
     }
 }
 
+priv fn check_ply(mut p: rook.Position, parts: [str], label: str) -> bool
+    needs { std.sys.Stdio }
+    fails { std.Malformed, std.Overflow } {
+    if parts.len() != 12 { fail std.Malformed { at: p.ply } }
+    let legal = p.layout.moves()
+    let expected = parts[5].split(",")
+    let context = "$label, ${parts[0]} ${parts[1]}"
+    if legal.len() != expected.len() {
+        std.sys.Stdio.eprintln("$context: move count differs")
+        return false
+    }
+    for entry in expected {
+        if !legal.contains(read_move(entry)?) {
+            std.sys.Stdio.eprintln("$context: missing $entry")
+            return false
+        }
+    }
+    let m = read_move("${parts[2]}:${parts[3]}:${parts[4]}")?
+    if !p.commit(m) || p.notation() != "${parts[0]} ${parts[1]}" {
+        std.sys.Stdio.eprintln("$context: got ${p.notation()}")
+        return false
+    }
+    let expected_state = "${parts[6]} ${parts[7]} ${parts[8]} ${parts[9]} ${parts[10]}"
+    let actual_state = snapshot(p)
+    if actual_state != expected_state {
+        std.sys.Stdio.eprintln("$context: state differs\n  expected $expected_state\n  got      $actual_state")
+        return false
+    }
+    let actual_result = result_name(p)
+    if actual_result != parts[11] {
+        std.sys.Stdio.eprintln("$context: outcome differs (expected ${parts[11]}, got $actual_result)")
+        return false
+    }
+    true
+}
+
+priv fn check_games(input: str) -> bool
+    needs { std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let p = rook.Position.opening()
+    let games: u64 = 0
+    let plies: u64 = 0
+    for line in input.lines() {
+        if line == "start" {
+            games += 1
+            p = rook.Position.opening()
+            continue
+        }
+        if !check_ply(mut p, line.split(" "), "game $games")? { return false }
+        plies += 1
+    }
+    if games != 50 || plies != 9801 {
+        std.sys.Stdio.eprintln("Incomplete oracle run: $games games, $plies plies")
+        return false
+    }
+    std.sys.Stdio.write_out("Matched legal moves, notation, state and outcomes at $plies plies in $games games.\n")?
+    true
+}
+
+priv fn check_claim(mut p: rook.Position, parts: [str], name: str) -> bool
+    needs { std.sys.Stdio }
+    fails { std.Malformed, std.Overflow } {
+    if parts.len() < 3 { fail std.Malformed { at: p.ply } }
+    let intended: Option<rook.Move> = .None
+    if parts[2] != "current" {
+        if p.claimable(.None).is_some() {
+            std.sys.Stdio.eprintln("$name: a claim without declaring a move was available")
+            return false
+        }
+        // The oracle lists every witness for the menu; the direct API can use the first.
+        let witness = parts[2].split("=")
+        if witness.len() != 2 { fail std.Malformed { at: p.ply } }
+        intended = .Some(read_move(witness[0])?)
+    }
+    let before = p.clone()
+    let accepted = p.claim(intended)
+    let actual = result_name(p)
+    if !accepted || actual != parts[1] {
+        std.sys.Stdio.eprintln("$name: expected claim for ${parts[1]} via ${parts[2]}, got $actual")
+        return false
+    }
+    if p.layout != before.layout || p.ply != before.ply || p.last != before.last ||
+        p.quiet != before.quiet || p.history != before.history || p.scoresheet != before.scoresheet ||
+        p.check != before.check {
+        std.sys.Stdio.eprintln("$name: claiming modified the position or move history")
+        return false
+    }
+    true
+}
+
+priv fn check_draw(input: str, name: str, plies: u64) -> bool
+    needs { std.sys.Stdio }
+    fails { std.Malformed, std.Overflow } {
+    let lines = input.lines()
+    if lines.is_empty() || lines[0] != name {
+        std.sys.Stdio.eprintln("Missing draw scenario: $name")
+        return false
+    }
+    let p = rook.Position.opening()
+    for i in 1..lines.len() {
+        let parts = lines[i].split(" ")
+        if parts[0] == "claim" {
+            if !check_claim(mut p, parts, name)? { return false }
+        } else if !check_ply(mut p, parts, name)? { return false }
+    }
+    if p.ply != plies || p.outcome == .Playing {
+        std.sys.Stdio.eprintln("$name: expected terminal position after $plies plies, got ${p.ply} plies (${result_name(p)})")
+        return false
+    }
+    true
+}
+
 pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow } {
     provide { std.sys.SystemStdio } {
         let input = std.sys.Stdio.read_all_bytes(16000000)?.to_str()?
-        let p = rook.Position.opening()
-        let games: u64 = 0
-        let plies: u64 = 0
-        for line in input.lines() {
-            if line == "start" {
-                games += 1
-                p = rook.Position.opening()
-                continue
-            }
-            let parts = line.split(" ")
-            if parts.len() != 12 { fail std.Malformed { at: plies } }
-            let legal = p.layout.moves()
-            let expected = parts[5].split(",")
-            let context = "game $games, ${parts[0]} ${parts[1]}"
-            if legal.len() != expected.len() {
-                std.sys.Stdio.eprintln("$context: move count differs")
-                return 1
-            }
-            for entry in expected {
-                if !legal.contains(read_move(entry)?) {
-                    std.sys.Stdio.eprintln("$context: missing $entry")
-                    return 1
-                }
-            }
-            let m = read_move("${parts[2]}:${parts[3]}:${parts[4]}")?
-            if !p.commit(m) || p.notation() != "${parts[0]} ${parts[1]}" {
-                std.sys.Stdio.eprintln("$context: got ${p.notation()}")
-                return 1
-            }
-            let expected_state = "${parts[6]} ${parts[7]} ${parts[8]} ${parts[9]} ${parts[10]}"
-            let actual_state = snapshot(p)
-            if actual_state != expected_state {
-                std.sys.Stdio.eprintln("$context: state differs\n  expected $expected_state\n  got      $actual_state")
-                return 1
-            }
-            let actual_result = result_name(p)
-            if actual_result != parts[11] {
-                std.sys.Stdio.eprintln("$context: outcome differs (expected ${parts[11]}, got $actual_result)")
-                return 1
-            }
-            plies += 1
-        }
-        if games != 50 || plies != 9801 {
-            std.sys.Stdio.eprintln("Incomplete oracle run: $games games, $plies plies")
+        let blocks = input.trim_end().split("\n\n")
+        let draws = [("intended-threefold", 7u64), ("automatic-fivefold", 16),
+            ("intended-fifty-at-99", 104), ("current-fifty-at-100", 105),
+            ("automatic-seventyfive-at-150", 155), ("mate-precedes-seventyfive", 155)]
+        if blocks.len() != draws.len() + 1 {
+            std.sys.Stdio.eprintln("Expected a game corpus and ${draws.len()} draw scenarios, got ${blocks.len()} blocks")
             return 1
         }
-        std.sys.Stdio.write_out("Matched legal moves, notation, state and outcomes at $plies plies in $games games.\n")?
+        if !check_games(blocks[0])? { return 1 }
+        for i in 0..draws.len() {
+            let (name, plies) = draws[i]
+            if !check_draw(blocks[i + 1], name, plies)? { return 1 }
+        }
+        std.sys.Stdio.write_out("Matched ${draws.len()} draw scenarios, including claims without committing a move.\n")?
         0
     }
 }
