@@ -139,7 +139,7 @@ async function prepare(mode, commit, env) {
     rmSync(metadata);
     mkdirSync(join(stage, 'pages'));
     const page = join(stage, 'pages', 'index.html');
-    copyFileSync('build/site/index.html', page);
+    copyFileSync('build/Rook.html', page);
     const html = await fileRecord(page, maxPageBytes);
     const manifest = { mode, commit, version, destination, html, artifacts, verification };
     writeFileSync(join(stage, manifestName), `${JSON.stringify(manifest, null, 2)}\n`);

@@ -17,9 +17,30 @@ async function opening(t, opponent) {
 
 test('the page contains the tested engine and needs no Wasm imports', () => {
   assert.deepEqual(WebAssembly.Module.imports(new WebAssembly.Module(bytes)), []);
-  const page = readFileSync('build/site/index.html', 'utf8');
+  const page = readFileSync('build/site/play.html', 'utf8');
   assert.ok(page.includes(bytes.toString('base64')));
+  assert.ok(page.includes(readFileSync('LICENSE', 'utf8').trim()));
+  assert.equal(page, readFileSync('build/Rook.html', 'utf8'));
   assert.doesNotMatch(page, /<script[^>]*\bsrc=|rel="stylesheet"/i);
+});
+
+test('Pages links resolve under the repository path and the download is the tested game', () => {
+  const home = readFileSync('build/site/index.html', 'utf8');
+  assert.match(home, /class="save" href="play\.html" download="Rook\.html"/);
+  const size = readFileSync('build/Rook.html').length;
+  assert.ok(home.includes(`${Math.ceil(size / 1000)} KB`));
+  assert.ok(home.includes(bytes.toString('base64')));
+  assert.match(home, /id="board"/);
+  assert.doesNotMatch(home, /\{\{\w+\}\}/);
+  for (const [, path] of home.split('<script>')[0].matchAll(/\b(?:src|href)="([^"]+)"/g)) {
+    if (path.startsWith('https:') || path.startsWith('data:')) continue;
+    if (path.startsWith('#')) {
+      assert.ok(home.includes(`id="${path.slice(1)}"`), `Missing target ${path}`);
+      continue;
+    }
+    assert.ok(new URL(path, 'https://example.org/rook/').href.startsWith('https://example.org/rook/'), path);
+    assert.ok(readFileSync(`build/site/${path}`).length, path);
+  }
 });
 
 test('launch, rejected moves, interrupted reply and restart', async t => {

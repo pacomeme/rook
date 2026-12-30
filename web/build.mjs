@@ -1,4 +1,4 @@
-// Build a single page that works on a static host and directly from disk.
+// The homepage and the offline file share one board and engine.
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -18,6 +18,8 @@ if (!existsSync(noticePath)) {
 }
 const notices = readFileSync(noticePath, 'utf8').trimEnd().replace(/-{2,}/g, (hyphens) => [...hyphens].join(' '));
 if (!notices) throw Error('THIRD-PARTY-NOTICES.txt must not be empty.');
+const license = readFileSync('LICENSE', 'utf8').trimEnd();
+if (!license) throw Error('LICENSE must not be empty.');
 
 // Keep the Mac UI and its native FFI out of the freestanding Wasm package.
 const stage = mkdtempSync(join(tmpdir(), 'rook-web-'));
@@ -48,10 +50,25 @@ try {
   const page = readFileSync('site/index.html', 'utf8')
     .replace('/* styles */', () => css)
     .replace('/* script */', () => js)
-    .concat(`\n<!--\n${notices}\n-->\n`);
-  writeFileSync('build/site/index.html', page);
-  copyFileSync('build/site/index.html', 'build/Rook.html');
-  console.log(`Built build/site/index.html (${Buffer.byteLength(page)} bytes)`);
+    .concat(`\n<!--\n${license}\n\n${notices}\n-->\n`);
+  writeFileSync('build/site/play.html', page);
+  copyFileSync('build/site/play.html', 'build/Rook.html');
+  console.log(`Built build/site/play.html (${Buffer.byteLength(page)} bytes)`);
+  const layout = readFileSync('site/home.html', 'utf8')
+    .replace('{{size}}', `${Math.ceil(Buffer.byteLength(page) / 1000)} KB`);
+  const [intro, details] = layout.split('<!-- board -->');
+  if (!details) throw Error('Missing board slot in site/home.html');
+  const home = page
+    .replace('<!-- homepage head -->', `<link rel="stylesheet" href="home.css">
+  <meta property="og:image" content="https://pacomeme.github.io/rook/rook.png">`)
+    .replace('<!-- before game -->', () => intro)
+    .replace('<!-- after game -->', () => details)
+    .replace('id="save" href=""', 'id="save" href="play.html"');
+  writeFileSync('build/site/index.html', home);
+  for (const name of ['home.css', 'graphite.webp', 'rook.png']) {
+    copyFileSync(`site/${name}`, `build/site/${name}`);
+  }
+  console.log('Built build/site/index.html');
 } finally {
   rmSync(stage, { recursive: true, force: true });
 }
