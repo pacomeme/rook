@@ -167,3 +167,130 @@ test "engine scores fivefold in the tree without treating threefold as automatic
     let terminal = Search.start(p, .Easy, std.u64.MAX)
     assert terminal.best().is_none()
 }
+
+test "engine seeded opening order is repeatable legal and varies" {
+    let p = Position.opening()
+    let a = Search.start_varied(p, .Easy, std.u64.MAX, 11)
+    let b = Search.start_varied(p, .Easy, std.u64.MAX, 11)
+    assert a.stack[0].moves == b.stack[0].moves
+    assert a.best() == b.best()
+    let different = false
+    for seed in 12..28 {
+        let other = Search.start_varied(p, .Easy, std.u64.MAX, seed)
+        if other.stack[0].moves != a.stack[0].moves { different = true }
+        let .Some(m) = other.best() else { assert false; return }
+        assert p.layout.after(m).is_some()
+    }
+    assert different
+    engine_finish(mut a, 128)
+    engine_finish(mut b, 128)
+    assert a.best() == b.best()
+    assert a.stack[0].score == b.stack[0].score
+    p.ply = 12
+    let late = Search.start_varied(p, .Normal, std.u64.MAX, 11)
+    let normal = Search.start(p, .Normal, std.u64.MAX)
+    assert late.stack[0].moves == normal.stack[0].moves
+}
+
+test "engine seeded choices differ after a completed opening search" {
+    let p = Position.opening()
+    let first = Search.start_varied(p, .Easy, std.u64.MAX, 0)
+    engine_finish(mut first, 128)
+    let different = false
+    for seed in 1..8 {
+        let other = Search.start_varied(p, .Easy, std.u64.MAX, seed)
+        engine_finish(mut other, 128)
+        if other.best() != first.best() { different = true }
+    }
+    assert different
+}
+
+test "engine varied searches retain immediate mates and avoid a poisoned capture" {
+    let mate = Position.opening()
+    assert mate.play(53, 45)
+    assert mate.play(12, 28)
+    assert mate.play(54, 38)
+    let bait = Position.start(diagram("3r2k1/8/8/3p4/3Q4/8/8/6K1", .White))
+    for seed in 0..8 {
+        let winning = Search.start_varied(mate, .Easy, std.u64.MAX, seed)
+        engine_finish(mut winning, 128)
+        assert winning.best() == .Some(Move { origin: 3, target: 39 })
+        let careful = Search.start_varied(bait, .Easy, std.u64.MAX, seed)
+        engine_finish(mut careful, 128)
+        assert careful.best() != .Some(Move { origin: 35, target: 27 })
+        let .Some(chosen) = careful.best() else { assert false; return }
+        assert bait.layout.after(chosen).is_some()
+        for i in 0..careful.stack[0].moves.len() {
+            if careful.stack[0].moves[i] == chosen {
+                assert careful.root_scores[i] > careful.stack[0].score - careful.margin
+            }
+        }
+    }
+}
+
+test "engine levels resolve a promotion tactic at different search depths" {
+    let p = Position.start(diagram("8/k1P5/2K5/8/8/8/8/8", .White))
+    let easy = Search.start_varied(p, .Easy, std.u64.MAX, 7)
+    let normal = Search.start_varied(p, .Normal, std.u64.MAX, 7)
+    let hard = Search.start_varied(p, .Hard, std.u64.MAX, 7)
+    engine_finish(mut easy, 128)
+    engine_finish(mut normal, 128)
+    engine_finish(mut hard, 128)
+    assert easy.depth == 2
+    assert normal.depth == 3
+    assert hard.depth == 5
+    assert easy.stack[0].score < 90_000
+    assert normal.stack[0].score == 99_997
+    assert hard.stack[0].score == 99_997
+    for choice in [normal.best(), hard.best()] {
+        let .Some(m) = choice else { assert false; return }
+        let next = p.clone()
+        assert next.commit(m)
+        assert next.outcome == .Playing
+    }
+}
+
+test "engine normal and hard seeded openings vary after completed searches" {
+    let p = Position.opening()
+    for level in [Level.Normal, Level.Hard] {
+        let first = Search.start_varied(p, level, std.u64.MAX, 0)
+        let second = Search.start_varied(p, level, std.u64.MAX, 2)
+        engine_finish(mut first, 128)
+        engine_finish(mut second, 128)
+        let .Some(a) = first.best() else { assert false; return }
+        let .Some(b) = second.best() else { assert false; return }
+        assert a != b
+        assert p.layout.after(a).is_some()
+        assert p.layout.after(b).is_some()
+    }
+}
+
+test "engine seeded searches preserve results across slice sizes" {
+    let p = Position.opening()
+    let single = Search.start_varied(p, .Easy, std.u64.MAX, 7)
+    let batch = Search.start_varied(p, .Easy, std.u64.MAX, 7)
+    engine_finish(mut single, 1)
+    engine_finish(mut batch, 128)
+    assert single.best() == batch.best()
+    assert single.stack[0].score == batch.stack[0].score
+    assert single.root_scores == batch.root_scores
+}
+
+// Fixed seed and unlimited deadline make this a repeatable search-work sample,
+// not a wall-clock or playing-strength benchmark.
+test "engine opening levels have measured bounded search work" {
+    let p = Position.opening()
+    let levels = [Level.Easy, Level.Normal, Level.Hard]
+    let expected = [98u64, 661u64, 19535u64]
+    for i in 0..levels.len() {
+        let s = Search.start_varied(p, levels[i], std.u64.MAX, 7)
+        let nodes: u64 = 0
+        for _ in 0..30_000 {
+            if s.finished { break }
+            let _ = s.advance(std.u64.MAX, 1)
+            nodes += 1
+        }
+        assert s.finished
+        assert nodes == expected[i]
+    }
+}
