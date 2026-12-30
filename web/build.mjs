@@ -1,13 +1,23 @@
 // Build a single page that works on a static host and directly from disk.
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { downloadsModule } from './downloads.mjs';
 
-const { ROOK_WASM_CC, BLOOD_WASM_LD } = process.env;
+const { ROOK_WASM_CC, BLOOD_WASM_LD, ROOK_DOWNLOADS_JSON } = process.env;
 if (!ROOK_WASM_CC || !BLOOD_WASM_LD) {
   throw Error('Use direnv exec . make web to load Clang and wasm-ld.');
 }
+const downloads = downloadsModule(ROOK_DOWNLOADS_JSON === undefined
+  ? []
+  : JSON.parse(readFileSync(ROOK_DOWNLOADS_JSON, 'utf8')));
+const noticePath = new URL('../THIRD-PARTY-NOTICES.txt', import.meta.url);
+if (!existsSync(noticePath)) {
+  throw Error('Missing THIRD-PARTY-NOTICES.txt; the standalone HTML must include the Blood runtime notices.');
+}
+const notices = readFileSync(noticePath, 'utf8').trimEnd().replace(/-{2,}/g, (hyphens) => [...hyphens].join(' '));
+if (!notices) throw Error('THIRD-PARTY-NOTICES.txt must not be empty.');
 
 // Keep the Mac UI and its native FFI out of the freestanding Wasm package.
 const stage = mkdtempSync(join(tmpdir(), 'rook-web-'));
@@ -28,6 +38,7 @@ try {
   copyFileSync(join(stage, 'rook.wasm'), 'build/rook.wasm');
   const art = execFileSync('blood', ['run', 'rook.art.main', '--release']);
   writeFileSync(join(stage, 'pieces.mjs'), art);
+  writeFileSync(join(stage, 'downloads.mjs'), downloads);
   for (const name of ['app', 'board', 'strip', 'engine']) {
     copyFileSync(`site/${name}.mjs`, join(stage, `${name}.mjs`));
   }
@@ -36,7 +47,8 @@ try {
   const css = execFileSync('esbuild', ['site/page.css', '--bundle', '--minify'], { encoding: 'utf8' });
   const page = readFileSync('site/index.html', 'utf8')
     .replace('/* styles */', () => css)
-    .replace('/* script */', () => js);
+    .replace('/* script */', () => js)
+    .concat(`\n<!--\n${notices}\n-->\n`);
   writeFileSync('build/site/index.html', page);
   copyFileSync('build/site/index.html', 'build/Rook.html');
   console.log(`Built build/site/index.html (${Buffer.byteLength(page)} bytes)`);
