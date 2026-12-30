@@ -2,3 +2,32 @@
 /.direnv/
 /rook
 /build/
+
+# Local agent tooling
+/.agents/
+/.opencode/
+/skills-lock.json
+
+# Private design sources and previews
+/design/
+/Rook.png
+/Before-the-first-move.png
+*.bleed
+*.bd.json
+
+# Local environment overrides and signing credentials
+.env
+.env.*
+!.env.example
+!.env.*.example
+.envrc.local
+*.key
+*.pem
+*.p12
+*.pfx
+*.mobileprovision
+
+# OS metadata and development caches
+.DS_Store
+.ruff_cache/
+__pycache__/
