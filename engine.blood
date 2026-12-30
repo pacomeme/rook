@@ -38,12 +38,16 @@ priv fn search_order(layout: Layout, mut moves: Vec<Move>) {
     moves.sort_unstable_by { a, b => std.Ord.cmp(layout.priority(b), layout.priority(a)) }
 }
 
-fn Search.start(p: Position, level: Level, now_ns: u64) -> Search {
-    let (depth_limit, duration) = match level {
+fn Level.limits(level: Level) -> (u64, u64) {
+    match level {
         .Easy => (2u64, 150_000_000u64)
         .Normal => (3u64, 450_000_000u64)
         .Hard => (SEARCH_MAX_DEPTH, 1_000_000_000u64)
     }
+}
+
+fn Search.start(p: Position, level: Level, now_ns: u64) -> Search {
+    let (depth_limit, duration) = level.limits()
     let deadline = std.num.min(now_ns, std.u64.MAX - duration) + duration
     let s = Search {
         stack: Vec.with_capacity<SearchFrame>(depth_limit + QUIESCENCE_PLIES)

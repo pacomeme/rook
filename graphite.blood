@@ -32,7 +32,8 @@ fn detail(kind: Kind, white: bool) -> str {
     }
 }
 
-priv fn graphite(kind: Kind, white: bool, compact: bool) -> str {
+fn graphite(kind: Kind, side: Side, compact: bool) -> str {
+    let white = side == .White
     // Bleed's exported contour is heavier than its nominal 1.6-unit stroke.
     // Keep the foot and crown at least 1.5 points thick at 44-point cells.
     let stroke = if compact { "2.5" } else { "2.2" }
@@ -94,10 +95,10 @@ fn Pieces.load(mut window: ui.Window, scale: f64) -> Option<Pieces> needs { ui.W
     // physical piece size to retain diagonal edges on both 1× and 2× screens.
     let density: u64 = if scale > 1.0 { 2 } else { 1 }
     let pieces: Vec<(ui.ImageId, ui.ImageId)> = Vec.with_capacity(12)
-    for white in [true, false] {
+    for side in [Side.White, .Black] {
         for kind in KINDS {
-            let .Some(regular) = texture(mut window, graphite(kind, white, false), 128 * density) else { return .None }
-            let .Some(compact) = texture(mut window, graphite(kind, white, true), 78 * density) else { return .None }
+            let .Some(regular) = texture(mut window, graphite(kind, side, false), 128 * density) else { return .None }
+            let .Some(compact) = texture(mut window, graphite(kind, side, true), 78 * density) else { return .None }
             pieces.push((regular, compact))
         }
     }

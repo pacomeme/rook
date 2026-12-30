@@ -1,0 +1,209 @@
+namespace rook
+
+// One opaque handle owns the game, its replay log and any unfinished reply.
+priv struct WebGame {
+    game: Game
+    played: Vec<Move> = []
+    search: Option<Search> = .None
+    deadline_ms: f64 = 0.0
+}
+
+@export("rook_create")
+pub fn rook_create() -> u64 {
+    let game = Game.opening()
+    game.mode = .Computer
+    std.hot.box_new(WebGame { game: move game })
+}
+
+@export("rook_dispose")
+pub fn rook_dispose(handle: u64) {
+    std.hot.box_drop<WebGame>(handle)
+}
+
+priv fn Panel.web_name(panel: Panel) -> str {
+    match panel {
+        .Closed => "Closed"
+        .Options => "Options"
+        .More => "More"
+        .Promotion { .. } => "Promotion"
+        .ConfirmMode { .. } => "ConfirmMode"
+        .ConfirmNew => "ConfirmNew"
+        .ConfirmResign => "ConfirmResign"
+    }
+}
+
+priv fn Game.snapshot(g: Game) -> std.bytes.Bytes {
+    let p = g.position
+    let w = std.json.Writer.with_capacity(1024)
+    w.begin_object()
+    w.field_array("cells") { mut cells =>
+        for cell in p.layout.cells {
+            if cell is .Some(piece) {
+                let letter = if piece.kind == .Pawn { "P" } else { piece.kind.letter() }
+                cells.str(if piece.side == .White { letter } else { std.text.ascii_lower_str(letter) })
+            } else { cells.str("") }
+        }
+    }
+    w.field_str("turn", if p.layout.turn == .White { "white" } else { "black" })
+    w.field_str("status", g.status())
+    w.field("moves", p.scoresheet)
+    if p.last is .Some(m) {
+        w.field_object("last") { mut last =>
+            last.field_u64("from", m.origin)
+            last.field_u64("to", m.target)
+        }
+    } else { w.field_null("last") }
+    w.field_bool("check", p.check)
+    w.field_bool("offered", p.offered)
+    w.field_bool("over", p.outcome != .Playing)
+    w.field_bool("bot", g.bot_turn())
+    w.field_str("level", if g.mode == .Local { "Local" } else { g.level.label() })
+    w.field_array("legal") { mut legal =>
+        if p.outcome == .Playing {
+            for m in p.layout.moves() {
+                // The destination is shared by all four promotion choices.
+                if m.promotion.is_some() && m.promotion != .Some(.Queen) { continue }
+                legal.begin_array()
+                legal.u64(m.origin)
+                legal.u64(m.target)
+                legal.end_array()
+            }
+        }
+    }
+    w.field_str("panel", g.panel.web_name())
+    w.field_array("choices") { mut choices =>
+        for c in g.choices() { choices.str(c.title(p)) }
+    }
+    w.field_u64("cursor", g.cursor)
+    if g.panel is .Promotion { target, .. } {
+        w.field_u64("promotion", target)
+    } else { w.field_null("promotion") }
+    w.end_object()
+    w.finish_bytes()
+}
+
+// Return the required size so the caller can grow its buffer for long games.
+@export("rook_state")
+pub fn rook_state(handle: u64, mut out: [u8]) -> u32 {
+    let bytes = std.hot.with_box<WebGame, std.bytes.Bytes>(handle) { s => s.game.snapshot() }
+    if bytes.len() <= out.len() { let _ = std.slice.copy_from(mut out, bytes) }
+    bytes.len().to_u32()
+}
+
+// Only a new game or a successful commit changes the log. Position.history
+// covers just the reversible portion and cannot reconstruct a whole game.
+priv fn WebGame.record(mut s: WebGame) {
+    let p = s.game.position
+    if p.ply == 0 { s.played.clear() }
+    else if p.ply > s.played.len() {
+        if p.last is .Some(m) { s.played.push(m) }
+    }
+    assert s.played.len() == p.ply
+}
+
+priv fn WebGame.command(mut s: WebGame, c: Command) {
+    s.search = .None
+    s.game.command(c)
+    s.record()
+}
+
+priv fn WebGame.place(mut s: WebGame, origin: u64, target: u64, letter: u32) -> bool {
+    if s.game.panel != .Closed || s.game.bot_turn() || !s.game.position.owns(origin) { return false }
+    let promotion: Option<Kind> = .None
+    if letter != 0 {
+        if !s.game.position.layout.promotes(origin, target) { return false }
+        for kind in PROMOTIONS {
+            if kind.letter().byte(0).to_u32() == letter { promotion = .Some(kind) }
+        }
+        if promotion.is_none() { return false }
+    }
+    let ply = s.game.position.ply
+    s.game.place(origin, target, .None)
+    if s.game.panel is .Promotion { .. } {
+        if promotion is .Some(kind) { s.command(.Promote { kind }) }
+        return true
+    }
+    if s.game.position.ply == ply { return false }
+    s.record()
+    true
+}
+
+@export("rook_move")
+pub fn rook_move(handle: u64, origin: u32, target: u32, letter: u32) -> bool {
+    std.hot.with_box_mut<WebGame, bool>(handle) { mut s =>
+        s.place(origin.to_u64(), target.to_u64(), letter)
+    }
+}
+
+@export("rook_choose")
+pub fn rook_choose(handle: u64, index: u32) -> bool {
+    std.hot.with_box_mut<WebGame, bool>(handle) { mut s =>
+        let choices = s.game.choices()
+        if index.to_u64() >= choices.len() { return false }
+        s.command(choices[index.to_u64()])
+        true
+    }
+}
+
+@export("rook_command")
+pub fn rook_command(handle: u64, id: u32) -> bool {
+    let c: Command = match id {
+        0 => .More
+        1 => .Options
+        2 => .New
+        3 => .Cancel
+        _ => return false
+    }
+    std.hot.with_box_mut<WebGame, bool>(handle) { mut s =>
+        let before = s.game.panel_focus
+        s.command(c)
+        s.game.panel_focus != before
+    }
+}
+
+@export("rook_undo")
+pub fn rook_undo(handle: u64) -> bool {
+    std.hot.with_box_mut<WebGame, bool>(handle) { mut s =>
+        s.command(.Cancel)
+        if s.played.is_empty() { return false }
+        let keep = s.played.len() - 1
+        // With the computer as Black, rewind to White even after a reply.
+        if s.game.mode == .Computer { keep -= keep % 2 }
+        s.played.truncate(keep)
+        s.game.position = Position.opening()
+        for m in s.played {
+            let accepted = s.game.position.commit(m)
+            assert accepted
+        }
+        true
+    }
+}
+
+// wasm32-unknown-unknown has no monotonic clock. Use the host's performance.now
+// for Search.start's level budgets and yield every small batch for a time check.
+priv fn WebGame.step(mut s: WebGame, now_ms: f64) -> u32 {
+    if !s.game.bot_turn() || s.game.panel != .Closed { return 0 }
+    if s.search.is_none() {
+        let (_, duration) = s.game.level.limits()
+        s.deadline_ms = now_ms + duration.to_f64() / 1000000.0
+        s.search = .Some(Search.start(s.game.position, s.game.level, std.perf.now_ns()))
+    }
+    let pending = s.search.take()
+    let .Some(search) = move pending else { return 0 }
+    if now_ms < s.deadline_ms && !search.advance(std.perf.now_ns() + 4_000_000, 16) {
+        s.search = .Some(move search)
+        return 1
+    }
+    let best = search.best()
+    assert best.is_some()
+    let .Some(reply) = best else { return 0 }
+    let played = s.game.bot_move(reply, now_ms / 1000.0)
+    assert played
+    s.record()
+    2
+}
+
+@export("rook_step")
+pub fn rook_step(handle: u64, now_ms: f64) -> u32 {
+    std.hot.with_box_mut<WebGame, u32>(handle) { mut s => s.step(now_ms) }
+}

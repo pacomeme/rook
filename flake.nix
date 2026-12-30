@@ -33,10 +33,15 @@
           blood
           pkgs.gitMinimal
           pkgs.gnumake
+          pkgs.nodejs
+          pkgs.esbuild
           (pkgs.python3.withPackages (ps: [ ps.chess ]))
         ];
 
         BLOOD_CC = "${clang}/bin/clang";
+        # The native wrapper adds Darwin-only hardening flags to Clang.
+        ROOK_WASM_CC = "${pkgs.stdenv.cc.cc}/bin/clang";
+        BLOOD_WASM_LD = "${pkgs.llvmPackages.lld}/bin/wasm-ld";
         BLOOD_GIT = "${pkgs.gitMinimal}/bin/git";
         BLOOD_LIBLLVM = "${pkgs.llvmPackages.libllvm.lib}/lib/libLLVM.dylib";
         BLOOD_TOOLCHAIN_AUTO = "0";
