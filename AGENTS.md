@@ -15,10 +15,20 @@
 - `Position.history` holds repetition keys since the last irreversible change. A quiet move that loses castling rights clears it while the quiet counter advances. Use `scoresheet` for the full game.
 - `Layout.impossible` returning `false` can mean the search hit a limit. Changes affect dead draws and one-sided resignation or flag-fall decisions; test both paths in `game_tests.blood`.
 
+## Offline opponent
+
+- `Game.opening()` creates a two-player game. `Board.load` selects Computer at launch. Reset `Game.position` in place so New Game preserves the opponent and difficulty.
+- `Search.fivefold` already counts the root through `Position.history`. Skip stack frame zero and exclude the saved history once `reversible_from` advances.
+- `Search.start` trusts the committed `Position.outcome`. Inside the tree, use `Layout.insufficient()` for material draws; running `Layout.dead()` at every node would nest a second search.
+- Blood UI delivers `cmds.after` on display ticks. A 1 ms delay can cost a full frame, so bound each `Search.advance` by both elapsed time and nodes, and measure replies in the native window.
+- Each `Think` timer gets a fresh generation. Recheck it even if the ply matches: reopening play after a menu or restart can leave an old timer queued for the same ply.
+- For reproducible tactical tests, pass `std.u64.MAX` to both `Search.start` and `Search.advance` and bound work by nodes. A zero slice deadline yields immediately; expiring the total deadline ends the search.
+
 ## Blood UI and verification
 
 - Blood UI owns the macOS window, input and Metal rendering. Its full-size view includes the 40-point title area; subtract `TITLE` before `Grid.fit` and add it back to `grid.y` for both drawing and hit testing.
 - A promotion button takes focus before its click arrives. Gate board blur cancellation on a held gesture or the panel disappears before the choice commits.
 - In `capture.blood`, `scene.input` takes logical points; `window.post_event` takes sixteenths of a point. After changing a fixture directly, invalidate and step the scene before clicking its new controls.
+- For automated replies, follow `capture.blood`’s `await_reply`: keep polling and presenting with `scene.wants_frame()` until the ply advances and the scene goes idle. A finished human glide can still have a search timer pending.
 - `make verify` captures presented Metal frames in `build/` without screen-recording access. Use a macOS window capture to check the native traffic lights; they sit outside the Metal frame.
 - `make harden` selects the property test by `-k 'generated games'`. Update the Makefile if renaming it; `--seeds` skips unseeded tests, so keep the full test run separate.
