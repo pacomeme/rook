@@ -31,6 +31,12 @@ priv fn Layout.lacks_material(p: Layout, side: Side) -> bool {
     knights == 0 || (knights == 1 && !enemy_support)
 }
 
+// The opponent uses this inexpensive proof inside the search. Real moves
+// additionally check sealed positions and forced continuations below.
+fn Layout.insufficient(p: Layout) -> bool {
+    p.lacks_material(.White) && p.lacks_material(.Black)
+}
+
 // In a pawn fortress, remove both kings and overestimate where each could
 // walk. If even this cannot free a pawn, no checking move is reachable.
 priv fn Layout.sealed(p: Layout) -> bool {
@@ -80,7 +86,7 @@ priv fn Layout.sealed(p: Layout) -> bool {
 priv fn Layout.impossible(p: Layout, side: Option<Side>, depth: u64, mut budget: u64) -> bool {
     if side is .Some(s) {
         if p.lacks_material(s) { return true }
-    } else if p.lacks_material(.White) && p.lacks_material(.Black) { return true }
+    } else if p.insufficient() { return true }
     if p.sealed() { return true }
     if depth == 0 || budget == 0 { return false }
     budget -= 1

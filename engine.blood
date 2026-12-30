@@ -1,0 +1,228 @@
+namespace rook
+
+// Single-threaded iterative deepening. Each visit searches one new position
+// and propagates any finished branches before yielding back to the caller.
+@derive(Copy, Eq)
+enum Level { Easy, Normal, Hard }
+
+priv const SEARCH_LIMIT: i64 = 1_000_000
+priv const SEARCH_MATE: i64 = 100_000
+priv const SEARCH_MAX_DEPTH: u64 = 5
+priv const QUIESCENCE_PLIES: u64 = 4
+
+priv struct SearchFrame {
+    layout: Layout
+    // Store only the normalized EP square, rather than a second layout.
+    ep: Option<u64>
+    quiet: u64
+    reversible_from: u64 = 0
+    moves: Vec<Move>
+    next: u64 = 0
+    alpha: i64
+    beta: i64
+    score: i64
+}
+
+struct Search {
+    priv stack: Vec<SearchFrame>
+    priv history: Vec<Layout>
+    priv deadline: u64
+    priv depth_limit: u64
+    priv depth: u64 = 1
+    priv choice: Option<Move> = .None
+    priv candidate: Option<u64> = .None
+    priv finished: bool = false
+}
+
+priv fn search_order(layout: Layout, mut moves: Vec<Move>) {
+    moves.sort_unstable_by { a, b => std.Ord.cmp(layout.priority(b), layout.priority(a)) }
+}
+
+fn Search.start(p: Position, level: Level, now_ns: u64) -> Search {
+    let (depth_limit, duration) = match level {
+        .Easy => (2u64, 150_000_000u64)
+        .Normal => (3u64, 450_000_000u64)
+        .Hard => (SEARCH_MAX_DEPTH, 1_000_000_000u64)
+    }
+    let deadline = std.num.min(now_ns, std.u64.MAX - duration) + duration
+    let s = Search {
+        stack: Vec.with_capacity<SearchFrame>(depth_limit + QUIESCENCE_PLIES)
+        history: []
+        deadline
+        depth_limit
+    }
+    // The root is a committed Position; its adjudication is authoritative.
+    if p.outcome != .Playing {
+        s.finished = true
+        return s
+    }
+
+    let moves = p.layout.moves()
+    if moves.is_empty() {
+        s.finished = true
+        return s
+    }
+    search_order(p.layout, mut moves)
+    s.choice = .Some(moves[0])
+    s.history = p.history.clone()
+    s.stack.push(SearchFrame {
+        layout: p.layout.clone(), ep: p.layout.identity().ep, quiet: p.quiet, moves,
+        alpha: -SEARCH_LIMIT, beta: SEARCH_LIMIT, score: -SEARCH_LIMIT
+    })
+    s
+}
+
+// The last completed iteration, or an ordered legal fallback before depth 1.
+fn Search.best(s: Search) -> Option<Move> {
+    s.choice
+}
+
+// Absolute monotonic deadlines; a single visit is the smallest work unit.
+fn Search.advance(mut s: Search, until_ns: u64, nodes: u64) -> bool {
+    if s.finished { return true }
+    for _ in 0..nodes {
+        let now = std.perf.now_ns()
+        if now >= s.deadline {
+            s.finished = true
+            return true
+        }
+        if now >= until_ns { return false }
+        s.visit()
+        if s.finished { return true }
+    }
+    if std.perf.now_ns() >= s.deadline { s.finished = true }
+    s.finished
+}
+
+priv fn Search.fivefold(s: Search, layout: Layout, ep: Option<u64>, reversible_from: u64) -> bool {
+    let count: u64 = 1
+    // The root key is already in the game history. Descendants after an
+    // irreversible move must ignore that history and the preceding frames.
+    if reversible_from == 0 {
+        for earlier in s.history {
+            if earlier.turn == layout.turn && earlier.ep == ep &&
+                earlier.rights == layout.rights && earlier.cells == layout.cells {
+                count += 1
+                if count == 5 { return true }
+            }
+        }
+    }
+    for i in std.num.max(reversible_from, 1)..s.stack.len() {
+        let earlier = s.stack[i]
+        if earlier.layout.turn == layout.turn && earlier.ep == ep &&
+            earlier.layout.rights == layout.rights && earlier.layout.cells == layout.cells {
+            count += 1
+            if count == 5 { return true }
+        }
+    }
+    false
+}
+
+priv fn Search.visit(mut s: Search) {
+    let ply = s.stack.len()
+    let parent = ply - 1
+    let m = s.stack[parent].moves[s.stack[parent].next]
+    s.stack[parent].next += 1
+    let source = s.stack[parent].layout
+    let next = source.after(m)
+    assert next.is_some()
+    let .Some(layout) = next else { return }
+    let alpha = -s.stack[parent].beta
+    let beta = -s.stack[parent].alpha
+    let reset = source.resets(m)
+    let quiet = if reset { 0 } else { s.stack[parent].quiet + 1 }
+    let reversible_from = if reset || source.rights != layout.rights { ply }
+        else { s.stack[parent].reversible_from }
+    let ep: Option<u64> = if layout.ep.is_some() { layout.identity().ep } else { .None }
+    // Five occurrences with alternating turns span at least eight plies.
+    let drawn = quiet >= 150 || layout.insufficient() ||
+        (quiet >= 8 && s.fivefold(layout, ep, reversible_from))
+    let checked = layout.checked(layout.turn)
+    let quiescent = ply >= s.depth
+    // Check forces evasions until the hard quiescence limit, where every
+    // position is still checked for mate or stalemate before evaluation.
+    let capped = ply >= s.depth + QUIESCENCE_PLIES
+    if drawn || capped {
+        // Mate and stalemate take precedence over all draw and static scores.
+        let value = if !layout.has_move() { search_terminal(checked, ply) }
+            else if drawn { 0 }
+            else { layout.evaluate() }
+        s.accept(-value)
+        return
+    }
+
+    let score = if quiescent && !checked {
+        if !layout.has_move() {
+            s.accept(0)
+            return
+        }
+        let stand_pat = layout.evaluate()
+        if stand_pat >= beta {
+            s.accept(-stand_pat)
+            return
+        }
+        stand_pat
+    } else { -SEARCH_LIMIT }
+
+    let moves = layout.moves()
+    if moves.is_empty() {
+        s.accept(-search_terminal(checked, ply))
+        return
+    }
+    if quiescent && !checked {
+        moves.retain { reply => reply.promotion.is_some() || layout.capture(reply.origin, reply.target) }
+        if moves.is_empty() {
+            s.accept(-score)
+            return
+        }
+    }
+    search_order(layout, mut moves)
+    s.stack.push(SearchFrame {
+        layout, ep, quiet, reversible_from, moves, alpha: std.num.max(alpha, score), beta, score
+    })
+}
+
+priv fn search_terminal(checked: bool, ply: u64) -> i64 {
+    if checked { -SEARCH_MATE + ply.to_i64() } else { 0 }
+}
+
+priv fn Search.accept(mut s: Search, value: i64) {
+    let reply = value
+    // At most one parent per stack frame can complete on this visit.
+    for _ in 0..s.stack.len() {
+        let i = s.stack.len() - 1
+        if reply > s.stack[i].score {
+            s.stack[i].score = reply
+            if i == 0 { s.candidate = .Some(s.stack[0].next - 1) }
+        }
+        s.stack[i].alpha = std.num.max(s.stack[i].alpha, reply)
+        if s.stack[i].next < s.stack[i].moves.len() && s.stack[i].alpha < s.stack[i].beta { return }
+        if i == 0 {
+            s.complete_iteration()
+            return
+        }
+        reply = -s.stack[i].score
+        s.stack.truncate(i)
+    }
+}
+
+priv fn Search.complete_iteration(mut s: Search) {
+    assert s.candidate.is_some()
+    let .Some(index) = s.candidate else { return }
+    let m = s.stack[0].moves[index]
+    s.choice = .Some(m)
+    if s.depth == s.depth_limit || s.stack[0].score == SEARCH_MATE - 1 {
+        s.finished = true
+        return
+    }
+
+    s.depth += 1
+    s.candidate = .None
+    s.stack[0].next = 0
+    s.stack[0].alpha = -SEARCH_LIMIT
+    s.stack[0].score = -SEARCH_LIMIT
+    // Search the previous principal move first, preserving the order of
+    // the other root moves.
+    s.stack[0].moves.copy_within(1, 0, index)
+    s.stack[0].moves[0] = m
+}

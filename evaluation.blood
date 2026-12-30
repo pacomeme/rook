@@ -1,0 +1,114 @@
+namespace rook
+
+// Static centipawn evaluation and move ordering for the offline opponent.
+const FULL_PHASE: i64 = 24
+
+priv fn material(kind: Kind) -> i64 {
+    match kind {
+        .Pawn => 100
+        .Knight => 320
+        .Bishop => 335
+        .Rook => 500
+        .Queen => 900
+        .King => 0
+    }
+}
+
+priv fn phase_weight(kind: Kind) -> i64 {
+    match kind {
+        .Pawn | .King => 0
+        .Knight | .Bishop => 1
+        .Rook => 2
+        .Queen => 4
+    }
+}
+
+// Rank zero is the piece's home rank, regardless of color.
+priv fn home_rank(side: Side, square: u64) -> i64 {
+    let rank = (square / 8).to_i64()
+    if side == .White { 7 - rank } else { rank }
+}
+
+priv fn center_distance(coord: i64) -> i64 {
+    ((2 * coord - 7).abs() - 1) / 2
+}
+
+priv fn placement(piece: Piece, square: u64) -> i64 {
+    let rank = home_rank(piece.side, square)
+    let file_distance = center_distance((square % 8).to_i64())
+    let center = 6 - file_distance - center_distance(rank)
+    match piece.kind {
+        .Pawn => (rank - 1) * (10 - 2 * file_distance)
+        .Knight => 6 * center - (if rank == 0 { 12 } else { 0 })
+        .Bishop => 3 * center - (if rank == 0 { 12 } else { 0 })
+        .Rook => if rank == 6 { 15 } else { 0 }
+        .Queen => center
+        .King => 0
+    }
+}
+
+priv fn king_safety(p: Layout, side: Side, square: u64) -> i64 {
+    let rank = home_rank(side, square)
+    let file = square % 8
+    let score = -14 * rank
+    if rank == 0 && (file <= 2 || file >= 6) { score += 24 }
+    if rank >= 2 { return score }
+    let row = if side == .White { square / 8 - 1 } else { square / 8 + 1 }
+    let first = if file == 0 { 0 } else { file - 1 }
+    let last = std.num.min(file + 1, 7)
+    let pawn: Option<Piece> = .Some(Piece { side, kind: .Pawn })
+    for f in first..=last {
+        if p.cells[row * 8 + f] == pawn { score += 8 }
+    }
+    score
+}
+
+// A positive score favors the side to move. The search handles terminal positions.
+@budget(max_heap_allocs: 0)
+fn Layout.evaluate(p: Layout) -> i64 {
+    let score: i64 = 0
+    let phase: i64 = 0
+    let safety: i64 = 0
+    let activity: i64 = 0
+    for square in 0..p.cells.len() {
+        let .Some(piece) = p.cells[square] else { continue }
+        let sign: i64 = if piece.side == p.turn { 1 } else { -1 }
+        phase += phase_weight(piece.kind)
+        if piece.kind == .King {
+            safety += sign * king_safety(p, piece.side, square)
+            let distance = center_distance((square % 8).to_i64()) + center_distance((square / 8).to_i64())
+            activity += sign * (6 - distance) * 6
+        } else {
+            score += sign * (material(piece.kind) + placement(piece, square))
+        }
+    }
+    // Fade king safety into king activity as non-pawn material leaves the board.
+    let opening = std.num.min(phase, FULL_PHASE)
+    score + (opening * safety + (FULL_PHASE - opening) * activity) / FULL_PHASE
+}
+
+// Higher scores sort first. The caller supplies a move generated for this layout.
+@budget(max_heap_allocs: 0)
+fn Layout.priority(p: Layout, m: Move) -> i64 {
+    let .Some(piece) = p.cells[m.origin] else {
+        assert p.cells[m.origin].is_some()
+        return 0
+    }
+    let victim = if p.cells[m.target] is .Some(captured) { material(captured.kind) }
+        else if p.capture(m.origin, m.target) { material(.Pawn) }
+        else { 0 }
+    let score: i64 = 0
+    if victim > 0 {
+        // Most valuable victim first; use the cheaper attacker as a tiebreaker.
+        let attacker = if piece.kind == .King { 1000 } else { material(piece.kind) }
+        score += 1000 + victim - attacker / 16
+    }
+    if m.promotion is .Some(kind) {
+        return score + 1000 + material(kind) - material(.Pawn)
+    }
+    if score > 0 { return score }
+    if piece.kind == .King && (m.origin.to_i64() - m.target.to_i64()).abs() == 2 {
+        return 30
+    }
+    placement(piece, m.target) - placement(piece, m.origin)
+}

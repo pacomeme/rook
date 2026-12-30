@@ -1,0 +1,112 @@
+namespace rook
+
+test "evaluation starts equal and favors central development" {
+    let p = Layout.opening()
+    assert p.evaluate() == 0
+    let center = Move { origin: 52, target: 36 }
+    let flank = Move { origin: 55, target: 39 }
+    let develop = Move { origin: 62, target: 45 }
+    let rim = Move { origin: 62, target: 47 }
+    assert p.priority(center) > p.priority(flank)
+    assert p.priority(develop) > p.priority(rim)
+
+    let .Some(advanced) = p.after(center) else { assert false }
+    let .Some(developed) = p.after(develop) else { assert false }
+    assert advanced.evaluate() < 0
+    assert developed.evaluate() < 0
+    let .Some(reply) = developed.after(Move { origin: 6, target: 21 }) else { assert false }
+    let retreat = Move { origin: 45, target: 62 }
+    assert reply.priority(retreat) < reply.priority(center)
+    let .Some(retreated) = reply.after(retreat) else { assert false }
+    assert retreated.evaluate() > 0
+}
+
+test "evaluation negates across turns and mirrors across colors" {
+    let p = Layout.opening()
+    let .Some(advanced) = p.after(Move { origin: 51, target: 35 }) else { assert false }
+    let mirror = Layout { turn: advanced.turn.other() }
+    for square in 0..advanced.cells.len() {
+        if advanced.cells[square] is .Some(piece) {
+            mirror.cells[square ^ 56] = .Some(Piece { side: piece.side.other(), kind: piece.kind })
+        }
+    }
+    let score = advanced.evaluate()
+    assert score != 0
+    assert mirror.evaluate() == score
+    mirror.turn = advanced.turn
+    assert mirror.evaluate() == -score
+}
+
+test "evaluation favors material and active endgame kings" {
+    let p = Layout {}
+    p.cells[4] = .Some(Piece { side: .Black, kind: .King })
+    p.cells[60] = .Some(Piece { side: .White, kind: .King })
+    assert p.evaluate() == 0
+    p.cells[35] = p.cells[60]
+    p.cells[60] = .None
+    assert p.evaluate() > 0
+    p.cells[59] = .Some(Piece { side: .White, kind: .Queen })
+    assert p.evaluate() > 800
+    p.cells[3] = .Some(Piece { side: .Black, kind: .Rook })
+    assert p.evaluate() > 250 && p.evaluate() < 550
+}
+
+test "evaluation values a castled king with an intact pawn shield" {
+    let p = Layout.opening()
+    p.cells[45] = p.cells[62]
+    p.cells[62] = .None
+    p.cells[52] = p.cells[61]
+    p.cells[61] = .None
+    p.cells[44] = .Some(Piece { side: .White, kind: .Pawn })
+    let castle = Move { origin: 60, target: 62 }
+    let .Some(castled) = p.after(castle) else { assert false }
+    assert p.priority(castle) > p.priority(Move { origin: 60, target: 61 })
+    assert -castled.evaluate() > p.evaluate()
+    let sheltered = castled.evaluate()
+    castled.cells[55] = .None
+    castled.cells[47] = .Some(Piece { side: .White, kind: .Pawn })
+    assert castled.evaluate() > sheltered
+}
+
+test "evaluation priority treats en passant like a pawn capture" {
+    let p = Layout {}
+    p.cells[4] = .Some(Piece { side: .Black, kind: .King })
+    p.cells[60] = .Some(Piece { side: .White, kind: .King })
+    p.cells[28] = .Some(Piece { side: .White, kind: .Pawn })
+    p.cells[27] = .Some(Piece { side: .Black, kind: .Pawn })
+    p.ep = .Some(19)
+    let ep = Move { origin: 28, target: 19 }
+    let push = Move { origin: 28, target: 20 }
+    assert p.after(ep).is_some()
+    assert p.priority(ep) > p.priority(push)
+    let capture = p.priority(ep)
+
+    p.ep = .None
+    p.cells[27] = .None
+    p.cells[19] = .Some(Piece { side: .Black, kind: .Pawn })
+    assert p.priority(ep) == capture
+    p.cells[19] = .Some(Piece { side: .Black, kind: .Queen })
+    assert p.priority(ep) > capture
+    p.cells[36] = .Some(Piece { side: .White, kind: .Bishop })
+    let bishop_capture = Move { origin: 36, target: 15 }
+    p.cells[15] = .Some(Piece { side: .Black, kind: .Queen })
+    assert p.after(bishop_capture).is_some()
+    assert p.priority(ep) > p.priority(bishop_capture)
+}
+
+test "evaluation priority favors promotion and includes the captured piece" {
+    let p = Layout {}
+    p.cells[4] = .Some(Piece { side: .Black, kind: .King })
+    p.cells[60] = .Some(Piece { side: .White, kind: .King })
+    p.cells[8] = .Some(Piece { side: .White, kind: .Pawn })
+    p.cells[1] = .Some(Piece { side: .Black, kind: .Rook })
+    let queen = Move { origin: 8, target: 0, promotion: .Some(.Queen) }
+    let knight = Move { origin: 8, target: 0, promotion: .Some(.Knight) }
+    let capture = Move { origin: 8, target: 1, promotion: .Some(.Queen) }
+    assert p.after(queen).is_some()
+    assert p.after(knight).is_some()
+    assert p.after(capture).is_some()
+    assert p.priority(capture) > p.priority(queen)
+    assert p.priority(queen) > p.priority(knight)
+    assert p.priority(knight) > p.priority(Move { origin: 60, target: 59 })
+}

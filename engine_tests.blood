@@ -1,0 +1,146 @@
+namespace rook
+
+// Saturating the total deadline keeps tactical tests independent of machine speed.
+priv fn engine_finish(mut s: Search, nodes: u64) {
+    for _ in 0..512 {
+        if s.advance(std.u64.MAX, nodes) { return }
+    }
+    assert s.finished
+}
+
+test "engine finds immediate mate and leaves the real position intact" {
+    let p = Position.opening()
+    assert p.play(53, 45)
+    assert p.play(12, 28)
+    assert p.play(54, 38)
+    let before = p.clone()
+    let s = Search.start(p, .Easy, std.u64.MAX)
+    engine_finish(mut s, 128)
+    let mate = Move { origin: 3, target: 39 }
+    assert s.best() == .Some(mate)
+    assert p.layout == before.layout
+    assert p.history == before.history
+    assert p.scoresheet == before.scoresheet
+    assert p.last == before.last
+    assert p.ply == before.ply
+    assert p.quiet == before.quiet
+    assert p.outcome == before.outcome
+    assert p.commit(mate)
+    assert p.outcome == .Won { side: .Black, reason: .Mate }
+}
+
+test "engine quiescence sees a rook recapture beyond one full ply" {
+    let p = Position.start(diagram("3r2k1/8/8/3p4/3Q4/8/8/6K1", .White))
+    let bait = Move { origin: 35, target: 27 }
+    let s = Search.start(p, .Easy, std.u64.MAX)
+    assert s.best() == .Some(bait)
+    s.depth_limit = 1
+    engine_finish(mut s, 128)
+    assert s.best().is_some()
+    assert s.best() != .Some(bait)
+}
+
+test "engine underpromotes to a rook when a queen would stalemate" {
+    let p = Position.start(diagram("8/k1P5/2K5/8/8/8/8/8", .White))
+    let s = Search.start(p, .Easy, std.u64.MAX)
+    let queen = Move { origin: 10, target: 2, promotion: .Some(.Queen) }
+    let rook = Move { origin: 10, target: 2, promotion: .Some(.Rook) }
+    assert s.best() == .Some(queen)
+    let q = p.clone()
+    assert q.commit(queen)
+    assert q.outcome == .Drawn { reason: .Stalemate }
+    s.depth_limit = 1
+    engine_finish(mut s, 128)
+    assert s.best() == .Some(rook)
+    assert p.commit(rook)
+    assert p.outcome == .Playing
+}
+
+test "engine resumes one node at a time with the same result as a large slice" {
+    let p = Position.start(diagram("6k1/8/5p2/8/4P3/8/R7/6K1", .White))
+    let sliced = Search.start(p, .Easy, std.u64.MAX)
+    let whole = Search.start(p, .Easy, std.u64.MAX)
+    let fallback = sliced.best()
+    assert !sliced.advance(0, 128)
+    assert !sliced.advance(std.u64.MAX, 0)
+    assert sliced.stack[0].next == 0
+    assert !sliced.advance(std.u64.MAX, 1)
+    assert sliced.stack[0].next == 1
+    assert sliced.best() == fallback
+    engine_finish(mut sliced, 1)
+    engine_finish(mut whole, 128)
+    assert sliced.depth == 2
+    assert sliced.best() == whole.best()
+    assert sliced.stack[0].score == whole.stack[0].score
+}
+
+test "engine retains a legal fallback on total timeout" {
+    let p = Position.opening()
+    let s = Search.start(p, .Hard, std.u64.MAX)
+    let .Some(m) = s.best() else { assert false; return }
+    assert p.layout.after(m).is_some()
+    s.deadline = std.perf.now_ns()
+    assert s.advance(std.u64.MAX, 128)
+    assert s.stack[0].next == 0
+    assert s.best() == .Some(m)
+    assert s.advance(std.u64.MAX, 0)
+}
+
+test "engine honors automatic 75-move draws and checkmate precedence" {
+    let p = Position.start(diagram("4k3/8/8/8/8/8/8/R3K3", .White))
+    p.quiet = 100
+    assert p.claimable(.None) == .Some(.Fifty)
+    let claimable = Search.start(p, .Easy, std.u64.MAX)
+    claimable.depth_limit = 1
+    engine_finish(mut claimable, 128)
+    assert claimable.stack[0].score > 0
+
+    p.quiet = 149
+    let automatic = Search.start(p, .Easy, std.u64.MAX)
+    automatic.depth_limit = 1
+    engine_finish(mut automatic, 128)
+    assert automatic.stack[0].score == 0
+
+    let mate = Position.start(diagram("7k/8/5KQ1/8/8/8/8/8", .White))
+    mate.quiet = 149
+    let winning = Search.start(mate, .Easy, std.u64.MAX)
+    engine_finish(mut winning, 128)
+    let .Some(m) = winning.best() else { assert false; return }
+    assert mate.commit(m)
+    assert mate.outcome == .Won { side: .White, reason: .Mate }
+    let terminal = Search.start(mate, .Easy, std.u64.MAX)
+    assert terminal.advance(std.u64.MAX, 0)
+    assert terminal.best().is_none()
+}
+
+test "engine scores fivefold in the tree without treating threefold as automatic" {
+    let p = Position.start(diagram("4k3/8/8/8/8/8/8/R3K3", .White))
+    let repeat = Move { origin: 56, target: 48 }
+    for cycle in 1..=3 {
+        assert p.commit(repeat)
+        assert p.play(4, 12)
+        assert p.play(48, 56)
+        assert p.play(12, 4)
+        if cycle >= 2 {
+            let s = Search.start(p, .Easy, std.u64.MAX)
+            assert s.best().is_some()
+            s.depth_limit = 1
+            // Search just the repeated move so its value is observable.
+            s.stack[0].moves = [repeat]
+            engine_finish(mut s, 1)
+            assert s.stack[0].score > 0
+        }
+    }
+    assert p.commit(repeat)
+    assert p.play(4, 12)
+    assert p.play(48, 56)
+    let s = Search.start(p, .Easy, std.u64.MAX)
+    s.depth_limit = 1
+    s.stack[0].moves = [Move { origin: 12, target: 4 }]
+    engine_finish(mut s, 1)
+    assert s.stack[0].score == 0
+    assert p.play(12, 4)
+    assert p.outcome == .Drawn { reason: .Fivefold }
+    let terminal = Search.start(p, .Easy, std.u64.MAX)
+    assert terminal.best().is_none()
+}

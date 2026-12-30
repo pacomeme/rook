@@ -82,7 +82,7 @@ priv fn Position.record(mut p: Position) {
     }
 }
 
-priv fn Layout.resets(p: Layout, m: Move) -> bool {
+fn Layout.resets(p: Layout, m: Move) -> bool {
     p.cells[m.origin] == .Some(Piece { side: p.turn, kind: .Pawn }) || p.cells[m.target].is_some()
 }
 
