@@ -16,7 +16,7 @@ struct Grid {
     flipped: bool = false
 }
 
-const STRIP: f64 = 48.0
+const STRIP: f64 = 96.0
 
 fn Grid.fit(w: f64, h: f64, scale: f64) -> Grid {
     let available = h - STRIP

@@ -8,7 +8,7 @@ Rook uses the [FIDE Laws of Chess effective 1 January 2023](https://handbook.fid
 
 Click **Rook · Normal** below the board or press **P** to open **Play options**. Choose **Easy**, **Normal** or **Hard**, or select **Two players** to share the board. Use the arrow keys and Return to choose, or Escape to cancel.
 
-Changing difficulty keeps your position. To change color, choose **Play as Black…** or **Play as White…**. Changing opponents or color starts a fresh game, with confirmation if the current game is unfinished. Rook makes the opening move when you play Black. **New game** keeps your opponent, color and difficulty.
+Changing difficulty keeps your position. Under **Play as**, choose **White**, **Random** or **Black**. Changing opponents or color starts a fresh game. **Random** starts a fresh game even if you get the same color. Rook asks for confirmation before replacing a game in progress and makes the opening move when you play Black. **New game** keeps your opponent, color and difficulty.
 
 The [search](chess/engine.blood) looks ahead up to 2, 3 or 5 half-moves respectively, with extra search for captures, promotions and escapes from check. It searches progressively, varies some close choices and may stop before its depth limit. It yields between short bursts of work so you can still use the menus. Opening a menu interrupts the search; closing it resumes play. The levels have no assigned Elo ratings.
 
@@ -18,7 +18,7 @@ Click the piece and its destination, drag it, or use Tab, the arrow keys and Spa
 
 Use **More** (the three dots, or **M**) to claim a draw, resign or start over. Choose **New game** above the board in the browser or press **⌘N** on Mac (**Ctrl+N** on Windows or Linux). Confirm before replacing an unfinished game.
 
-Use **More** to undo a move, flip the board or get a hint. Undo against the computer takes you back to your previous turn. Open **Settings** to preview coordinates, legal-move markers, animation and move sounds; sounds are off by default. **Done** saves the choices when storage is available.
+Use **Undo**, **Hint** and **Flip** below the board. Undo against the computer takes you back to your previous turn. Open **Settings** to preview coordinates, legal-move markers, animation and move sounds; sounds are off by default. **Done** saves the choices when storage is available.
 
 Desktop keeps up to 50 recent games on the device; open **More → Games** to revisit one. In the browser, **Games** lists locally stored games and launch resumes the latest unfinished one. If browser storage is blocked or full, games may only remain in the current tab. Export a PGN to keep a copy. A downloaded `Rook.html` can also use **More → Save game** and **Open game…** for a portable `.rook` file, even when storage for local pages is blocked.
 
@@ -26,9 +26,11 @@ In two-player games, the player who just moved can offer a draw after both playe
 
 ## Review, practice and share
 
-Open the scoresheet and select a move to review it. On desktop, press **R**, then select a move, or use **More → Moves**. In the browser, select the last move to open the scoresheet; Shift+Left or Shift+Right starts review from the board. Step through the line with Left and Right, try another move, or choose **Play Rook** to practice from that position. **Return to game** restores the original game; on desktop, Escape also returns when no piece is selected.
+Select the last move to open the timeline. Drag the slider, select a move or step through the line with Left and Right. **More → Moves** opens the full scoresheet. On desktop, **R** also opens it. In the browser, Shift+Left or Shift+Right starts review from the board.
 
-A **Hint** suggests a move in the current position with a short explanation. The turning-point review looks for limited tactics, including missed mate or captures, in the first 120 half-moves; it is not a full game analysis and may find no clear turning point.
+Play another move to try a variation, or choose **Play Rook** to practice from that position. **Return to game** restores the original game and board orientation. On desktop, Escape also returns when no piece, hint or menu is active.
+
+**Hint** draws an arrow and explains one legal move. Play the suggestion, choose a different move or press Escape to dismiss the hint. After a game, **Explore** takes you to the position just before a tactic. Rook checks the first 120 half-moves for mate in one and captures on unattacked squares, including missed chances. If it finds no clear tactic, use **Review** to explore the game yourself.
 
 On desktop, **More → Tools** offers undo, flip, hint, analysis, PGN and FEN actions. Shortcuts: **H** hint, **A** turning point, **Shift+P** practice, **G** games, **F** flip, **M** More and **P** play options. Use **⌘Z/O/S/C/V** on Mac, or **Ctrl+Z/O/S/C/V** on Windows and Linux, to undo, open PGN, export PGN, copy FEN or paste FEN. **⌘,** or **Ctrl+,** opens settings; **⌘Shift+N** or **Ctrl+Shift+N** opens another window.
 

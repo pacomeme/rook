@@ -3,7 +3,7 @@ namespace rook
 // The board owns one live game. A study borrows its position and keeps the
 // original game intact until Return, including any draw offer and the opponent.
 @derive(Copy, Eq)
-enum Shelf { Closed, Moves, History, Tools, Advice }
+enum Shelf { Closed, Moves, History, Tools }
 
 @derive(Copy, Eq)
 enum Tool {
@@ -86,6 +86,7 @@ fn Board.dismiss(mut b: Board) {
 
 priv fn Board.show_shelf(mut b: Board, shelf: Shelf, index: u64) {
     b.game.open_panel(.More)
+    b.advice = .None
     b.quick = .None
     b.shelf = shelf
     b.tool_cursor = index
@@ -124,12 +125,14 @@ fn Board.study_count(b: Board) -> u64 {
         .Moves => b.line().position.ply + 1
         .History => b.recent.len()
         .Tools => STUDY_TOOLS.len()
-        .Advice => 1
         .Closed => 0
     }
 }
 
 fn Board.study_key(b: Board, action: Action) -> Option<Tool> {
+    if b.advice.is_some() && action == .Cancel && b.game.panel == .Closed {
+        return .Some(.Dismiss)
+    }
     let left = action == .Left || action == .UpArrow
     let right = action == .Right || action == .DownArrow || action == .Tab
     if b.game.panel == .Closed && b.review.is_some() && b.game.focus.is_none() && b.game.selected().is_none() {
@@ -163,7 +166,6 @@ fn Board.study_key(b: Board, action: Action) -> Option<Tool> {
             .Moves => if i == 0 && b.variation.is_some() { .MainLine } else { .Seek { ply: i } }
             .History => .Open { index: i }
             .Tools => STUDY_TOOLS[i]
-            .Advice => if b.analyzing && b.advice is .Some(a) && a.ply < b.line().position.ply { .Seek { ply: a.ply } } else { .Dismiss }
             .Closed => .Dismiss
         })
     }
@@ -247,9 +249,19 @@ fn Board.study(mut b: Board, tool: Tool) {
             b.dismiss()
         }
         .Hint | .Analyze => {
+            if tool == .Hint && b.game.bot_turn() { return }
+            b.dismiss()
+            let tip = if tool == .Analyze { b.line().position.turning_point() } else { b.game.position.hint() }
+            let .Some(a) = move tip else {
+                b.notice = if tool == .Analyze { "No clear turning point." } else { "Step back to a playable position." }
+                return
+            }
+            // A tactic belongs to the position before the reply. Keep the
+            // untouched score in review, and let the next click play a move.
+            if tool == .Analyze { b.seek_review(a.ply) }
+            if b.game.position.ply != a.ply { return }
             b.analyzing = tool == .Analyze
-            b.advice = if tool == .Analyze { b.line().position.turning_point() } else { b.game.position.hint() }
-            b.show_shelf(.Advice, 0)
+            b.advice = .Some(move a)
         }
         // Platform actions are performed by the window callback.
         .ImportPgn | .ExportPgn | .CopyFen | .PasteFen | .Window => b.dismiss()
@@ -268,6 +280,7 @@ fn Board.load_document(mut b: Board, text: str, fen: bool) -> bool {
     b.rotated = false
     b.pending_resume = .None
     b.game = Game { position: move position }
+    b.insight = if b.game.position.outcome == .Playing { .None } else { b.game.position.turning_point() }
     b.game_id = 0
     b.progress = 1.0
     b.dirty_document = true

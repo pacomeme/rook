@@ -1,0 +1,109 @@
+namespace rook
+
+// The track spans the entire line, while the ribbon follows the selected ply.
+priv fn scrubber(mut v: ui.View<Msg>, ply: u64, end: u64, w: f64) {
+    let spec = ui.kit.SliderSpec { max: end.to_f32(), step: 1.0 }
+    let travel = w - 32.0
+    let fill = travel * ui.kit.slider_ratio(ply.to_f32(), spec).to_f64()
+    v.stack("scrubber", at(10.0, 38.0)) { mut v =>
+        if end > 0 {
+            let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+            v.button_box("track", "", .Fixed { pt: (w - 20.0).to_f32() }, .Fixed { pt: 22.0 }, clear,
+                .Tool { tool: .Seek { ply: std.num.min(ply + 1, end) } })
+            v.describe_label("Move timeline, ply $ply of $end")
+            v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+                if ev.kind is .Cancel { return .None }
+                let ratio = (ev.x - ev.rect.x - 6.0) / (ev.rect.w - 12.0)
+                let target = ui.kit.slider_from_ratio(ratio, spec).to_u64()
+                if target == ply { .None } else { .Some(.Tool { tool: .Seek { ply: target } }) }
+            })
+        }
+        block(mut v, "rail", 6.0, 10.0, travel, 2.0, solid(mut v, 0x565A56))
+        if fill > 0.0 { block(mut v, "played", 6.0, 10.0, fill, 2.0, solid(mut v, ACCENT)) }
+        let thumb = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(ACCENT, 1.0)), corners: .Circle })
+        block(mut v, "thumb", fill, 5.0, 12.0, 12.0, thumb)
+    }
+}
+
+priv fn ribbon_text(p: Position, ply: u64) -> str {
+    if ply == 0 { return "Start" }
+    let entry = p.scoresheet[ply - 1]
+    if ply > 1 && entry.contains("...") {
+        let start = (entry.find(" ") ?? 0) + 1
+        return entry[start..entry.len()]
+    }
+    entry.clone()
+}
+
+priv fn ribbon_width(p: Position, ply: u64) -> f64 {
+    16.0 + ribbon_text(p, ply).len().to_f64() * 8.0
+}
+
+priv fn ribbon(mut v: ui.View<Msg>, p: Position, ply: u64, width: f64) {
+    // Grow around the cursor until neither neighbor fits. Work stays bounded
+    // by the visible moves even for a long imported game.
+    let first = ply
+    let last = ply
+    let used = ribbon_width(p, ply)
+    for _ in 0..p.ply {
+        let left = if first > 0 { ribbon_width(p, first - 1) } else { width }
+        let right = if last < p.ply { ribbon_width(p, last + 1) } else { width }
+        if used + left <= width && (ply - first <= last - ply || used + right > width) {
+            first -= 1
+            used += left
+        } else if used + right <= width {
+            last += 1
+            used += right
+        } else { break }
+    }
+    let x = 8.0f64
+    for i in first..=last {
+        let span = ribbon_width(p, i)
+        let full = if i == 0 { "Start position" } else { p.scoresheet[i - 1].clone() }
+        study_button(mut v, "ply$i", x, 60.0, span, ribbon_text(p, i), .Seek { ply: i }, 0,
+            i == ply, if i == ply { "Current: $full" } else { full }, .Notation)
+        x += span
+    }
+}
+
+fn review_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
+    block(mut v, "strip", 0.0, 0.0, w, STRIP, solid(mut v, b.preview().set.palette().strip))
+    let p = b.line().position
+    let end = p.ply
+    let ply = std.num.min(b.game.position.ply, end)
+    let mode = if b.game.mode == .Computer { "Practice" } else if b.variation.is_some() { "Variation" } else { "Review" }
+    let finished = b.game.position.outcome != .Playing
+    let progress = if b.game.bot_turn() { "Thinking…" } else { "$ply/$end" }
+    let wide = w >= 464.0
+    if finished {
+        label(mut v, "mode", 12.0, 3.0, "$mode  ·  $progress", text_style(mut v, 11.0, ui.FACE_MEDIUM, 0xBCBFB9))
+        label(mut v, "result", 12.0, 20.0, b.game.status(),
+            text_style(mut v, if wide { 12.0 } else { 10.0 }, ui.FACE_SEMIBOLD, LABEL), true)
+    } else {
+        label(mut v, "mode", 12.0, 3.0, mode, text_style(mut v, 13.0, ui.FACE_SEMIBOLD, LABEL))
+        label(mut v, "progress", 12.0, 21.0, progress,
+            text_style(mut v, if progress.len() > 9 { 9.0 } else { 11.0 }, ui.FACE_MONO, 0xBCBFB9), true)
+    }
+    let back = if wide { 116.0f64 } else { 62.0f64 }
+    let start: f64 = if !finished { 76.0 } else if wide { 166.0 } else { 148.0 }
+    let action = w - back - (if finished { 8.0 } else { 84.0 })
+    let step = std.num.min(42.0, (action - start) / 4.0)
+    let x = (start + action - step * 4.0) / 2.0
+    study_button(mut v, "first", x, 6.0, step, "|‹", .Seek { ply: 0 }, 0, false, "Start position", .Transport)
+    study_button(mut v, "previous", x + step, 6.0, step, "‹", .Seek { ply: ply.saturating_sub(1) }, 0, false, "Previous move", .Transport)
+    study_button(mut v, "next", x + step * 2.0, 6.0, step, "›", .Seek { ply: std.num.min(ply + 1, end) }, 0, false, "Next move", .Transport)
+    study_button(mut v, "end", x + step * 3.0, 6.0, step, "›|", .Seek { ply: end }, 0, false, "End position", .Transport)
+    if b.game.position.outcome == .Playing && b.game.mode == .Local {
+        study_button(mut v, "practice", action, 6.0, 76.0, "Play Rook", .Practice)
+    } else if !finished {
+        study_button(mut v, "analysis", action, 6.0, 76.0, "Analyze", .Analyze)
+    }
+    study_button(mut v, "return", w - back - 8.0, 6.0, back, if wide { "Return to game" } else { "Return" },
+        .Return, 0, false, "Return to game")
+    block(mut v, "actions", w - back - 8.0, 14.0, 1.0, 16.0, study_rule(mut v))
+    scrubber(mut v, ply, end, w)
+    ribbon(mut v, p, ply, w - 80.0)
+    block(mut v, "divider", w - 68.0, 67.0, 1.0, 18.0, study_rule(mut v))
+    study_button(mut v, "notation", w - 64.0, 60.0, 56.0, "Moves", .Moves, 0, false, "Open scoresheet")
+}
+

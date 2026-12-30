@@ -58,18 +58,21 @@ function transition(before, after) {
   return { from, to, piece, victim, castle, promotion: pawn && piece !== after.cells[to] }
 }
 
-// A short, dry impact: noise at contact and two rapidly damped, inharmonic
-// wood resonances. Cache each articulation at the device sample rate.
+// A soft, filtered contact excites several quickly damped, inharmonic modes.
+// Four cached grains keep repeated moves from sounding mechanically identical.
 function wood(context, frequency) {
-  const buffer = context.createBuffer(1, Math.ceil(context.sampleRate * 0.085), context.sampleRate)
+  const buffer = context.createBuffer(1, Math.ceil(context.sampleRate * 0.12), context.sampleRate)
   const samples = buffer.getChannelData(0)
+  let grain = 0
   for (let i = 0; i < samples.length; i++) {
     const t = i / context.sampleRate
     const phase = 2 * Math.PI * frequency * t
-    samples[i] = (1 - Math.exp(-5500 * t)) * (
-      0.32 * Math.sin(phase) * Math.exp(-83 * t) +
-      0.18 * Math.sin(phase * 2.63) * Math.exp(-186 * t) +
-      0.26 * (Math.random() * 2 - 1) * Math.exp(-420 * t))
+    grain += 0.18 * (Math.random() * 2 - 1 - grain)
+    samples[i] = (1 - Math.exp(-3500 * t)) * (
+      0.24 * Math.sin(phase) * Math.exp(-75 * t) +
+      0.12 * Math.sin(phase * 2.37) * Math.exp(-135 * t) +
+      0.06 * Math.sin(phase * 4.11) * Math.exp(-240 * t) +
+      0.30 * grain * Math.exp(-270 * t))
   }
   return buffer
 }
@@ -87,24 +90,25 @@ function contacts() {
       }
       const at = context.currentTime + delay
       function tap(offset, frequency, volume) {
-        if (!buffers.has(frequency)) buffers.set(frequency, wood(context, frequency))
+        const variation = Math.floor(Math.random() * 4)
+        const key = `${frequency}:${variation}`
+        if (!buffers.has(key)) buffers.set(key, wood(context, frequency * (0.97 + variation * 0.02)))
         const source = context.createBufferSource()
-        source.buffer = buffers.get(frequency)
+        source.buffer = buffers.get(key)
         const gain = context.createGain()
         gain.gain.value = volume
         source.connect(gain).connect(context.destination)
         source.start(at + offset)
       }
       if (castle) {
-        tap(0, 325, 0.70)
-        tap(0.055, 450, 0.58)
+        tap(0, check ? 345 : 310, 0.62)
+        tap(0.065, 375, 0.48)
       } else if (victim !== null) {
-        tap(0, 820, 0.48)
-        tap(0.021, 260, 0.86)
+        tap(0, 490, 0.35)
+        tap(0.021, check ? 340 : 285, 0.70)
       } else {
-        tap(0, 390, 0.55)
+        tap(0, check ? 410 : 350, check ? 0.64 : 0.55)
       }
-      if (check) tap(0.095, 1060, 0.42)
     } catch (error) {
       console.warn('Rook sound unavailable', error)
     }
@@ -113,17 +117,40 @@ function contacts() {
 
 export function createBoard(root, play) {
   const cells = buildGrid(root)
+  const guide = root.querySelector('#guide')
+  const underline = document.createElement('i')
+  underline.className = 'underline'
+  underline.setAttribute('aria-hidden', 'true')
   const contact = contacts()
   const motion = window.matchMedia('(prefers-reduced-motion: reduce)')
   let state, flipped, hints, position, ply
   let cursor = 52
   let selected = null
   let held = null
-  let draggedTo = null
+  let dropOffset = null
   let glide = null
 
   // A half-turn is its own inverse. DOM order always follows the visible rows.
   const orient = i => flipped ? 63 - i : i
+  function pointOut(move) {
+    guide.toggleAttribute('hidden', !move)
+    if (!move) return
+    const a = orient(move.from)
+    const z = orient(move.to)
+    const x = 100 * file(a)
+    const y = 100 * row(a)
+    const dx = 100 * file(z) - x
+    const dy = 100 * row(z) - y
+    const source = guide.querySelector('rect')
+    source.setAttribute('x', x + 3)
+    source.setAttribute('y', y + 3)
+    const angle = Math.atan2(dy, dx) * 180 / Math.PI
+    guide.querySelector('g').setAttribute('transform', `translate(${x + 50} ${y + 50}) rotate(${angle})`)
+    const end = Math.hypot(dx, dy) - 12
+    for (const path of guide.querySelectorAll('path')) {
+      path.setAttribute('d', `M32 0H${end}m-16 -16 16 16-16 16`)
+    }
+  }
   const cellAt = i => cells[orient(i)]
   const playable = () => state && !state.bot && !state.over && state.panel === 'Closed'
   const owns = i => state.cells[i] !== '' && color(state.cells[i]) === state.turn
@@ -174,7 +201,7 @@ export function createBoard(root, play) {
     document.removeEventListener('keydown', settle, true)
   }
 
-  function animateMove({ from, to, piece, victim, promotion, castle }, before, pieces) {
+  function animateMove({ from, to, piece, victim, promotion, castle }, before, pieces, drop) {
     const img = cellAt(to).querySelector('img')
     if (!img?.animate || motion.matches || document.hidden) return 0
     glide = { animations: [], extras: [] }
@@ -196,34 +223,37 @@ export function createBoard(root, play) {
     // square contains a 64pt image, lifted 3pt on the bottom rank.
     const y = i => row(i) * 72 - (row(i) === 7 ? 3 : 0)
     function path(a, b, height, zIndex) {
-      const dx = (file(orient(a)) - file(orient(b))) * 72 / 64 * 100
-      const dy = (y(orient(a)) - y(orient(b))) / 64 * 100
-      return [0, 0.25, 0.5, 0.74, 0.98, 1].map(offset => {
-        const lift = height * 3 * offset * (1 - offset)
+      const dx = drop ? drop.x : (file(orient(a)) - file(orient(b))) * 72 / 64 * 100
+      const dy = drop ? drop.y : (y(orient(a)) - y(orient(b))) / 64 * 100
+      return [0, 0.25, 0.5, 0.74, 0.92, 0.98, 1].map(offset => {
+        // Touch down at 72% of elapsed time (92% of eased travel).
+        const t = Math.min(1, offset / 0.92)
+        const lift = height * (drop ? 1 - t : 4 * t * (1 - t))
+        const compression = offset === 0.92 ? height : 0
         const x = dx * (1 - offset)
-        const y = dy * (1 - offset) - lift * 7.5
+        const y = dy * (1 - offset) - lift * 8 + compression
         return {
           offset, zIndex,
-          transform: `translate(${x}%, ${y}%) scale(${1 + lift * 0.09})`,
-          filter: `drop-shadow(0 ${lift * 1.2}cqw ${lift * 0.78}cqw rgb(16 19 22 / ${lift * 0.35}))`,
+          transform: `translate(${x}%, ${y}%) scale(${1 + lift * 0.065 - compression * 0.014})`,
+          filter: `drop-shadow(0 ${lift}cqw ${lift * 0.65}cqw rgb(16 19 22 / ${lift * 0.29}))`,
         }
       })
     }
-    if (victim !== null) {
+    if (!drop && victim !== null) {
       run(extra(victim, before.cells[victim]), [
         { offset: 0.56, opacity: 1, transform: 'scale(1)' },
         { offset: 0.94, opacity: 0, transform: 'scale(.84)' },
         { opacity: 0, transform: 'scale(.84)' },
       ])
     }
-    if (castle) {
+    if (!drop && castle) {
       const corner = row(from) * 8 + (to > from ? 7 : 0)
       const middle = (from + to) / 2
       run(cellAt(middle).querySelector('img'), path(corner, middle, 0, 2))
     }
     const frames = path(from, to, 1, 3)
     if (promotion) {
-      for (const frame of frames) frame.opacity = frame.offset >= 0.98 ? 1 : 0
+      for (const frame of frames) frame.opacity = Math.max(0, Math.min(1, (frame.offset - 0.74) / 0.24))
       run(extra(to, piece), frames.map(frame => ({ ...frame, opacity: 1 - frame.opacity })))
     }
     run(img, frames).onfinish = settle
@@ -232,7 +262,7 @@ export function createBoard(root, play) {
     document.addEventListener('pointerdown', settle, true)
     document.addEventListener('keydown', settle, true)
     // Contact comes just before the lift settles. Web Audio uses seconds.
-    return timing.duration / 1000 * 0.72
+    return drop ? 0 : timing.duration / 1000 * 0.72
   }
 
   function render(next, options) {
@@ -245,6 +275,7 @@ export function createBoard(root, play) {
     if (changed || flipped !== options.flipped || next.panel !== 'Closed' || next.over || next.bot) endHold()
     state = next
     flipped = options.flipped
+    pointOut(options.tip)
     hints = options.hints
     position = key
     ply = next.moves.length
@@ -269,24 +300,27 @@ export function createBoard(root, play) {
       cell.classList.toggle('destination', state.last?.to === i)
       setPiece(cell, state.cells[i], sets[options.set], changedSet)
     }
+    if (state.last) cellAt(state.last.to).prepend(underline)
+    else underline.remove()
     markSelection()
     if (focused && document.activeElement !== cellAt(cursor)) focus()
     if (advanced && options.moved && state.last) {
       const move = transition(before, state)
-      const delay = options.animate && (move.to !== draggedTo || move.promotion)
-        ? animateMove(move, before, sets[options.set]) : 0
+      // The app skips the glide and reply delay for direct manipulation.
+      const drop = move.promotion ? null : dropOffset
+      const delay = drop || options.animate
+        ? animateMove(move, before, sets[options.set], drop) : 0
       if (options.sounds) contact(move, state.check, delay)
     }
     if (state.panel !== 'Promotion') {
       window.removeEventListener('click', promotionClick, true)
-      draggedTo = null
+      dropOffset = null
     }
   }
 
   function commit(to, dragged) {
     const from = selected
     selected = null
-    draggedTo = dragged ? to : null
     play(from, to, { dragged })
   }
 
@@ -307,7 +341,7 @@ export function createBoard(root, play) {
     if (img) {
       drop?.classList.remove('drop')
       img.style.removeProperty('transform')
-      root.classList.remove('dragging')
+      root.classList.remove('dragging', 'lifted')
     }
     if (root.hasPointerCapture(id)) root.releasePointerCapture(id)
   }
@@ -358,6 +392,7 @@ export function createBoard(root, play) {
       if (Math.hypot(x - held.x, y - held.y) < threshold) return
       held.img = cellAt(selected).querySelector('img')
       root.classList.add('dragging')
+      root.classList.toggle('lifted', !!document.querySelector('#strip.animate'))
     }
     const box = cellAt(selected).getBoundingClientRect()
     const dx = x - box.left - box.width / 2
@@ -381,12 +416,20 @@ export function createBoard(root, play) {
   root.addEventListener('pointerup', event => {
     if (!held || event.pointerId !== held.id) return
     const { i, toggle, img } = held
+    const lifted = root.classList.contains('lifted')
     // Native hit testing shares the grid's pixel-rounded edges, even in capture.
     const to = hit(document.elementFromPoint(event.clientX, event.clientY))
     endHold()
     if (!img && i !== to) return
     if (!img && toggle) return cancel()
     if (!legal(to)) return
+    if (img && lifted) {
+      const box = cellAt(to).getBoundingClientRect()
+      dropOffset = {
+        x: ((event.clientX - box.left) / box.width - 0.5) * 72 / 64 * 100,
+        y: ((event.clientY - box.top) / box.height - 0.5 + (row(orient(to)) === 7 ? 1 / 24 : 0)) * 72 / 64 * 100,
+      }
+    }
     commit(to, Boolean(img))
     if (state.panel === 'Promotion') {
       window.addEventListener('click', promotionClick, { capture: true, once: true })

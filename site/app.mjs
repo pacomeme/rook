@@ -128,14 +128,15 @@ function start(engine) {
   const strip = createStrip(document.querySelector('#strip'), action, preview);
   const openings = document.querySelector('#openings');
   const moveHistory = document.querySelector('#history');
-  const undo = document.querySelector('#undo');
+  const scrub = review.querySelector('#scrub');
+  const ribbon = review.querySelector('#ribbon');
   const gallery = document.querySelector('#sets');
   const picker = gallery && setPicker(set => {
     if (state.panel !== 'Closed') return;
     action('save', { set });
   });
   if (gallery) {
-    const materials = { Graphite: 'Anodized aluminum', Prism: 'Tinted resin', Atelier: 'Porcelain & walnut' };
+    const materials = { Graphite: 'Ivory & matte ink', Prism: 'Tinted resin', Atelier: 'Porcelain & walnut' };
     for (const radio of picker.group.children) {
       const material = document.createElement('span');
       material.className = 'material';
@@ -153,25 +154,59 @@ function start(engine) {
   const study = createStudy(engine);
   const initial = engine.fen();
   let fileRequest = 0;
-  let retryPly = null;
+  let tip = null;
+  let insight = null;
   let originalFlip = false;
 
   function preview(settings) {
-    board.render(state, { ...settings, flipped, animate: false, moved: false });
+    board.render(state, { ...settings, flipped, animate: false, moved: false, tip });
     picker?.select(settings.set);
   }
 
   function renderSidebar(moves) {
     openings.hidden = study.active || state.human === 'black' || state.over || state.moves.length > 0 || engine.fen() !== initial;
     moveHistory.hidden = !openings.hidden;
-    undo.disabled = !state.undo || study.active;
-    undo.hidden = study.active;
-    document.querySelector('#side-hint').disabled = state.bot || state.over;
-    document.querySelector('#side-review').disabled = !moves.length;
+    document.querySelector('#side-review').hidden = !moves.length || study.active || state.over;
     const scoresheet = moveHistory.querySelector('ol');
     scoreMoves(scoresheet, moves, state.moves.length, action);
     const selected = scoresheet.querySelector('[aria-current]');
     if (selected) scoresheet.scrollTop = selected.offsetTop - scoresheet.clientHeight / 2;
+  }
+
+  function renderTimeline(moves) {
+    review.hidden = !study.active;
+    if (!study.active) return;
+    const ply = state.moves.length;
+    const end = moves.length;
+    document.querySelector('#line-name').textContent = study.practice ? 'Practice' : study.variation ? 'Variation' : 'Review';
+    document.querySelector('#progress').textContent = `${ply} / ${end}`;
+    for (const button of review.querySelectorAll('[data-action="first"], [data-action="previous"]')) button.disabled = !ply;
+    for (const button of review.querySelectorAll('[data-action="last"], [data-action="next"]')) button.disabled = ply === end;
+    review.querySelector('[data-action="main"]').hidden = !study.variation;
+    review.querySelector('[data-action="practice"]').hidden = study.practice || state.over;
+    scrub.max = end;
+    scrub.disabled = !end;
+    scrub.value = ply;
+    scrub.setAttribute('aria-valuetext', moves[ply - 1] || 'Starting position');
+    scrub.style.setProperty('--played', `${end ? 100 * ply / end : 0}%`);
+    scoreMoves(ribbon, moves, ply, action);
+    const current = ribbon.querySelector('[aria-current]');
+    ribbon.scrollLeft = current ? current.offsetLeft + (current.offsetWidth - ribbon.clientWidth) / 2 : 0;
+  }
+
+  function renderResult() {
+    const count = Math.ceil(state.moves.length / 2);
+    const length = `${count} ${count === 1 ? 'move' : 'moves'}`;
+    const detail = finish.querySelector('#insight');
+    detail.textContent = [count && length, insight?.detail].filter(Boolean).join('  ·  ');
+    detail.hidden = !detail.textContent;
+    const explore = finish.querySelector('[data-action="turning"]');
+    explore.hidden = !insight;
+    if (insight) {
+      const number = state.moves[insight.ply].split('.')[0];
+      explore.textContent = `Explore ${number}`;
+      explore.setAttribute('aria-label', `Explore move ${number}: ${insight.title}`);
+    }
   }
 
   function render({ dragged = false, replaced = false, fresh = false } = {}) {
@@ -189,8 +224,10 @@ function start(engine) {
       state.over !== previous.over || state.level !== previous.level || state.offered !== previous.offered;
     if (changed) {
       advice.hidden = true;
+      tip = null;
       if (study.active && !replaced) study.advance();
       if (!study.active && !replaced && (state.moves.length || state.over || history.current)) history.save(state);
+      if (!study.active) insight = state.over ? engine.advice(true) : null;
     }
     const moves = study.moves ?? state.moves;
     if (state.panel === 'More') {
@@ -198,20 +235,14 @@ function start(engine) {
       const canSave = !!engine.save() && !engine.pgn().includes('[SetUp "1"]');
       strip.renderGameSave({ canSave, message: history.message });
     }
-    board.render(state, { ...preferences, flipped, animate, moved });
+    board.render(state, { ...preferences, flipped, animate, moved, tip });
     strip.render(state, { ...preferences, flipped, moves, study: study.active, practice: study.practice });
     picker?.select(preferences.set);
     if (openings && changed) renderSidebar(moves);
     restart.hidden = state.over || study.active;
     finish.hidden = !state.over || study.active;
-    finish.querySelector('[data-action="turning"]').disabled = !state.moves.length;
-    review.hidden = !study.active;
-    document.querySelector('#line-name').textContent = study.practice ? 'Practice' : study.variation ? 'Variation' : 'Review';
-    document.querySelector('#progress').textContent = `${state.moves.length} / ${moves.length}`;
-    review.querySelector('[data-action="previous"]').disabled = !state.moves.length;
-    review.querySelector('[data-action="next"]').disabled = state.moves.length === moves.length;
-    review.querySelector('[data-action="main"]').hidden = !study.variation;
-    review.querySelector('[data-action="practice"]').hidden = study.practice || state.over;
+    if (!finish.hidden) renderResult();
+    renderTimeline(moves);
     if (replaced || !previous || state.status !== previous.status || previous.moves.length !== state.moves.length ||
         state.offered !== previous.offered) {
       const status = state.offered ? `Draw offered. ${state.status}` : state.status;
@@ -376,6 +407,7 @@ function start(engine) {
   });
 
   function seek(ply, main = false) {
+    const entering = !study.active;
     if (state.panel !== 'Closed') engine.command('Cancel');
     if (!study.active) originalFlip = flipped;
     if (!study.seek(ply, main)) {
@@ -387,18 +419,23 @@ function start(engine) {
     render({ replaced: true });
     const step = review.querySelector('.steps button:enabled');
     if (step && !review.contains(document.activeElement)) step.focus({ preventScroll: true });
-    document.querySelector('#game').scrollIntoView({ block: 'nearest' });
+    if (entering) document.querySelector('#game').scrollIntoView({ block: 'nearest' });
+    return true;
   }
 
   function suggest(turning) {
+    if (!turning && (state.bot || state.over)) return;
     if (state.panel !== 'Closed') engine.command('Cancel');
-    const result = engine.advice(turning);
+    const result = turning && !study.active && state.over ? insight : engine.advice(turning);
+    if (turning && result && !seek(result.ply)) return;
+    tip = result;
     render();
-    retryPly = turning ? result?.ply : null;
-    advice.querySelector('strong').textContent = result?.title || (turning ? 'No clear turning point' : 'No hint available');
+    advice.querySelector('strong').textContent = result
+      ? (turning ? `Turning point · ${result.title}` : result.title)
+      : (turning ? 'No clear turning point' : 'No hint available');
     advice.querySelector('span').textContent = result?.detail || 'Try another position.';
-    advice.querySelector('[data-action="retry"]').hidden = retryPly == null;
     advice.hidden = false;
+    board.focus();
     advice.scrollIntoView({ block: 'nearest' });
   }
 
@@ -417,7 +454,7 @@ function start(engine) {
         const choice = state.choices[arg];
         engine.choose(arg);
         const after = engine.state();
-        if (after.panel === 'Closed' && (choice === 'New game' ||
+        if (after.panel === 'Closed' && (choice === 'New game' || choice === 'Random side…' ||
           (state.panel === 'ConfirmMode' && arg === 1) ||
           (state.panel === 'Options' && (after.human !== state.human || (after.level === 'Local') !== (state.level === 'Local'))))) {
           return render({ fresh: true });
@@ -435,15 +472,15 @@ function start(engine) {
       case 'history': return showHistory();
       case 'hint': return suggest(false);
       case 'turning': return suggest(true);
-      case 'retry':
-        seek(retryPly);
-        board.focus();
-        return;
       case 'dismiss':
         advice.hidden = true;
+        tip = null;
+        render();
         board.focus();
         return;
       case 'seek': return seek(arg);
+      case 'first': return seek(0);
+      case 'last': return seek(study.moves.length);
       case 'previous': return seek(state.moves.length - 1);
       case 'next': return seek(state.moves.length + 1);
       case 'main': return seek(study.fork, true);
@@ -487,6 +524,7 @@ function start(engine) {
   }
 
   restart.disabled = instructions.disabled = games.disabled = false;
+  scrub.addEventListener('input', () => seek(scrub.valueAsNumber));
   games.addEventListener('click', showHistory);
   document.querySelector('#library-import').addEventListener('click', () => {
     library.close();
@@ -498,8 +536,12 @@ function start(engine) {
   document.addEventListener('keydown', event => {
     if (event.defaultPrevented || state.panel !== 'Closed' || event.isComposing || event.altKey ||
         event.metaKey || event.ctrlKey || event.target.closest('dialog, input, textarea, select, [role="radio"]')) return;
+    if (event.key === 'Escape' && !advice.hidden) {
+      action('dismiss');
+      return;
+    }
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-    if (event.target.closest('#history ol') || (event.target.closest('#board') && !event.shiftKey && !state.over)) return;
+    if (event.target.closest('#history ol, #ribbon') || (event.target.closest('#board') && !event.shiftKey && !state.over)) return;
     const ply = state.moves.length + (event.key === 'ArrowLeft' ? -1 : 1);
     if (ply < 0 || ply > (study.moves ?? state.moves).length || (!study.active && !state.moves.length)) return;
     event.preventDefault();
@@ -517,10 +559,6 @@ function start(engine) {
         document.querySelector('main').scrollIntoView({ block: 'nearest' });
       });
     }
-    undo.addEventListener('click', () => {
-      action('undo');
-      if (!state.moves.length) board.focus();
-    });
     window.addEventListener('hashchange', () => {
       if (location.hash === '#play') board.focus();
     });

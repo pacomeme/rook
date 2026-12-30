@@ -1,5 +1,70 @@
 namespace rook
 
+test "review timeline scrubs across redraws and opens a black-first scoresheet" {
+    for w in [MIN_WIDTH, WIDTH] {
+        let b = bot_board(true)
+        let none = ui.ImageId.none()
+        b.images.pieces = Vec.filled(36, (none, none))
+        let fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 3 42"
+        assert b.load_document("[SetUp \"1\"]\n[FEN \"$fen\"]\n\n42... e5 43. Nf3 Nc6 44. d4 *", false)
+        b.study(.Review)
+        let bottom = w + title_height()
+        let scene = ui.Scene.open<Msg>(CAPACITY, w, bottom + STRIP.to_f32())
+        let window = ui.Window.headless(.Dark)
+        let _ = scene.step_outline(b, mut window, ui.OutlineText {})
+        scene.input(mut b, .Down { x: 16.0, y: bottom + 49.0 })
+        assert b.game.position.ply == 0
+        let _ = scene.step_outline(b, mut window, ui.OutlineText {})
+        scene.input(mut b, .Move { x: w / 2.0, y: bottom + 49.0 })
+        assert b.game.position.ply == 2
+        let _ = scene.step_outline(b, mut window, ui.OutlineText {})
+        scene.input(mut b, .Up { x: w, y: bottom + 49.0 })
+        assert b.game.position.ply == 4
+        let _ = scene.step_outline(b, mut window, ui.OutlineText {})
+        scene.input(mut b, .Down { x: w - 32.0, y: bottom + 76.0 })
+        scene.input(mut b, .Up { x: w - 32.0, y: bottom + 76.0 })
+        assert b.shelf == .Moves
+        let _ = scene.step_outline(b, mut window, ui.OutlineText {})
+        scene.input(mut b, .Down { x: w / 2.0 + 90.0, y: bottom - 113.0 })
+        scene.input(mut b, .Up { x: w / 2.0 + 90.0, y: bottom - 113.0 })
+        assert b.game.position.notation() == "42... e5"
+        let _ = scene.step_outline(b, mut window, ui.OutlineText {})
+        scene.input(mut b, .Down { x: 30.0, y: bottom + 76.0 })
+        scene.input(mut b, .Up { x: 30.0, y: bottom + 76.0 })
+        assert b.game.position.ply == 0
+    }
+}
+
+test "hints leave the board playable and clear after the move" {
+    let b = bot_board(true)
+    let cmds = ui.Cmds.new<Msg>()
+    b.update(.Tool { tool: .Hint }, mut cmds, 0)
+    assert b.game.panel == .Closed
+    let .Some(a) = b.advice else { assert false }
+    let grid = Grid.fit(352.0, 448.0, 1.0)
+    for i in [a.suggestion.origin, a.suggestion.target] {
+        let point = grid.center(i)
+        b.update(.Input { action: .Down, point, grid }, mut cmds, 0)
+        b.update(.Input { action: .Up, point, grid }, mut cmds, 0)
+    }
+    assert b.game.position.ply == 1 && b.advice.is_none()
+    assert b.search.is_some()
+}
+
+test "exploring a tactic shows its actual position and preserves the result" {
+    let b = bot_board(true)
+    let cmds = ui.Cmds.new<Msg>()
+    assert b.load_document("1. f3 e5 2. g4 Qh4# 0-1", false)
+    let original = b.game.record()
+    b.update(.Tool { tool: .Analyze }, mut cmds, 0)
+    assert b.review.is_some() && b.game.panel == .Closed
+    assert b.game.position.ply == 3
+    let .Some(a) = b.advice else { assert false }
+    assert b.game.position.allows(a.suggestion.origin, a.suggestion.target)
+    b.update(.Tool { tool: .Return }, mut cmds, 0)
+    assert b.game.record() == original && b.advice.is_none()
+}
+
 test "review variations, practice and keyboard navigation leave live play untouched" {
     let b = bot_board(true)
     b.rotated = true
@@ -18,6 +83,11 @@ test "review variations, practice and keyboard navigation leave live play untouc
     }
     assert b.game.position.notation() == "1... c5"
     assert b.variation.is_some()
+    for command in [Command.Options, .New] {
+        b.update(.Choose { command }, mut cmds, 0)
+        b.update(.Input { action: .Cancel, point: grid.center(0), grid }, mut cmds, 0)
+        assert b.variation.is_some() && b.game.position.notation() == "1... c5"
+    }
     for action in [Action.Left, .Right] {
         b.update(.Input { action, point: grid.center(0), grid }, mut cmds, 0)
     }
@@ -101,6 +171,30 @@ test "review never saves over a result and undo starts another game" {
         assert games.len() == 2
         assert games[0].game.position.ply == 3
         assert games[1].game.record() == finished
+    }
+}
+
+test "a confirmed restart from review preserves the finished game" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let slot = SaveSlot.in_directory("/rook")
+        let b = bot_board(true)
+        b.load_save(SaveSlot.in_directory("/rook"))
+        let cmds = ui.Cmds.new<Msg>()
+        assert b.load_document("1. f3 e5 2. g4 Qh4# 0-1", false)
+        b.update_native(.Tool { tool: .ImportPgn }, mut cmds)
+        let original = b.game.record()
+        b.update_native(.Tool { tool: .Seek { ply: 0 } }, mut cmds)
+        b.update_native(.Choose { command: .New }, mut cmds)
+        assert b.game.panel == .ConfirmNew
+        let grid = Grid.fit(576.0, 672.0, 1.0)
+        for action in [Action.Right, .Confirm] {
+            b.update_native(.Input { action, point: grid.center(0), grid }, mut cmds)
+        }
+        assert b.review.is_none() && b.game_id == 0
+        autosave_click(mut b, 52, mut cmds)
+        autosave_click(mut b, 36, mut cmds)
+        let entries = slot.recent()
+        assert entries.len() == 2 && entries[1].game.record() == original
     }
 }
 

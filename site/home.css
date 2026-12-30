@@ -82,10 +82,10 @@ nav .brand { color: #fffcf4; margin-right: auto; font-size: 1.75rem; font-weight
 #play > .back { display: none; }
 body:has(#play:target) { display: grid; background: #0c0c0e; }
 .site:has(#play:target) > :not(#play) { display: none; }
-#play:target { grid-template-columns: min(60%, max(340px, 100svh - 175px)) 1fr; padding-bottom: 18px; }
+#play:target { grid-template-columns: min(60%, max(340px, 100svh - 224px)) 1fr; padding-bottom: 18px; }
 @media (min-width: 901px) {
   #play:target:has(:is(#review, #finish):not([hidden])) {
-    grid-template-columns: min(60%, max(340px, 100svh - 224px)) 1fr;
+    grid-template-columns: min(60%, max(340px, 100svh - 304px)) 1fr;
   }
 }
 #play:target > .back { display: block; grid-column: 1 / -1; width: fit-content; padding: 18px 0; font-size: 1.15rem; }
@@ -97,7 +97,7 @@ main {
   border-radius: 12px;
   box-shadow: 0 0 0 1px #ffffff24, 0 18px 48px #0005;
 }
-header, footer { height: 46px; margin: 0; color: #c9cdd1; padding: 0 6px; background: #191b1e; }
+header, footer { height: 46px; margin: 0; color: #d3d4cf; padding: 0 6px; background: #191b1a; }
 header { grid-area: 1 / 2; border-radius: 0 12px 0 0; }
 footer { grid-area: 1 / 1; border-radius: 12px 0 0; }
 header h1 { display: none; }
@@ -237,8 +237,8 @@ aside h2, #desktop h2 { margin: 0; font-size: 2.6rem; font-weight: 570; line-hei
   .actions a { font-size: 1.15rem; padding-inline: 14px; gap: 10px; }
   .site:has(#play:target) { margin-block: 0; align-self: start; }
   #play, #play:target { grid-template-columns: minmax(0, 1fr); }
-  #play:target { max-width: max(320px, 100svh - 166px); margin: auto; }
-  #play:target:has(:is(#review, #finish):not([hidden])) { max-width: max(320px, 100svh - 244px); }
+  #play:target { max-width: max(320px, 100svh - 216px); margin: auto; }
+  #play:target:has(:is(#review, #finish):not([hidden])) { max-width: max(320px, 100svh - 296px); }
   aside { margin-top: 32px; }
   aside h2, #desktop h2, #sets h2 { font-size: 2rem; }
   #openings p { margin-bottom: 14px; }
@@ -276,8 +276,8 @@ aside h2, #desktop h2 { margin: 0; font-size: 2.6rem; font-weight: 570; line-hei
   .site:has(#play:target) { margin: auto; align-self: center; }
   .site > :not(#play), #play:target > .back, aside, footer { display: none; }
   #play, #play:target, #play:target:has(:is(#review, #finish):not([hidden])) { display: block; padding: 0; max-width: none; }
-  main { display: block; width: min(100vw, max(260px, 100svh - 96px)); }
-  main:has(:is(#review, #finish):not([hidden])) { width: min(100vw, max(260px, 100svh - 182px)); }
+  main { display: block; width: min(100vw, max(260px, 100svh - 144px)); }
+  main:has(:is(#review, #finish):not([hidden])) { width: min(100vw, max(260px, 100svh - 228px)); }
   header { justify-content: flex-end; border-radius: 12px 12px 0 0; }
 }
 @media (max-height: 560px) and (min-width: 560px) and (orientation: landscape) {

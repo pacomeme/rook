@@ -11,7 +11,7 @@ const settings = {
 const promotions = { Queen: 'Q', Rook: 'R', Bishop: 'B', Knight: 'N' }
 const confirmations = {
   ConfirmNew: 'Replace this game?',
-  ConfirmMode: 'Switch modes and start over?',
+  ConfirmMode: 'Start over with these options?',
   ConfirmResign: 'Resign this game?',
 }
 
@@ -33,6 +33,31 @@ function tool(name, click, className) {
   const node = button('', click, className)
   node.setAttribute('aria-label', name)
   node.title = name
+  return node
+}
+
+const paths = {
+  Undo: 'M9 5 3 11l6 6M3 11h10c5 0 7.5 3 7.5 8',
+  Hint: 'M9 17c0-3-3.5-4-3.5-8A6.5 6.5 0 0 1 18.5 9c0 4-3.5 5-3.5 8ZM10 21h4',
+  Flip: 'M3 9a9.5 9.5 0 0 1 16-3l2 3m0-5v5h-5M21 15a9.5 9.5 0 0 1-16 3l-2-3m0 5v-5h5',
+  Settings: 'M3 7h3m5 0h10M3 17h10m5 0h3M11 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0M18 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0',
+  More: 'M4.5 12h.1m7.4 0h.1m7.4 0h.1',
+  down: 'M5 9l7 7 7-7',
+}
+
+function icon(name) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.setAttribute('viewBox', '0 0 24 24')
+  svg.setAttribute('aria-hidden', 'true')
+  const path = document.createElementNS(svg.namespaceURI, 'path')
+  path.setAttribute('d', paths[name])
+  svg.append(path)
+  return svg
+}
+
+function control(name, click) {
+  const node = tool(name, click, name.toLowerCase())
+  node.append(icon(name), element('span', 'caption', name))
   return node
 }
 
@@ -85,6 +110,7 @@ export function setPicker(change) {
 }
 
 export function scoreMoves(list, moves, ply, action) {
+  const paired = list.classList.contains('scoresheet')
   // Preserve existing buttons and keyboard focus as the line grows.
   for (let i = list.childElementCount; i > moves.length; i--) list.lastChild.remove()
   list.querySelector('[aria-current]')?.removeAttribute('aria-current')
@@ -92,16 +118,24 @@ export function scoreMoves(list, moves, ply, action) {
   if (previous) previous.tabIndex = -1
   const fragment = document.createDocumentFragment()
   for (const [i, move] of moves.entries()) {
-    const existing = list.children[i]?.firstChild
-    if (existing) {
-      if (existing.textContent !== move) existing.textContent = move
-      continue
+    let entry = list.children[i]?.firstChild
+    if (!entry) {
+      const row = element('li', '')
+      entry = button('', () => action('seek', i + 1))
+      entry.tabIndex = -1
+      row.append(entry)
+      fragment.append(row)
     }
-    const row = element('li', '')
-    const entry = button(move, () => action('seek', i + 1))
-    entry.tabIndex = -1
-    row.append(entry)
-    fragment.append(row)
+    if (!paired) {
+      if (entry.textContent !== move) entry.textContent = move
+    } else if (entry.getAttribute('aria-label') !== move) {
+      const [number, san] = move.split(' ')
+      const black = number.endsWith('...')
+      entry.setAttribute('aria-label', move)
+      entry.parentNode.style.gridColumn = black ? '2' : '1'
+      entry.textContent = san
+      if (!black || i === 0) entry.prepend(element('span', 'number', number))
+    }
   }
   list.append(fragment)
   if (!moves.length) return
@@ -128,34 +162,48 @@ export function scoreMoves(list, moves, ply, action) {
 export function createStrip(root, action, preview) {
   let game, prefs, opener
   let view = 'Closed'
+  let viewFromOptions = false
   let subview = ''
   let fromMore = false
   const cancel = () => action('command', 'Cancel')
   const board = document.getElementById('board')
 
   const bar = element('div', 'bar')
-  const turn = element('span', 'turn')
   const rook = image(24)
-  turn.append(rook)
+  const turn = element('span', 'turn')
   const status = element('span', 'status')
   const offer = element('span', 'offer', 'Draw offered')
   const message = element('span', 'message')
   message.append(status, offer)
-  const last = button('', () => open('Moves', last), 'notation')
-  const swatch = tool('Settings', () => open('Settings', swatch), 'settings')
-  swatch.setAttribute('aria-keyshortcuts', ',')
-  swatch.title = 'Settings (,)'
-  swatch.append(element('span', 'swatch'), element('span', 'caption', 'Settings'))
-  const more = tool('More', () => open('More', more), 'more')
+  turn.append(rook, message)
+  const notation = element('span', 'move')
+  const last = button('', () => {
+    if (prefs.study) open('Moves', last)
+    else action('seek', game.moves.length)
+  }, 'notation')
+  last.append(notation, icon('down'))
+  const controls = element('div', 'controls')
+  const takeBack = control('Undo', undo)
+  takeBack.setAttribute('aria-keyshortcuts', 'Meta+Z Control+Z')
+  takeBack.title = /Mac|iPhone|iPad/.test(navigator.platform) ? 'Undo (⌘Z)' : 'Undo (Ctrl+Z)'
+  const hint = control('Hint', () => action('hint'))
+  const flip = control('Flip', () => action('flip'))
+  flip.title = 'Flip board'
+  const settingsButton = control('Settings', () => open('Settings', settingsButton))
+  settingsButton.setAttribute('aria-keyshortcuts', ',')
+  settingsButton.title = 'Settings (,)'
+  const more = control('More', () => open('More', more))
   more.setAttribute('aria-keyshortcuts', 'M')
   more.title = 'More (M)'
+  controls.append(takeBack, hint, flip, settingsButton, more)
   const options = tool('Play options', () => open('Options', options), 'mode')
   options.setAttribute('aria-keyshortcuts', 'P')
   const mode = element('span', 'caption')
+  const compactMode = element('span', 'compact')
   const seat = image(24)
-  options.append(mode, seat)
+  options.append(mode, compactMode, icon('down'), seat)
   const marker = element('span', 'turn-marker')
-  bar.append(turn, message, last, swatch, more, options, marker)
+  bar.append(turn, last, options, marker)
 
   const saveGame = button('Save game', event => action('save-game', event.currentTarget))
   const openGame = button('Open game…', event => action('open-game', event.currentTarget), 'next')
@@ -179,8 +227,8 @@ export function createStrip(root, action, preview) {
   const actions = element('div', 'save-settings')
   actions.hidden = true
   panel.append(header, items, actions)
-  root.replaceChildren(bar, panel)
-  const tools = [last, swatch, more, options]
+  root.replaceChildren(bar, controls, panel)
+  const tools = [settingsButton, more, options]
   for (const node of tools) {
     node.setAttribute('aria-haspopup', 'dialog')
     node.setAttribute('aria-controls', panel.id)
@@ -210,7 +258,7 @@ export function createStrip(root, action, preview) {
   }
 
   function undo() {
-    if (!game.undo) return
+    if (takeBack.disabled) return
     if (view !== 'Closed') cancel()
     action('undo')
   }
@@ -219,65 +267,85 @@ export function createStrip(root, action, preview) {
     const moves = button('Moves', () => navigate('Moves'), 'next')
     const history = button('Game history', () => action('history'), 'next')
     history.setAttribute('aria-haspopup', 'dialog')
-    const flip = button('Flip board', () => action('flip'))
-    const takeBack = button('Undo move', undo)
-    takeBack.disabled = !game.undo
-    takeBack.setAttribute('aria-keyshortcuts', 'Meta+Z Control+Z')
-    const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘Z' : 'Ctrl+Z'
-    const hint = element('span', 'shortcut', shortcut)
-    hint.setAttribute('aria-hidden', 'true')
-    takeBack.append(hint)
-    const preferences = button('Settings', () => navigate('Settings'), 'next')
     moves.dataset.link = 'Moves'
-    preferences.dataset.link = 'Settings'
-    const suggest = button(game.over ? 'Turning point' : 'Hint', () => action(game.over ? 'turning' : 'hint'))
-    suggest.disabled = game.bot || (game.over && !game.moves.length)
-    items.append(moves, suggest)
-    if (!game.over && !prefs.practice) items.append(button('Play vs Rook from here', () => action('practice')))
+    moves.disabled = !prefs.moves.length
+    items.append(moves)
+    if (prefs.study) {
+      if (!game.over && !game.bot) items.append(button('Hint', () => action('hint')))
+      items.append(button('Flip board', () => action('flip')))
+    }
+    if (game.over && game.moves.length) items.append(button('Turning point', () => action('turning')))
+    if (!game.over && !prefs.practice) items.append(button('Play Rook from here', () => action('practice')))
     if (prefs.study) items.append(button('Return to game', () => action('return')))
     history.classList.add('separate')
-    items.append(flip, takeBack, preferences, history, saveGame, openGame,
+    items.append(history, saveGame, openGame,
       button('Export PGN', () => action('pgn')),
       button('Copy FEN', () => action('fen')), saveMessage)
   }
 
-  function choices() {
-    const levels = element('div', 'levels')
-    for (const [index, text] of game.choices.entries()) {
-      if (view === 'More' && prefs.study) {
-        if (index === 0) moreItems()
-        continue
-      }
+  function playOptions() {
+    const local = game.level === 'Local'
+    const level = game.difficulty
+    // Reorder the presentation only. Each click commits its engine choice,
+    // which may open a confirmation before replacing a game in progress.
+    function group(title) {
+      const row = element('div', 'segments')
+      row.setAttribute('role', 'group')
+      row.setAttribute('aria-label', title)
+      items.append(element('h3', 'play-heading', title), row)
+      return row
+    }
+    function option(row, text, index, selected) {
       const item = button(text, () => action('choose', index))
-      if (view === 'Options') {
-        if (index === game.cursor) item.setAttribute('aria-current', 'true')
-        if (text.startsWith('Computer · ')) {
-          if (!levels.childElementCount) {
-            levels.setAttribute('role', 'group')
-            levels.setAttribute('aria-label', 'Computer difficulty')
-            items.append(element('h3', 'play-heading', 'Play against Rook'), levels)
-          }
-          item.textContent = text.slice('Computer · '.length)
-          item.setAttribute('aria-label', text)
-          item.setAttribute('aria-pressed', String(index === game.cursor))
-          levels.append(item)
-          continue
-        }
-        if (index > 0) item.className = 'side'
-      } else if (view === 'Promotion') {
-        const icon = image(30)
+      item.setAttribute('aria-pressed', String(selected))
+      row.append(item)
+      return item
+    }
+    const opponent = group('Opponent')
+    const levels = ['Easy', 'Normal', 'Hard']
+    option(opponent, 'Rook', levels.indexOf(level) + 1, !local)
+    option(opponent, 'Two players', 0, local)
+    const difficulty = group(local ? 'Rook difficulty' : 'Difficulty')
+    for (const [i, name] of levels.entries()) {
+      option(difficulty, name, i + 1, !local && level === name)
+    }
+    const sides = group(local ? 'Play against Rook as' : 'Play as')
+    const pieces = { White: 'K', Random: 'Kk', Black: 'k' }
+    for (const [i, name] of Object.keys(pieces).entries()) {
+      const item = option(sides, name, i + 4, !local && game.human === name.toLowerCase())
+      const art = element('span', 'side-art')
+      for (const key of pieces[name]) {
+        const piece = image(26)
+        piece.src = sets[prefs.set][key]
+        art.append(piece)
+      }
+      item.prepend(art)
+    }
+    items.append(button('New game', () => action('choose', 7), 'primary'))
+  }
+
+  function choices() {
+    if (view === 'Options') return playOptions()
+    if (view === 'More') moreItems()
+    for (const [index, text] of game.choices.entries()) {
+      // Play options already has a dedicated trigger. Keep the original
+      // indices for draw offers, claims, New game and Resign.
+      if (view === 'More' && (prefs.study || index === 0)) continue
+      const item = button(text, () => action('choose', index))
+      if (view === 'Promotion') {
+        const art = image(30)
         const piece = promotions[text]
-        icon.src = sets[prefs.set][game.turn === 'white' ? piece : piece.toLowerCase()]
-        item.prepend(icon)
+        art.src = sets[prefs.set][game.turn === 'white' ? piece : piece.toLowerCase()]
+        item.prepend(art)
       } else if (view === 'More') {
-        if (index === 0) item.className = 'next'
-        if (text === 'New game') item.className = 'separate'
+        if (text === 'New game' || (index === 1 && !game.offered)) item.className = 'separate'
         if (text === 'Resign…') item.className = 'danger'
       } else if (index > 0) {
         item.className = view === 'ConfirmResign' ? 'danger' : 'primary'
       }
-      items.append(item)
-      if (view === 'More' && index === 0) moreItems()
+      if (view === 'More' && game.offered && (text === 'Accept draw' || text === 'Decline draw')) {
+        items.insertBefore(item, items.querySelector('[data-link="Moves"]'))
+      } else items.append(item)
     }
   }
 
@@ -322,29 +390,29 @@ export function createStrip(root, action, preview) {
 
   function positionPanel() {
     if (panel.hidden) return
-    const fromHeader = view === 'ConfirmNew' && opener?.id === 'new'
+    const fromHeader = view === 'ConfirmNew' && !viewFromOptions && opener?.id === 'new'
     panel.classList.toggle('from-header', fromHeader)
     let anchor = more
-    if (view === 'Options' || view === 'ConfirmMode') anchor = options
-    if (view === 'Settings' && !fromMore) anchor = swatch
+    if (view === 'Options' || view === 'ConfirmMode' || (view === 'ConfirmNew' && viewFromOptions)) anchor = options
+    if (view === 'More' && opener === options) anchor = options
+    if (view === 'Settings' && !fromMore) anchor = settingsButton
     if (view === 'Moves' && !fromMore) anchor = last
-    if (!anchor.offsetWidth) anchor = more
-    for (const node of tools) {
+    if (!anchor.offsetWidth) anchor = prefs.study ? options : more
+    for (const node of prefs.study ? [...tools, last] : tools) {
       node.setAttribute('aria-expanded', String(node === anchor && view !== 'Promotion' && !fromHeader))
     }
     if (view === 'Promotion') {
       const square = prefs.flipped ? 63 - game.promotion : game.promotion
       panel.style.setProperty('--center', `${(square % 8 + 0.5) * 12.5}%`)
       panel.classList.toggle('below', square < 8)
-    } else if (fromHeader) {
-      const { left, width } = opener.getBoundingClientRect()
-      panel.style.setProperty('--center', `${left + width / 2 - root.getBoundingClientRect().left}px`)
     } else {
-      panel.style.setProperty('--center', `${anchor.offsetLeft + anchor.offsetWidth / 2}px`)
+      const { left, width } = (fromHeader ? opener : anchor).getBoundingClientRect()
+      panel.style.setProperty('--center', `${left + width / 2 - root.getBoundingClientRect().left}px`)
     }
   }
 
   function showPanel(next, returnTo) {
+    viewFromOptions = view === 'Options'
     view = next
     items.replaceChildren()
     actions.hidden = view !== 'Settings'
@@ -352,7 +420,8 @@ export function createStrip(root, action, preview) {
     root.classList.toggle('open', !panel.hidden)
     if (panel.hidden) {
       for (const node of tools) node.setAttribute('aria-expanded', 'false')
-      const target = opener?.offsetWidth ? opener : more
+      if (prefs.study) last.setAttribute('aria-expanded', 'false')
+      const target = opener?.offsetWidth ? opener : prefs.study ? options : more
       opener = null
       subview = ''
       target.focus({ preventScroll: true })
@@ -382,7 +451,9 @@ export function createStrip(root, action, preview) {
         const list = element('ol', 'scoresheet')
         list.setAttribute('aria-label', 'Moves in order')
         scoreMoves(list, prefs.moves, game.moves.length, action)
-        items.append(button('Starting position', () => action('seek', 0)), list)
+        const start = button('Starting position', () => action('seek', 0))
+        if (!game.moves.length) start.setAttribute('aria-current', 'step')
+        items.append(start, list)
       } else items.append(element('p', 'empty', 'No moves yet.'))
     }
     else if (view === 'Settings') switches()
@@ -391,7 +462,7 @@ export function createStrip(root, action, preview) {
     positionPanel()
     items.scrollTop = 0
     const link = returnTo && items.querySelector(`[data-link="${returnTo}"]`)
-    const focus = link || items.querySelector('button[aria-current], [role="radio"][aria-checked="true"]') ||
+    const focus = link || items.querySelector('button[aria-current], [aria-pressed="true"], [role="radio"][aria-checked="true"]') ||
       items.querySelector('button:enabled:not([hidden]), ol') || close
     focus.focus({ preventScroll: true })
     focus.scrollIntoView({ block: 'nearest' })
@@ -401,22 +472,38 @@ export function createStrip(root, action, preview) {
     game = state
     prefs = preferences
     root.classList.toggle('animate', prefs.animate)
-    bar.classList.toggle('started', !!game.moves.length)
     bar.classList.toggle('over', game.over)
+    root.classList.toggle('study', prefs.study)
+    takeBack.disabled = game.panel === 'Promotion' ||
+      (prefs.study && !prefs.practice ? !game.moves.length : !game.undo)
+    hint.disabled = game.bot || game.over
     status.classList.toggle('check', game.check && !game.over)
     status.textContent = game.status
     offer.hidden = !game.offered
     more.setAttribute('aria-label', game.offered ? 'More: draw offered' : 'More')
-    last.textContent = game.moves.at(-1) || (prefs.study ? 'Start' : '')
-    last.title = last.textContent ? `Moves: ${last.textContent}` : 'Moves'
+    notation.textContent = game.moves.at(-1) || 'Start'
+    last.hidden = !prefs.moves.length
+    last.disabled = !prefs.moves.length
+    last.title = last.disabled ? 'No moves yet' : `${prefs.study ? 'Moves' : 'Review moves'}: ${notation.textContent}`
     last.setAttribute('aria-label', last.title)
+    if (prefs.study) {
+      last.setAttribute('aria-haspopup', 'dialog')
+      last.setAttribute('aria-controls', panel.id)
+      last.setAttribute('aria-expanded', String(view === 'Moves' && !fromMore))
+    } else {
+      last.removeAttribute('aria-haspopup')
+      last.removeAttribute('aria-controls')
+      last.removeAttribute('aria-expanded')
+    }
     const local = game.level === 'Local'
     const left = local ? 'white' : game.human
     const right = left === 'white' ? 'black' : 'white'
     rook.alt = left === 'white' ? 'White' : 'Black'
     if (rook.src !== seats[left]) rook.src = seats[left]
     if (seat.src !== seats[right]) seat.src = seats[right]
-    mode.textContent = local ? 'Two players' : `Rook · ${game.level}`
+    const review = prefs.study && !prefs.practice
+    mode.textContent = review ? 'More' : local ? 'Two players' : `Rook · ${game.level}`
+    compactMode.textContent = review ? 'More' : local ? '2 players' : `Rook · ${game.level[0]}`
     const label = `${prefs.study ? 'Review options' : 'Play options'}: ${mode.textContent}, ${right}`
     options.setAttribute('aria-label', label)
     options.title = `${label} (P)`
@@ -473,10 +560,11 @@ export function createStrip(root, action, preview) {
 
   document.addEventListener('click', event => {
     if (view === 'Closed' || event.target.closest?.('dialog[open]') ||
-        panel.contains(event.target) || tools.some(node => node.contains(event.target))) return
+        panel.contains(event.target) || (prefs.study && last.contains(event.target)) ||
+        tools.some(node => node.contains(event.target))) return
     cancel()
   }, true)
   const resize = new ResizeObserver(positionPanel)
-  for (const node of [root, ...tools]) resize.observe(node)
+  for (const node of [root, ...tools, last]) resize.observe(node)
   return { render, renderGameSave }
 }

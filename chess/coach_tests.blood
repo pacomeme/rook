@@ -111,7 +111,7 @@ test "review finds missed mate at the position before the move" {
     }
     assert advice.ply == 3
     assert advice.title == "Missed mate"
-    assert advice.detail == "Qh4# ends the game."
+    assert advice.detail == "Black could have played Qh4# instead of 2... a6."
 }
 
 test "review starts at the imported position" {
@@ -126,5 +126,5 @@ test "review starts at the imported position" {
     }
     assert advice.ply == 0
     assert advice.title == "Missed capture"
-    assert advice.detail == "Rxa2 captures on an unattacked square."
+    assert advice.detail == "White could have played Rxa2 without an immediate recapture."
 }

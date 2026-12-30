@@ -117,8 +117,10 @@ fn Position.turning_point(p: Position) -> Option<Advice> {
             let san = layout.algebraic(m, piece)
             let mate = after.checked(after.turn) && !after.has_move()
             let played_mate = next.checked(next.turn) && !next.has_move()
+            let who = if piece.side == .White { "White" } else { "Black" }
             if mate && !played_mate {
-                return .Some(Advice { ply, title: "Missed mate", detail: "$san# ends the game.", suggestion: m })
+                let detail = "$who could have played $san# instead of ${p.scoresheet[ply]}."
+                return .Some(Advice { ply, title: "Missed mate", detail, suggestion: m })
             }
             if played_mate {
                 let .Some(mover) = layout.cells[played.origin] else { return .None }
@@ -131,9 +133,11 @@ fn Position.turning_point(p: Position) -> Option<Advice> {
             let score = layout.priority(m)
             if score > rank {
                 let title = if taken { "Loose piece" } else { "Missed capture" }
-                let detail = if ply > 0 && p.played[ply - 1].target == m.target {
-                    "${p.scoresheet[ply - 1]} left the mover exposed. $san has no immediate recapture."
-                } else { "$san captures on an unattacked square." }
+                let detail = if !taken {
+                    "$who could have played $san without an immediate recapture."
+                } else if ply > 0 && p.played[ply - 1].target == m.target {
+                    "${p.scoresheet[ply - 1]} left a piece exposed to $san."
+                } else { "$san captured on an unattacked square." }
                 found = .Some(Advice { ply, title, detail, suggestion: m })
                 rank = score
             }

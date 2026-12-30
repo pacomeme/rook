@@ -2,9 +2,9 @@ namespace rook
 
 // Set up the native window, bootstrap preferences and run the event loop.
 const WIDTH: f32 = 576.0
-const HEIGHT: f32 = 624.0
+const HEIGHT: f32 = 672.0
 const MIN_WIDTH: f32 = 352.0
-const MIN_HEIGHT: f32 = 400.0
+const MIN_HEIGHT: f32 = 448.0
 const CAPACITY: u64 = 896
 
 extern service Preferences {

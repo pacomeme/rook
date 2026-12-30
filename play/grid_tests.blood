@@ -1,7 +1,9 @@
 namespace rook
 
 test "draw and hit edges agree at minimum, default and fractional cell sizes" {
-    for grid in [Grid.fit(352.0, 400.0, 1.0), Grid.fit(576.0, 624.0, 2.0),
+    assert Grid.fit(352.0, 448.0, 1.0).side == 352.0
+    assert Grid.fit(576.0, 672.0, 2.0).side == 576.0
+    for grid in [Grid.fit(352.0, 448.0, 1.0), Grid.fit(576.0, 672.0, 2.0),
                  Grid.fit(697.0, 501.0, 2.0), Grid.fit(481.0, 731.0, 1.0)] {
         for i in 0..64 {
             let x = grid.x + grid.edge(i % 8)

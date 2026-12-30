@@ -129,7 +129,7 @@ export async function createEngine(bytes) {
 
     choose(index) {
       if (!Number.isInteger(index) || index < 0 || index > 0xffffffff) return false
-      return Boolean(wasm.rook_choose(game(), index))
+      return Boolean(wasm.rook_choose(game(), index, Math.random() < 0.5 ? 0 : 1))
     },
 
     command(name) {

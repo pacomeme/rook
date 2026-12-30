@@ -77,12 +77,12 @@ priv fn Game.release(mut g: Game, hit: Option<Square>, now: f64) {
     }
 }
 
-priv fn Game.panel_input(mut g: Game, action: Action) {
+priv fn Game.panel_input(mut g: Game, action: Action, random_side: Side) {
     let choices = g.choices()
     if choices.is_empty() { return }
     match action {
         .Cancel | .Down => g.open_panel(.Closed)
-        .Confirm => g.command(choices[g.cursor])
+        .Confirm => g.command(choices[g.cursor], random_side)
         .Left | .UpArrow => {
             g.cursor = (g.cursor + choices.len() - 1) % choices.len()
             g.panel_focus += 1
@@ -95,9 +95,9 @@ priv fn Game.panel_input(mut g: Game, action: Action) {
     }
 }
 
-fn Game.input(mut g: Game, action: Action, grid: Grid, point: Point, now: f64) {
+fn Game.input(mut g: Game, action: Action, grid: Grid, point: Point, now: f64, random_side: Side = .White) {
     if g.panel != .Closed {
-        g.panel_input(action)
+        g.panel_input(action, random_side)
         return
     }
     if g.position.outcome != .Playing || g.bot_turn() { return }

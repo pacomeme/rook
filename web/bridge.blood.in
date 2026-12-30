@@ -55,6 +55,7 @@ priv fn Game.snapshot(g: Game) -> std.bytes.Bytes {
     w.field_bool("over", p.outcome != .Playing)
     w.field_bool("bot", g.bot_turn())
     w.field_str("level", if g.mode == .Local { "Local" } else { g.level.label() })
+    w.field_str("difficulty", g.level.label())
     w.field_str("human", if g.mode == .Computer && g.human == .Black { "black" } else { "white" })
     w.field_bool("undo", g.can_undo())
     w.field_array("legal") { mut legal =>
@@ -170,6 +171,8 @@ pub fn rook_advice(handle: u64, turning: bool, mut out: [u8]) -> u32 {
         let w = std.json.Writer.with_capacity(256)
         w.begin_object()
         w.field_u64("ply", a.ply)
+        w.field_u64("from", a.suggestion.origin)
+        w.field_u64("to", a.suggestion.target)
         w.field_str("title", a.title)
         w.field_str("detail", a.detail)
         w.end_object()
@@ -225,11 +228,12 @@ pub fn rook_move(handle: u64, origin: u32, target: u32, letter: u32) -> bool {
 }
 
 @export("rook_choose")
-pub fn rook_choose(handle: u64, index: u32) -> bool {
+pub fn rook_choose(handle: u64, index: u32, random: u32) -> bool {
     std.hot.with_box_mut<WebGame, bool>(handle) { mut s =>
         let choices = s.game.choices()
         if index.to_u64() >= choices.len() { return false }
-        s.command(choices[index.to_u64()])
+        s.search = .None
+        s.game.command(choices[index.to_u64()], if random % 2 == 0 { .White } else { .Black })
         true
     }
 }
