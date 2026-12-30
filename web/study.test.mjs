@@ -158,11 +158,12 @@ test('early declared draws survive study and relaunch from history', async t => 
   assert.equal(reader.game.record(), result);
 });
 
-test('launch migrates a legacy save once and skips damaged and completed games', async t => {
+test('launch migrates a 0.2.0 save once and skips damaged and completed games', async t => {
   const store = storage(t);
   const { game } = await tab(t);
-  assert.ok(game.importPgn('1. d4 *'));
-  store.setItem('rook.game', `1:${Buffer.from(game.save()).toString('base64')}`);
+  assert.ok(game.importPgn('1. e4 c5 2. Nf3 *'));
+  // Two-player game saved by the published v0.2.0 Rook.html.
+  store.setItem('rook.game', '123/3:Uk9PSwEAAQAAAwA0JAAKGgA+LQCW7Pyb');
   const migrated = await tab(t);
   assert.ok(migrated.history.resume());
   assert.equal(migrated.game.record(), game.record());
