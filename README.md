@@ -8,7 +8,7 @@ Rook is a native chess app for macOS, Windows and Linux, written in [Blood](http
 
 ## Rook for desktop
 
-[Build Rook from source](packaging/README.md) on the platform you’ll play on. Prebuilt downloads aren’t available yet.
+[Build Rook from source](packaging/README.md) or check [GitHub Releases](https://github.com/pacomeme/rook/releases) for published downloads and signing information.
 
 | Platform | Build output |
 | --- | --- |
@@ -42,7 +42,9 @@ Open <http://127.0.0.1:8080/> and move the pawn from e2 to e4. Rook plays Black.
 
 ## Docs
 
-[Rules and verification](RULES.md) · [Desktop builds](packaging/README.md) · [CI and GitHub Pages](ci/README.md)
+[Rules and verification](RULES.md) · [Desktop builds](packaging/README.md) · [CI and GitHub Pages](ci/README.md) · [Release checklist](release/README.md)
+
+Pull requests are limited to repository collaborators. Anyone can [report a bug](https://github.com/pacomeme/rook/issues).
 
 ## License
 
