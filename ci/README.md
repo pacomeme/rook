@@ -99,7 +99,8 @@ the Wasm engine and piece artwork in a temporary package and checks that the
 tested engine is embedded in the page. `Rook.html` must match
 `build/site/play.html` byte for byte.
 
-On x64 Linux with Nix and a running Docker daemon, run the same command as CI:
+On x64 Linux with Nix and a running Docker daemon, build the Ubuntu image
+locally and run both package checks without registry credentials:
 
 ```sh
 nix run --no-update-lock-file .#linux
@@ -154,16 +155,22 @@ snapshot. The [Dockerfile](linux/Dockerfile) uses only that snapshot for
 the [package list](../packaging/linux-apt.txt). The flake supplies CA roots
 for the first HTTPS request. Ubuntu archive signature checks stay enabled.
 
-During the pilot, `builder: null` builds the recipe locally and runs the
-result by immutable Docker image ID. Docker can reuse layers on the same
-machine. To reuse a finished image across fresh runners:
+The Linux job in `pacomeme/rook` pulls the private builder by digest with
+`packages: read` on its `GITHUB_TOKEN`. [The pull step](linux/pull.sh)
+deletes its temporary Docker credentials before the build. Fork and
+Dependabot PRs run the same steps without package permission and skip the
+pull. Like local builds, they build the image from the pinned recipe and
+run it by Docker image ID. Both paths check the recipe label.
+
+To refresh the image:
 
 1. Run [Publish Ubuntu builder](../.github/workflows/builder.yml) manually
    from canonical `main`. Review the commit before approving the `release`
    environment. It runs `nix run .#linux -- --rebuild`, tests both packages,
    then pushes the tested image to GHCR and checks the pull by digest.
-2. Confirm `ghcr.io/pacomeme/rook-builder` is public so read-only jobs and
-   local builds can pull it anonymously. Copy the full `@sha256:` reference
+2. Keep `ghcr.io/pacomeme/rook-builder` private and grant `pacomeme/rook`
+   read access under **Package settings → Manage Actions access** if needed.
+   Keep the publisher’s write access. Copy the full `@sha256:` reference
    from the workflow summary into `builder` in a PR. Never use a tag or the
    local Docker image ID as the registry pin.
 3. Check the PR’s Linux job. A failed pull or mismatched recipe label fails

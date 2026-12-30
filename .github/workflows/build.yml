@@ -29,6 +29,12 @@ jobs:
       pull-requests: read
     outputs:
       mode: ${{ steps.plan.outputs.mode }}
+      # Package permissions apply to a whole job, including local actions.
+      linux-job: >-
+        ${{ github.repository == 'pacomeme/rook' &&
+            github.actor != 'dependabot[bot]' &&
+            (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+            && 'linux' || 'linux_source' }}
       reused: ${{ steps.reuse-ready.outputs.hit || 'false' }}
       reuse-bundle: ${{ steps.names.outputs.bundle }}
       reuse-site: ${{ steps.names.outputs.site }}
@@ -201,15 +207,24 @@ jobs:
   linux:
     name: Linux x64
     needs: plan
-    if: needs.plan.outputs.mode != 'docs' && needs.plan.outputs.reused != 'true'
+    if: needs.plan.outputs.linux-job == 'linux' && needs.plan.outputs.mode != 'docs' && needs.plan.outputs.reused != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
-    steps:
+    permissions:
+      contents: read
+      packages: read
+    steps: &linux-steps
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+      - id: builder
+        name: Pull the private Ubuntu builder by digest
+        if: github.job == 'linux'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash ci/linux/pull.sh ci/linux/ubuntu.json
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: chess-oracles
@@ -237,6 +252,7 @@ jobs:
       - uses: ./.github/actions/nix
       - name: Test and package on Ubuntu, then launch each package on clean Ubuntu
         env:
+          ROOK_PULLED_BUILDER: ${{ steps.builder.outputs.image }}
           ROOK_DOWNLOAD_CACHE: ${{ runner.temp }}/rook-downloads
           BLOOD_PKG_CACHE: ${{ runner.temp }}/rook-blood-pkg
           ROOK_ORACLE_DIR: ${{ runner.temp }}/rook-oracles
@@ -268,6 +284,16 @@ jobs:
           operation: save
           path: ${{ runner.temp }}/rook-blood-pkg
           key: ${{ steps.packages.outputs.key }}
+
+  linux_source:
+    name: Linux x64 (build Ubuntu image locally)
+    needs: plan
+    if: needs.plan.outputs.linux-job == 'linux_source' && needs.plan.outputs.mode != 'docs' && needs.plan.outputs.reused != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    steps: *linux-steps
 
   web:
     name: WebAssembly and website
@@ -316,7 +342,7 @@ jobs:
 
   verify:
     name: Rook CI
-    needs: [plan, linux, windows, web, macos]
+    needs: [plan, linux, linux_source, windows, web, macos]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
