@@ -1,0 +1,48 @@
+namespace rook
+
+test "opening has two full armies and twenty first moves" {
+    let p = Position.opening()
+    let count: u64 = 0
+    let moves: u64 = 0
+    for i in 0..64 {
+        if p.cells[i] is .Some(piece) {
+            count += 1
+            assert (piece.side == .White) == (i >= 48)
+        }
+        for j in 0..64 {
+            if p.allows(i, j) { moves += 1 }
+        }
+    }
+    assert count == 32
+    assert moves == 20
+}
+
+test "two pawn pushes and a knight move" {
+    let p = Position.opening()
+    assert !p.play(12, 28)
+    assert p.play(52, 36)
+    assert p.cells[52].is_none()
+    assert p.cells[36] == .Some(Piece { side: .White, kind: .Pawn })
+    assert p.turn == .Black
+    assert p.notation() == "1. e4"
+    assert p.play(12, 28)
+    assert p.notation() == "1... e5"
+    assert p.turn == .White
+    assert !p.play(36, 28)
+    assert p.play(62, 45)
+    assert p.notation() == "2. Nf3"
+}
+
+test "blocked paths, diagonal capture and occupied intermediate square" {
+    let p = Position.opening()
+    assert !p.play(56, 40)
+    assert !p.play(52, 43)
+    assert p.play(52, 36)
+    assert p.play(11, 27)
+    assert p.play(36, 27)
+    assert p.notation() == "2. exd5"
+    assert p.play(6, 21)
+    assert p.play(61, 25)
+    assert !p.play(13, 29)
+    assert p.ply == 5
+}

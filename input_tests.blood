@@ -1,0 +1,65 @@
+namespace rook
+
+test "draw and hit edges agree at minimum, default and fractional cell sizes" {
+    for grid in [Grid.fit(352.0, 400.0, 1.0), Grid.fit(576.0, 624.0, 2.0),
+                 Grid.fit(697.0, 501.0, 2.0), Grid.fit(481.0, 731.0, 1.0)] {
+        for i in 0..64 {
+            assert grid.hit(grid.center(i)) == .Some(i)
+            let x = grid.x + grid.edge(i % 8)
+            let y = grid.y + grid.edge(i / 8)
+            assert grid.hit(Point { x, y }) == .Some(i)
+        }
+        assert grid.hit(Point { x: grid.x - 0.1, y: grid.y }).is_none()
+        assert grid.hit(Point { x: grid.x, y: grid.y + grid.side }).is_none()
+    }
+}
+
+test "click e4, interrupt the glide and drag e5" {
+    let g = Game.opening()
+    let grid = Grid.fit(576.0, 624.0, 2.0)
+    let clicks: [u64; 2] = [52, 36]
+    for i in clicks {
+        g.input(.Down, grid, grid.center(i), 1.0)
+        g.input(.Up, grid, grid.center(i), 1.0)
+    }
+    assert g.position.notation() == "1. e4"
+    assert g.progress(1.055, false) > 0.7
+    g.input(.Down, grid, grid.center(12), 1.06)
+    assert g.glide.is_none()
+    g.input(.Drag, grid, grid.center(28), 1.1)
+    g.input(.Up, grid, grid.center(28), 1.2)
+    assert g.position.notation() == "1... e5"
+    assert g.selected().is_none()
+    assert g.glide.is_none()
+}
+
+test "illegal and outside drops retain targets, Escape cancels even on late release" {
+    let grid = Grid.fit(576.0, 624.0, 2.0)
+    let g = Game.opening()
+    for point in [grid.center(35), Point { x: 324.0, y: 600.0 }] {
+        g.input(.Down, grid, grid.center(52), 0.0)
+        g.input(.Drag, grid, point, 0.0)
+        g.input(.Up, grid, point, 0.0)
+        assert g.selected() == .Some(52)
+        assert g.position.allows(52, 36)
+    }
+    g.input(.Down, grid, grid.center(52), 0.0)
+    for action in [Action.Drag, .Cancel, .Up] {
+        g.input(action, grid, grid.center(36), 0.0)
+    }
+    assert g.selected().is_none()
+    assert g.position.ply == 0
+}
+
+test "keyboard starts at the moving pawn and respects reduced motion" {
+    let grid = Grid.fit(352.0, 400.0, 2.0)
+    let g = Game.opening()
+    for action in [Action.Tab, .Confirm, .UpArrow, .UpArrow, .Confirm] {
+        g.input(action, grid, grid.center(0), 1.0)
+    }
+    assert g.position.notation() == "1. e4"
+    assert g.progress(1.0, true) == 1.0
+    assert g.glide.is_none()
+    g.input(.Tab, grid, grid.center(0), 1.1)
+    assert g.focus == .Some(12)
+}

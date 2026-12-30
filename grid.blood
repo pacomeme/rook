@@ -1,0 +1,56 @@
+namespace rook
+
+// Shared boundaries in AppKit points, snapped once to backing pixels.
+@derive(Copy)
+struct Point {
+    x: f64
+    y: f64
+}
+
+@derive(Copy)
+struct Grid {
+    x: f64
+    y: f64
+    side: f64
+    scale: f64
+}
+
+const STRIP: f64 = 48.0
+
+fn Grid.fit(w: f64, h: f64, scale: f64) -> Grid {
+    let available = h - STRIP
+    let side = if w < available { w } else { available }
+    Grid {
+        x: ((w - side) * 0.5 * scale).round() / scale,
+        y: ((available - side) * 0.5 * scale).round() / scale,
+        side,
+        scale,
+    }
+}
+
+fn Grid.edge(g: Grid, i: u64) -> f64 {
+    (g.side * g.scale * i.to_f64() / 8.0).round() / g.scale
+}
+
+fn Grid.center(g: Grid, square: u64) -> Point {
+    let col = square % 8
+    let row = square / 8
+    Point {
+        x: g.x + (g.edge(col) + g.edge(col + 1)) * 0.5,
+        y: g.y + (g.edge(row) + g.edge(row + 1)) * 0.5,
+    }
+}
+
+fn Grid.index(g: Grid, offset: f64) -> Option<u64> {
+    if offset < 0.0 { return .None }
+    for i in 0..8 {
+        if offset < g.edge(i + 1) { return .Some(i) }
+    }
+    .None
+}
+
+fn Grid.hit(g: Grid, point: Point) -> Option<u64> {
+    let .Some(col) = g.index(point.x - g.x) else { return .None }
+    let .Some(row) = g.index(point.y - g.y) else { return .None }
+    .Some(8 * row + col)
+}

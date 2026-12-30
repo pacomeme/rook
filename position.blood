@@ -1,0 +1,112 @@
+namespace rook
+
+// Squares are in reading order: a8 = 0, h1 = 63.
+@derive(Copy, Eq)
+enum Side { White, Black }
+
+@derive(Copy, Eq)
+enum Kind { Pawn, Knight, Bishop, Rook, Queen, King }
+
+@derive(Copy, Eq)
+struct Piece {
+    side: Side
+    kind: Kind
+}
+
+@derive(Copy, Eq)
+struct Move {
+    origin: u64
+    target: u64
+    piece: Piece
+    capture: bool
+}
+
+struct Position {
+    cells: [Option<Piece>; 64]
+    turn: Side = .White
+    ply: u64 = 0
+    last: Option<Move> = .None
+}
+
+fn Position.opening() -> Position {
+    let rank: [Kind; 8] = [.Rook, .Knight, .Bishop, .Queen, .King, .Bishop, .Knight, .Rook]
+    let p = Position { cells: [.None; 64] }
+    for i in 0..8 {
+        p.cells[i] = .Some(Piece { side: .Black, kind: rank[i] })
+        p.cells[8 + i] = .Some(Piece { side: .Black, kind: .Pawn })
+        p.cells[48 + i] = .Some(Piece { side: .White, kind: .Pawn })
+        p.cells[56 + i] = .Some(Piece { side: .White, kind: rank[i] })
+    }
+    p
+}
+
+fn Position.owns(p: Position, square: u64) -> bool {
+    let .Some(piece) = p.cells[square] else { return false }
+    piece.side == p.turn
+}
+
+// Ordinary piece movement only. King safety and special moves are deferred.
+fn Position.allows(p: Position, origin: u64, target: u64) -> bool {
+    let .Some(piece) = p.cells[origin] else { return false }
+    if piece.side != p.turn { return false }
+    if p.cells[target] is .Some(other) {
+        if other.side == p.turn || other.kind == .King { return false }
+    }
+    let dx = (target % 8).to_i64() - (origin % 8).to_i64()
+    let dy = (target / 8).to_i64() - (origin / 8).to_i64()
+    let diagonal = dx.abs() == dy.abs()
+    let straight = dx == 0 || dy == 0
+    match piece.kind {
+        .Pawn => {
+            if target / 8 == 0 || target / 8 == 7 { return false }
+            let forward: i64 = if p.turn == .White { -1 } else { 1 }
+            if p.cells[target].is_some() { return dy == forward && dx.abs() == 1 }
+            if dx != 0 { return false }
+            let home: u64 = if p.turn == .White { 6 } else { 1 }
+            return dy == forward || (origin / 8 == home && dy == 2 * forward &&
+                p.cells[(origin + target) / 2].is_none())
+        }
+        .Knight => return dx.abs() * dy.abs() == 2
+        .King => return dx.abs() <= 1 && dy.abs() <= 1
+        .Bishop => if !diagonal { return false }
+        .Rook => if !straight { return false }
+        .Queen => if !straight && !diagonal { return false }
+    }
+    let steps = std.num.max(dx.abs(), dy.abs())
+    let stride = (8 * dy + dx) / steps
+    for i in 1..steps {
+        if p.cells[(origin.to_i64() + stride * i).to_u64()].is_some() { return false }
+    }
+    true
+}
+
+fn Position.play(mut p: Position, origin: u64, target: u64) -> bool {
+    let .Some(piece) = p.cells[origin] else { return false }
+    if !p.allows(origin, target) { return false }
+    p.last = .Some(Move { origin, target, piece, capture: p.cells[target].is_some() })
+    p.cells[target] = .Some(piece)
+    p.cells[origin] = .None
+    p.ply += 1
+    p.turn = if piece.side == .White { .Black } else { .White }
+    true
+}
+
+fn file_name(square: u64) -> str {
+    let i = square % 8
+    "abcdefgh"[i..i + 1]
+}
+
+fn Position.notation(p: Position) -> str {
+    let .Some(m) = p.last else { return "" }
+    let prefix = match m.piece.kind {
+        .Pawn => if m.capture { file_name(m.origin) } else { "" }
+        .Knight => "N"
+        .Bishop => "B"
+        .Rook => "R"
+        .Queen => "Q"
+        .King => "K"
+    }
+    let dots = if m.piece.side == .White { "." } else { "..." }
+    let take = if m.capture { "x" } else { "" }
+    "${(p.ply + 1) / 2}$dots $prefix$take${file_name(m.target)}${8 - m.target / 8}"
+}
