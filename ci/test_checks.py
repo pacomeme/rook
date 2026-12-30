@@ -25,12 +25,25 @@ class CheckTests(unittest.TestCase):
             plan="success",
             web="skipped",
             linux="skipped",
+            linux_source="skipped",
             windows="skipped",
             macos="skipped",
         )
         code = dict(docs, web="success", linux="success", windows="success")
         check_results("pull_request", "docs", docs)
         check_results("pull_request", "code", code)
+        source = dict(code, linux="skipped", linux_source="success")
+        check_results("pull_request", "code", source, linux_job="linux_source")
+        for wrong in (
+            code,
+            docs,
+            dict(source, linux="success"),
+            dict(source, linux_source="failure"),
+        ):
+            with self.subTest(wrong=wrong), self.assertRaises(SystemExit):
+                check_results("pull_request", "code", wrong, linux_job="linux_source")
+        with self.assertRaises(SystemExit):
+            check_results("pull_request", "code", code, linux_job="")
         for event in ("push", "merge_group", "workflow_dispatch"):
             self.assertEqual(plan(event, ""), "full")
             check_results(event, "full", dict(code, macos="success"))
@@ -52,6 +65,7 @@ class CheckTests(unittest.TestCase):
             plan="success",
             web="skipped",
             linux="skipped",
+            linux_source="skipped",
             windows="skipped",
             macos="skipped",
         )

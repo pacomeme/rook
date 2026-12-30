@@ -10,9 +10,12 @@ test -f ci/linux/build.sh || { echo "Run from the Rook checkout root" >&2; exit 
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 
-if [[ -n $ROOK_BUILDER && $# == 0 ]]; then
+if [[ -n ${ROOK_PULLED_BUILDER:-} && $# == 0 ]]; then
+    if [[ $ROOK_PULLED_BUILDER != "$ROOK_BUILDER" ]]; then
+        echo "Pulled builder does not match the digest in ci/linux/ubuntu.json" >&2
+        exit 1
+    fi
     image=$ROOK_BUILDER
-    time docker pull --platform linux/amd64 "$image"
 else
     echo "Building Ubuntu $ROOK_BASE from snapshot $ROOK_SNAPSHOT"
     time docker build --platform linux/amd64 --iidfile "$scratch/id" \

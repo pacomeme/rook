@@ -53,7 +53,7 @@ def validate_docs():
     print(f"Checked {len(paths)} Markdown files")
 
 
-def check_results(event, mode, results, *, reused=False):
+def check_results(event, mode, results, *, reused=False, linux_job="linux"):
     allowed = ("docs", "code") if event == "pull_request" else ("full",)
     if mode not in allowed:
         sys.exit(f"Unexpected check selection for {event}: {mode!r}")
@@ -61,14 +61,19 @@ def check_results(event, mode, results, *, reused=False):
         sys.exit(
             f"Only a full main push may reuse a verified build, got {event}/{mode}"
         )
+    if linux_job not in ("linux", "linux_source"):
+        sys.exit(f"Unexpected Linux job: {linux_job!r}")
     skip_platforms = mode == "docs" or reused
     expected = {
         "plan": "success",
-        "linux": "skipped" if skip_platforms else "success",
+        "linux": "skipped",
+        "linux_source": "skipped",
         "windows": "skipped" if skip_platforms else "success",
         "web": "skipped" if skip_platforms else "success",
         "macos": "success" if mode == "full" and not reused else "skipped",
     }
+    if not skip_platforms:
+        expected[linux_job] = "success"
     if results != expected:
         sys.exit(f"Required results for {mode}: {expected}; received {results}")
     print(f"All required jobs passed ({'reused full build' if reused else mode})")
@@ -93,4 +98,5 @@ if __name__ == "__main__":
             outputs.get("mode"),
             {name: job["result"] for name, job in needs.items()},
             reused=reused == "true",
+            linux_job=outputs.get("linux-job"),
         )
