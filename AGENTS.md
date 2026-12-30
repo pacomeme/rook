@@ -1,0 +1,16 @@
+# Rook
+
+## Chess engine
+
+- Keep `Layout.after` allocation-free. Previews, intended claims and perft share it; actual play goes through `Position.commit` for game-over checks, history and notation.
+- `Layout.allows` uses a queen to test promotion legality. Enumerate all four choices in `Layout.moves`; keep the original board intact until `Game.command` receives the choice.
+- `Position.history` holds repetition keys since the last irreversible change. A quiet move that loses castling rights clears it while the quiet counter advances. Use `scoresheet` for the full game.
+- `Layout.impossible` returning `false` can mean the search hit a limit. Changes affect dead draws and one-sided resignation or flag-fall decisions; test both paths in `game_tests.blood`.
+
+## Blood UI and verification
+
+- Blood UI owns the macOS window, input and Metal rendering. Its full-size view includes the 40-point title area; subtract `TITLE` before `Grid.fit` and add it back to `grid.y` for both drawing and hit testing.
+- A promotion button takes focus before its click arrives. Gate board blur cancellation on a held gesture or the panel disappears before the choice commits.
+- In `capture.blood`, `scene.input` takes logical points; `window.post_event` takes sixteenths of a point. After changing a fixture directly, invalidate and step the scene before clicking its new controls.
+- `make verify` captures presented Metal frames in `build/` without screen-recording access. Use a macOS window capture to check the native traffic lights; they sit outside the Metal frame.
+- `make harden` selects the property test by `-k 'generated games'`. Update the Makefile if renaming it; `--seeds` skips unseeded tests, so keep the full test run separate.
