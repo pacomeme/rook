@@ -33,6 +33,9 @@ struct Search {
     priv depth: u64 = 1
     priv choice: Option<Move> = .None
     priv candidate: Option<u64> = .None
+    priv variation: Option<u64> = .None
+    priv margin: i64 = 0
+    priv root_scores: Vec<i64> = []
     priv finished: bool = false
 }
 
@@ -83,6 +86,25 @@ fn Search.start(p: Position, level: Level, now_ns: u64) -> Search {
         })
     }
     s.stack_len = 1
+    s
+}
+
+// Seeded choices stay close to the best searched score, without random blunders.
+fn Search.start_varied(p: Position, level: Level, now_ns: u64, seed: u64) -> Search {
+    let s = Search.start(p, level, now_ns)
+    if s.finished { return s }
+    s.margin = match level {
+        .Easy => if p.ply < 12 { 12 } else { 10 }
+        .Normal => if p.ply < 12 { 8 } else { 0 }
+        .Hard => if p.ply < 12 { 4 } else { 0 }
+    }
+    if s.margin == 0 { return s }
+    s.variation = .Some(seed)
+    s.root_scores = Vec.filled(s.stack[0].moves.len(), -SEARCH_LIMIT)
+    let rng = std.rand.seeded(seed)
+    rng.shuffle(mut s.stack[0].moves.items.slice_mut(0, s.stack[0].moves.len()))
+    search_order(p.layout, mut s.stack[0].moves)
+    s.choice = .Some(s.stack[0].moves[0])
     s
 }
 
@@ -142,7 +164,10 @@ priv fn Search.visit(mut s: Search) {
     assert next.is_some()
     let .Some(layout) = next else { return }
     let alpha = -s.stack[parent].beta
-    let beta = -s.stack[parent].alpha
+    // A wider root window gives exact scores for alternatives within margin.
+    let beta = if parent == 0 && s.margin > 0 {
+        -std.num.max(-SEARCH_LIMIT, s.stack[parent].alpha - s.margin)
+    } else { -s.stack[parent].alpha }
     let reset = source.resets(m)
     let quiet = if reset { 0 } else { s.stack[parent].quiet + 1 }
     let reversible_from = if reset || source.rights != layout.rights { ply }
@@ -206,6 +231,9 @@ priv fn Search.accept(mut s: Search, value: i64) {
     // At most one parent per stack frame can complete on this visit.
     for _ in 0..s.stack_len {
         let i = s.stack_len - 1
+        if i == 0 && s.variation.is_some() {
+            s.root_scores[s.stack[0].next - 1] = reply
+        }
         if reply > s.stack[i].score {
             s.stack[i].score = reply
             if i == 0 { s.candidate = .Some(s.stack[0].next - 1) }
@@ -225,7 +253,28 @@ priv fn Search.complete_iteration(mut s: Search) {
     assert s.candidate.is_some()
     let .Some(index) = s.candidate else { return }
     let m = s.stack[0].moves[index]
-    s.choice = .Some(m)
+    let selected = index
+    // Never trade a forced mate for a small positional improvement or draw.
+    if s.variation is .Some(seed) {
+        if s.stack[0].score.abs() < SEARCH_MATE - 100 {
+            let count: u64 = 0
+            for score in s.root_scores {
+                if score > s.stack[0].score - s.margin { count += 1 }
+            }
+            if count > 0 {
+                let rng = std.rand.seeded(seed)
+                let pick = rng.below(count)
+                let seen: u64 = 0
+                for i in 0..s.root_scores.len() {
+                    if s.root_scores[i] > s.stack[0].score - s.margin {
+                        if seen == pick { selected = i; break }
+                        seen += 1
+                    }
+                }
+            }
+        }
+    }
+    s.choice = .Some(s.stack[0].moves[selected])
     if s.depth == s.depth_limit || s.stack[0].score == SEARCH_MATE - 1 {
         s.finished = true
         return

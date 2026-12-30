@@ -70,6 +70,21 @@ fn Layout.evaluate(p: Layout) -> i64 {
     let phase: i64 = 0
     let safety: i64 = 0
     let activity: i64 = 0
+    let white_pawns: [u64; 8] = [0; 8]
+    let black_pawns: [u64; 8] = [0; 8]
+    let white_bishops: u64 = 0
+    let black_bishops: u64 = 0
+    for square in 0..p.cells.len() {
+        let .Some(piece) = p.cells[square] else { continue }
+        if piece.kind == .Pawn {
+            if piece.side == .White { white_pawns[square % 8] += 1 }
+            else { black_pawns[square % 8] += 1 }
+        }
+        if piece.kind == .Bishop {
+            if piece.side == .White { white_bishops += 1 }
+            else { black_bishops += 1 }
+        }
+    }
     for square in 0..p.cells.len() {
         let .Some(piece) = p.cells[square] else { continue }
         let sign: i64 = if piece.side == p.turn { 1 } else { -1 }
@@ -80,8 +95,35 @@ fn Layout.evaluate(p: Layout) -> i64 {
             activity += sign * (6 - distance) * 6
         } else {
             score += sign * (material(piece.kind) + placement(piece, square))
+            let file = square % 8
+            if piece.kind == .Pawn {
+                let own = if piece.side == .White { white_pawns } else { black_pawns }
+                if own[file] > 1 { score -= sign * 12 }
+                let left = if file > 0 { own[file - 1] } else { 0 }
+                let right = if file < 7 { own[file + 1] } else { 0 }
+                if left + right == 0 { score -= sign * 10 }
+                let passed = true
+                let rank = home_rank(piece.side, square)
+                let first = if file == 0 { 0 } else { file - 1 }
+                let last = std.num.min(file + 1, 7)
+                for row in 0..8 {
+                    for f in first..=last {
+                        let other = row * 8 + f
+                        if p.cells[other] == .Some(Piece { side: piece.side.other(), kind: .Pawn }) &&
+                            home_rank(piece.side, other) > rank { passed = false }
+                    }
+                }
+                if passed { score += sign * rank * rank * 2 }
+            }
+            if piece.kind == .Rook {
+                let own = if piece.side == .White { white_pawns[file] } else { black_pawns[file] }
+                let enemy = if piece.side == .White { black_pawns[file] } else { white_pawns[file] }
+                if own == 0 { score += sign * (if enemy == 0 { 18 } else { 9 }) }
+            }
         }
     }
+    if white_bishops >= 2 { score += if p.turn == .White { 25 } else { -25 } }
+    if black_bishops >= 2 { score += if p.turn == .Black { 25 } else { -25 } }
     // Fade king safety into king activity as non-pawn material leaves the board.
     let opening = std.num.min(phase, FULL_PHASE)
     score + (opening * safety + (FULL_PHASE - opening) * activity) / FULL_PHASE
