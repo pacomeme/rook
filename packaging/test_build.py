@@ -135,12 +135,15 @@ class PackageTests(unittest.TestCase):
             extracted.mkdir()
             (source / "rook").write_bytes(b"binary")
             (extracted / "rook").write_bytes(b"binary")
+            stamp = (extracted / "rook").stat().st_mtime_ns
             check_payload(source, extracted)
             if os.name != "nt":
                 (source / "rook").chmod(0o755)
                 with self.assertRaisesRegex(PackageError, "lost executable bit"):
                     check_payload(source, extracted)
             (extracted / "rook").write_bytes(b"broken")
+            # A same-size replacement can land within one filesystem clock tick.
+            os.utime(extracted / "rook", ns=(stamp, stamp))
             with self.assertRaisesRegex(PackageError, "missing or changed file"):
                 check_payload(source, extracted)
 
