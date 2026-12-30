@@ -7,8 +7,8 @@ desktop packages and the offline game from one green `main` push. The
 1. **Choose a version in a PR.** Use `major.minor.patch` in `package.blood`.
    Review changes since the last release, bump the patch for fixes, minor for
    features or major for breaking changes, and add `release/notes/<version>.md`
-   with the user impact, migration steps and signing status. The first
-   candidate uses the existing `0.1.0`. Queue the PR for squash merge.
+   with the user impact, migration steps and signing status. Queue the PR
+   for squash merge.
 2. **Find the green push.** From the repository root, check the policy and
    resolve remote `main`. These commands use `gh` with repository admin access.
 
