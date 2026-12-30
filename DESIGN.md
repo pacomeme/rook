@@ -10,15 +10,18 @@ colors:
   secondary: "#B6BDC5"
   alert: "#FF9792"
   ink: "#101316"
-  slate:
-    light: "#CFD9DB"
-    dark: "#74878F"
-  walnut:
-    light: "#E7D5B5"
-    dark: "#A07D62"
-  sage:
-    light: "#D4DFCC"
-    dark: "#7A8B70"
+  graphite:
+    light: "#CFD5D4"
+    dark: "#798891"
+    strip: "#15191D"
+  prism:
+    light: "#D8CDFA"
+    dark: "#9382BA"
+    strip: "#1C1237"
+  atelier:
+    light: "#E9D1A8"
+    dark: "#B58662"
+    strip: "#35241C"
 typography:
   label:
     fontFamily: "system-ui, sans-serif"
@@ -44,6 +47,12 @@ typography:
     fontWeight: 600
     lineHeight: 12px
     letterSpacing: 0px
+  section:
+    fontFamily: "system-ui, sans-serif"
+    fontSize: 18px
+    fontWeight: 600
+    lineHeight: 22px
+    letterSpacing: -0.02em
 rounded:
   square: 0px
   control: 6px
@@ -66,10 +75,24 @@ motion:
     timingFunction: ease-out
 components:
   turn-strip:
-    backgroundColor: "{colors.surface}"
+    backgroundColor: "{colors.graphite.strip}"
     textColor: "{colors.text}"
     typography: "{typography.label}"
     height: "{spacing.strip}"
+  turn-strip-prism:
+    backgroundColor: "{colors.prism.strip}"
+    textColor: "{colors.text}"
+    typography: "{typography.label}"
+    height: "{spacing.strip}"
+  turn-strip-atelier:
+    backgroundColor: "{colors.atelier.strip}"
+    textColor: "{colors.text}"
+    typography: "{typography.label}"
+    height: "{spacing.strip}"
+  settings-section:
+    backgroundColor: "{colors.surface}"
+    textColor: "{colors.text}"
+    typography: "{typography.section}"
   last-move:
     backgroundColor: "{colors.surface}"
     textColor: "{colors.secondary}"
@@ -102,33 +125,33 @@ components:
     backgroundColor: "{colors.panel}"
     textColor: "{colors.alert}"
     typography: "{typography.body}"
-  square-slate-light:
-    backgroundColor: "{colors.slate.light}"
+  square-graphite-light:
+    backgroundColor: "{colors.graphite.light}"
     textColor: "{colors.ink}"
     typography: "{typography.coordinate}"
     rounded: "{rounded.square}"
-  square-slate-dark:
-    backgroundColor: "{colors.slate.dark}"
+  square-graphite-dark:
+    backgroundColor: "{colors.graphite.dark}"
     textColor: "{colors.ink}"
     typography: "{typography.coordinate}"
     rounded: "{rounded.square}"
-  square-walnut-light:
-    backgroundColor: "{colors.walnut.light}"
+  square-prism-light:
+    backgroundColor: "{colors.prism.light}"
     textColor: "{colors.ink}"
     typography: "{typography.coordinate}"
     rounded: "{rounded.square}"
-  square-walnut-dark:
-    backgroundColor: "{colors.walnut.dark}"
+  square-prism-dark:
+    backgroundColor: "{colors.prism.dark}"
     textColor: "{colors.ink}"
     typography: "{typography.coordinate}"
     rounded: "{rounded.square}"
-  square-sage-light:
-    backgroundColor: "{colors.sage.light}"
+  square-atelier-light:
+    backgroundColor: "{colors.atelier.light}"
     textColor: "{colors.ink}"
     typography: "{typography.coordinate}"
     rounded: "{rounded.square}"
-  square-sage-dark:
-    backgroundColor: "{colors.sage.dark}"
+  square-atelier-dark:
+    backgroundColor: "{colors.atelier.dark}"
     textColor: "{colors.ink}"
     typography: "{typography.coordinate}"
     rounded: "{rounded.square}"
@@ -146,9 +169,9 @@ Rook is a native desktop app written in [Blood](https://blood-lang.org/), starti
 
 ## Colors
 
-**Slate** opens with cool blue-gray squares, ivory and near-black pieces, and a charcoal strip. Warm apricot marks the primary action in a popover and keyboard focus on dark surfaces. Keep the resting strip neutral so the pieces hold the eye.
+**Graphite** opens with blue-gray squares, silver and black aluminum pieces and a charcoal strip. **Prism** pairs lavender squares with coral and violet resin. **Atelier** pairs parchment and clay squares with porcelain and walnut pieces. In each pair the first piece color plays White. Use the set’s strip color behind all turn controls. Keep Settings and popovers neutral across sets.
 
-**Walnut** pairs parchment with clay. **Sage** pairs pale green with olive. Each preset replaces the two square colors. Keep the same piece outlines, typography and control positions. Use `ink` for coordinates and board markings on both square tones. Use `text` for White's fill and `ink` for Black's. Give White a continuous ink outline, including along the base.
+Use `ink` for coordinates and board markings on both square tones. Give pieces continuous dark outlines, including along the base. Reserve apricot for the primary action, active switches, selection, the turn marker and keyboard focus on dark surfaces.
 
 Use `secondary` for notation and supporting text on dark surfaces. Pair `alert` with an explanation or a check symbol. On the board, put the check symbol in an ink disc beside the king; repeat “Check” in the strip. Never rely on red alone.
 
@@ -164,11 +187,11 @@ Keep “White to move” together. Give move numbers tabular widths and preserve
 
 Below the native title bar, start with **576 × 624 points** of content: eight 72-point squares across, eight down, then the 48-point strip. The title bar carries “Rook” and standard window controls. The board meets the content edges. White starts at the bottom, with a dark a1 at lower left. No frame, gutters between squares, sidebar or floating controls.
 
-The strip has 12-point side insets and 8-point gaps. At left, a miniature rook precedes the turn label. At right, place a four-square theme swatch, a More button and **Play a friend** with the empty rook at the far edge. Center the last move in the remaining space. Leave that space empty before the first move.
+The strip has 12-point side insets and 8-point gaps. At left, a miniature rook precedes the turn label. At right, place the **Settings** swatch, More and **Play a friend** with the empty rook at the far edge. Before the first move, show “Settings” beside the swatch and leave the notation area empty. Moving a piece starts local play immediately. Once play begins, keep the swatch and its tooltip, drop its visible label and center the last move in the remaining space.
 
 ```text
-Opening     [White] White to move               ▦   …   Play a friend [outline]
-Inviting    [White] White to move               ▦   …        Waiting… [outline]
+Opening     [White] White to move      ▦ Settings   …   Play a friend [outline]
+Inviting    [White] White to move      ▦ Settings   …        Waiting… [outline]
 Paired      [White] Your move                   ▦   …          Friend [Black]
 After e4    [White] Friend’s turn    1. e4      ▦   …          Friend [Black]
 ```
@@ -179,19 +202,23 @@ These examples follow the host. In local play the left rook follows the turn. On
 
 At default text size, support a 352 × 400 content area (44-point squares). Fit the largest square above the strip, center the pair in excess space and match the strip width to the board. Round shared grid edges once at display scale; use those same edges for hit testing.
 
-When labels collide, move notation into **More → Moves** first, then put Appearance in More. Keep the turn and friend action visible. At larger text sizes, move secondary tools to a second row and increase the minimum window height accordingly. Never crop an outer file or stretch squares. Anchor popovers above their control, at most 320 points wide with 12 points of clearance from the window edges.
+When labels collide, hide the Settings label, move notation into **More → Moves**, then put Settings in More. Keep the turn and friend action visible. At larger text sizes, move secondary tools to a second row and increase the minimum window height accordingly. Never crop an outer file or stretch squares. Anchor popovers above their control, at most 320 points wide with 12 points of clearance from the window edges. Before the first move, center the invitation between the two pawn ranks when it fits so all 32 pieces remain visible.
+
+### Settings window
+
+Open one native Settings window with a 576 × 624 point content area and 24-point side margins. Lead with **Chess set**. Show three 168 × 108 previews in one row, 12 points apart, with names underneath. Use the same black knight and white rook pairing in each set’s own shapes and colors. Follow with **Board colors**, then **Play** with four 48-point rows. Keep **Restore defaults** at the bottom left and **Cancel** and **Done** at the right. If space is tight, stack previews with their labels, scroll the preferences and keep the footer reachable.
 
 ## Elevation & Depth
 
-The board and strip lie flat. Only the piece being dragged follows the pointer above the board. Popovers use the opaque panel color and a native shadow. Leave the position visible around them. Opening an invite, theme picker or move list preserves the size and coordinates of every square.
+The board and strip lie flat. Only the piece being dragged follows the pointer above the board. Popovers use the opaque panel color and a native shadow. Leave the position visible around them. Opening an invite, Settings or a move list preserves the size and coordinates of every square.
 
 ## Shapes
 
 Use square corners for every cell. Controls have a 6-point radius; popovers have a 10-point radius. A button's hover fill occupies its full hit area. Keep controls at least 32 points high.
 
-**Piece brief:** commission or draw an original set of six flat vector silhouettes. Use a common broad foot, three square merlons for the rook, a forward-cut knight muzzle, an open diagonal bishop slit, a five-point queen crown, a distinct king cross and a round pawn head. Reuse the rook silhouette in the strip. Keep the king within 78% of the cell height and the pawn near 58%. Center optically with a common baseline 11% above the bottom edge. At the smallest size preserve an outline of at least 1.5 points and clear space around coordinate labels.
+**Piece brief:** Across sets, keep a broad foot, three merlons for the rook, a forward-cut knight muzzle, an open diagonal bishop slit, a five-point queen crown, a distinct king cross and a round pawn head. Keep the king within 78% of the cell height and the pawn near 58%. Center optically with a common baseline 11% above the bottom edge. At the smallest size preserve an outline of at least 1.5 points and clear space around coordinate labels.
 
-Keep editable paths on transparent 64 × 64 artboards and deliver uncropped, scalable vectors for both colors. Simplify the rook's foot for its 16-point use. No piece assets are supplied yet; clear usage rights before bundling any third-party substitute.
+Use the editable design studies as the visual reference. Prepare uncropped, scalable vectors for both colors on transparent 64 × 64 artboards. Use the simplified Graphite rook for both seats in every set.
 
 ## Motion & Micro-interaction
 
@@ -215,7 +242,7 @@ Support click–click, drag and keyboard play. Tab enters the board as one contr
 
 Place ranks at the upper left of the leftmost file and files at the lower right of the bottom rank, inset 4 points. **Flip board** reverses both axes and labels; preserve selection by square name. For promotion, anchor four labeled piece choices to the destination. Escape returns to the position before promotion.
 
-**More** contains Moves, Flip board, Undo move for local play, and New game. Confirm replacing an unfinished game. Offer the same commands in native menus. Use ⌘N for New game, ⌘Z for local undo, ⌘I for Play a friend and ⌘, for Appearance. Text fields retain native editing shortcuts. Give icon controls accessible names and tooltips.
+**More** contains Moves, Flip board, Undo move for local play, and New game. Confirm replacing an unfinished game. Offer the same commands in native menus. Use ⌘N for New game, ⌘Z for local undo, ⌘I for Play a friend and ⌘, for Settings. Text fields retain native editing shortcuts. Give icon controls accessible names and tooltips.
 
 ### Play a friend
 
@@ -225,16 +252,21 @@ Start a fresh game when both sides confirm the connection. The host plays White,
 
 If contact drops, keep the last confirmed board visible and pause input. Show a pending move separately from confirmed notation. Reconcile with the friend before resuming; never replay a move twice. Confirm leaving an unfinished game. At checkmate or draw, leave the final position visible and put the result in the strip, with **New game** or **Rematch**. A rematch requires both players to accept.
 
-### Appearance
+### Settings
 
-The swatch opens **Appearance**. Show Slate, Walnut and Sage as labeled two-by-two samples with a checkmark on the active choice. **Custom** exposes the light and dark square colors. Preview changes on the current position. **Done** saves on this device; Escape restores the previous palette. **Reset to Slate** restores the default. A friend's board stays independent.
+The swatch, **Rook → Settings…** and ⌘, open the same window. Focus the selected set. Treat Graphite, Prism and Atelier as a radio group. Arrow keys change the preview. Mark the choice with an apricot outline and a check beside its name. Selecting a set previews its pieces, strip and square colors on the current position. **Light** and **Dark** open color pickers for that set’s squares.
+
+**Show coordinates**, **Show legal moves** and **Animate moves** default on. **Move sounds** defaults off. Make each row clickable and expose its switch state to assistive technology. Hiding visual hints preserves keyboard focus, square names and legal move announcements. System Reduce Motion takes precedence over move animation.
+
+**Done** saves the preview on this device. **Cancel**, Escape and closing the window restore the settings from when it opened. **Restore defaults** previews Graphite and the four defaults, so Cancel can undo a reset. Return focus to the opener without changing the position, orientation, pending invitation or a friend’s preferences.
 
 Require at least 4.5:1 contrast for coordinate text on each square, 3:1 for piece contours and focus indicators against their surroundings, and 2:1 between squares. Keep the last readable preview when a pair fails. Name the problem by the control, for example “Darken the dark squares to separate the files.” Keep reset reachable.
 
 ## Do's and Don'ts
 
 - Do launch offline and play `1. e4 e5` without dismissing anything. A network wait before the first move fails this direction.
-- Do compare the location of e4 before and after opening Appearance, copying a code and reconnecting. It must stay fixed unless the player flips or resizes the board.
+- Do compare the location of e4 before and after opening Settings, copying a code and reconnecting. It must stay fixed unless the player flips or resizes the board.
+- Do preview Prism, change a square color and press Escape. The previous set and colors must return. Repeat with Done and verify the choice survives relaunch.
 - Do compare three stills with motion off: an open seat, a friend playing Black and a friend reconnecting. If the filled black rook looks like an open seat, strengthen its keyline and lighten the empty outline's visual weight.
 - Do inspect both armies on both square tones at 44 points, in grayscale and with reduced motion. Check the knight, bishop and rook at a glance.
 - Do test `23... Nfxe4+`, enlarged text, an invalid invite and a dropped connection at minimum width. The turn and recovery action must remain reachable.
