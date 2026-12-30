@@ -1,0 +1,48 @@
+namespace rook
+
+// Upload once per window. Dragging, moving and resizing reuse the same textures.
+struct Pieces {
+    pieces: Vec<(ui.ImageId, ui.ImageId)>
+    white: ui.ImageId
+    black: ui.ImageId
+    vacant: ui.ImageId
+}
+
+fn texture(mut window: ui.Window, source: str, size: u64) -> Option<ui.ImageId> needs { ui.WindowHost } {
+    let surface = (try svg.render(source, size, size)).ok()
+    let .Some(pixels) = move surface else { return .None }
+    let id = window.upload_image(pixels.pixels, size, size)
+    if id.is_none() { .None } else { .Some(id) }
+}
+
+fn Pieces.load(mut window: ui.Window, scale: f64) -> Option<Pieces> needs { ui.WindowHost } {
+    // Blood UI's Metal images have no mipmaps. Sample at 2× the default
+    // physical piece size to retain diagonal edges on both 1× and 2× screens.
+    let density: u64 = if scale > 1.0 { 2 } else { 1 }
+    let pieces: Vec<(ui.ImageId, ui.ImageId)> = Vec.with_capacity(12)
+    for side in [Side.White, .Black] {
+        for kind in KINDS {
+            let .Some(regular) = texture(mut window, graphite(kind, side, false), 128 * density) else { return .None }
+            let .Some(compact) = texture(mut window, graphite(kind, side, true), 78 * density) else { return .None }
+            pieces.push((regular, compact))
+        }
+    }
+    let .Some(white) = texture(mut window, seat(true), 48) else { return .None }
+    let .Some(black) = texture(mut window, seat(false), 48) else { return .None }
+    let .Some(vacant) = texture(mut window, VACANT, 48) else { return .None }
+    .Some(Pieces { pieces: move pieces, white, black, vacant })
+}
+
+fn Pieces.image(images: Pieces, piece: Piece, size: f64) -> ui.ImageId {
+    let base: u64 = if piece.side == .White { 0 } else { 6 }
+    let index: u64 = match piece.kind {
+        .Pawn => 0
+        .Knight => 1
+        .Bishop => 2
+        .Rook => 3
+        .Queen => 4
+        .King => 5
+    }
+    let pair = images.pieces[base + index]
+    if size < 44.0 { pair.1 } else { pair.0 }
+}

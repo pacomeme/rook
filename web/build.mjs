@@ -39,7 +39,12 @@ try {
     '--opt', 'z', '-o', 'rook.wasm'], target);
   mkdirSync('build/site', { recursive: true });
   copyFileSync(join(stage, 'rook.wasm'), 'build/rook.wasm');
-  const art = execFileSync('blood', ['run', 'rook.art.main', '--release']);
+  // Reuse the engine sources with the native compiler, without desktop UI or GPU libraries.
+  rmSync(join(stage, 'bridge.blood'));
+  copyFileSync('graphite.blood', join(stage, 'graphite.blood'));
+  copyFileSync('web/art.blood', join(stage, 'art.blood'));
+  writeFileSync(join(stage, 'package.blood'), 'Package { name: "rook", caps: [.Stdio] }\n');
+  const art = execFileSync('blood', ['run', 'rook.art.main', '--release'], { cwd: stage });
   writeFileSync(join(stage, 'pieces.mjs'), art);
   writeFileSync(join(stage, 'downloads.mjs'), downloads);
   for (const name of ['app', 'board', 'strip', 'engine']) {
