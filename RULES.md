@@ -33,21 +33,18 @@ The opening counts as an occurrence. Occurrences can be separated by other posit
 
 FIDE asks whether **any** legal continuation could lead to mate, even with cooperation. For example, two knights against a bare king can still mate. [endgame.blood](endgame.blood) checks material, bishop square colours, sealed pawn walls and constrained continuations. It explores up to eight plies and 48 branching positions, stopping at more than three replies or a promotion. An inconclusive search leaves play open. Rare dead positions can therefore continue, and a resignation or flag fall in a position with no mating sequence can incorrectly award a win. This is a limit on full adjudication.
 
-## Verify changes
+## Build and verify
 
-Run on macOS with Blood 0.0.26. The native checks open a window and write screenshots to `build/`.
+On Apple Silicon with macOS 15 or later, run `direnv allow` once in the checkout with the direnv shell hook enabled, or enter `nix develop`. The flake supplies Blood 0.0.26, the macOS SDK, Clang, LLVM, Git, Make and Python with `chess`. macOS provides `codesign` and `open`.
 
 ```sh
+make run
 make harden
-```
-
-This runs checking, lint, tests, native interactions, guarded release tests and 64 seeds of generated games. [rules_tests.blood](rules_tests.blood) counts legal move trees, including 197,281 leaves at depth four from the start and 97,862 at depth three from Kiwipete. [verify_tests.blood](verify_tests.blood) checks a 26-state, 78-transition repetition model against the engine. Exhaustiveness applies to that model only.
-
-For an independent check, install the reference package into the ignored build directory once:
-
-```sh
-python3 -m pip install --target build/oracle chess==1.11.2
 make differential
 ```
 
-The optional check compares every legal move and the played move's notation at 9,801 plies in 50 deterministic games. Python is used only for generating test data. The app runs offline.
+`make run` builds and opens `build/Rook.app`. The first build needs network access to cache the Blood dependencies pinned in `package.lock`.
+
+`make harden` runs checking, lint, tests, native interactions, guarded release tests and 64 seeds of generated games. The native checks open a window and write screenshots to `build/`. [rules_tests.blood](rules_tests.blood) counts legal move trees, including 197,281 leaves at depth four from the start and 97,862 at depth three from Kiwipete. [verify_tests.blood](verify_tests.blood) checks a 26-state, 78-transition repetition model against the engine. Exhaustiveness applies to that model only.
+
+`make differential` compares every legal move and the played move's notation against Python's `chess` 1.11.2 at 9,801 plies in 50 deterministic games. Python is used only for generating test data. The app runs offline.

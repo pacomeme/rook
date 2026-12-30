@@ -23,5 +23,5 @@ harden: verify
 # Optional oracle, isolated from the application and the offline verification gate.
 differential:
 	mkdir -p build
-	PYTHONPATH=build/oracle python3 verification/oracle.py > build/expected.txt
+	python3 verification/oracle.py > build/expected.txt
 	blood run rook.oracle.main --release < build/expected.txt
