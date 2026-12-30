@@ -44,7 +44,7 @@ Open `$STAGE/pages/index.html` directly in a browser to confirm offline play. De
 python3 -m http.server 8080 --bind 127.0.0.1 --directory "$STAGE/pages"
 ```
 
-Visit `http://127.0.0.1:8080/`. Play a game and check responsive layout and the download dialog. A web-only stage has no native package links; for a desktop stage, check each link's platform, version, and destination. Stop the preview server when done. Review the HTML before approval: it intentionally contains compiled Wasm, bundled JavaScript/CSS and the runtime notices. Public client code can be inspected. The candidate manifest and any desktop receipts stay private.
+Visit `http://127.0.0.1:8080/`. Play a game and check responsive layout. A web-only stage has no download button. For a desktop stage, open **Download Rook** and check each link's platform, version, and destination. Stop the preview server when done. Review the HTML before approval: it intentionally contains compiled Wasm, bundled JavaScript/CSS and the runtime notices. Public client code can be inspected. The candidate manifest and any desktop receipts stay private.
 
 ## 2. Stage verified desktop packages instead, if approved for testing
 

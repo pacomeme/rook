@@ -54,16 +54,14 @@ try {
   writeFileSync('build/site/play.html', page);
   copyFileSync('build/site/play.html', 'build/Rook.html');
   console.log(`Built build/site/play.html (${Buffer.byteLength(page)} bytes)`);
-  const layout = readFileSync('site/home.html', 'utf8')
-    .replace('{{size}}', `${Math.ceil(Buffer.byteLength(page) / 1000)} KB`);
+  const layout = readFileSync('site/home.html', 'utf8');
   const [intro, details] = layout.split('<!-- board -->');
   if (!details) throw Error('Missing board slot in site/home.html');
   const home = page
     .replace('<!-- homepage head -->', `<link rel="stylesheet" href="home.css">
   <meta property="og:image" content="https://pacomeme.github.io/rook/rook.png">`)
     .replace('<!-- before game -->', () => intro)
-    .replace('<!-- after game -->', () => details)
-    .replace('id="save" href=""', 'id="save" href="play.html"');
+    .replace('<!-- after game -->', () => details);
   writeFileSync('build/site/index.html', home);
   for (const name of ['home.css', 'graphite.webp', 'rook.png']) {
     copyFileSync(`site/${name}`, `build/site/${name}`);

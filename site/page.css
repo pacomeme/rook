@@ -112,7 +112,6 @@ dialog dl { display: grid; grid-template-columns: auto 1fr; gap: 8px; }
 dialog dd { margin: 0; text-align: right; color: #b6bdc5; }
 #downloads { overscroll-behavior: contain; overflow-wrap: anywhere; }
 #downloads h3 { margin: 16px 0 6px; }
-#downloads p { margin: 4px 0; }
 #downloads section a {
   min-height: 44px;
   padding: 6px 12px;
@@ -129,8 +128,6 @@ dialog dd { margin: 0; text-align: right; color: #b6bdc5; }
 .release span { color: #b6bdc5; font-weight: 400; }
 .release svg { grid-area: 1 / 2 / 3; color: #ffb577; }
 #downloads section a:hover { background: #101316; }
-#downloads a#save { margin-top: 12px; }
-#downloads section:not(:first-of-type) #save { color: #ffb577; }
 #downloads section:first-of-type a:first-of-type {
   background: #ffb577;
   color: #101316;
