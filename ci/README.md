@@ -1,8 +1,14 @@
 # Build and download Rook in Actions
 
-Open **Actions → Build and verify Rook** and select a completed run. The web
-artifact lasts seven days. CI builds and checks the desktop packages on every
-run but only uploads those test binaries in private repositories.
+Open **Actions → Build and verify Rook** and select a completed run. CI
+artifacts expire after seven days. For published downloads, see
+[GitHub Releases](https://github.com/pacomeme/rook/releases).
+
+| Event | Checks | Outputs |
+| --- | --- | --- |
+| Collaborator PR | Linux engine, web, packaging and workflows; Windows build and installer; offline game smoke test | `rook-web` |
+| Merge queue or manual build | PR checks plus Mac app, Metal capture, DMG, complete manifest | All four platform artifacts |
+| Push to `main` | Same as merge queue | Platform artifacts, `candidate` with all six files and `manifest.json`, Pages site |
 
 | Artifact | Download contents |
 | --- | --- |
@@ -11,19 +17,36 @@ run but only uploads those test binaries in private repositories.
 | `rook-linux-x64` | `Rook-linux-x64.AppImage`, `Rook-linux-x64.deb` |
 | `rook-web` | `Rook.html` — open directly in a browser |
 
-The [workflow](../.github/workflows/build.yml) runs on pull requests, merge
-queue entries, pushes to `main`, and manual dispatch. The build jobs use
-Actions artifact storage and read-only checkout tokens. No configured secrets
-or release signing credentials are required. The macOS app bundle is ad hoc
-signed and the DMG is not
-notarized. The Windows installer is unsigned. Rerunning a job replaces its
-named artifacts within that run.
+The [build workflow](../.github/workflows/build.yml) uses read-only checkout
+tokens. The Mac app is ad hoc signed, the DMG is unnotarized and the Windows
+installer is unsigned. Rerunning a build can replace the candidate. Preserve
+the original run during [release review](../release/README.md).
+
+## Protect main
+
+Run `python3 ci/policy.py check` with an authenticated GitHub CLI and repository
+admin access. Review drift before running `python3 ci/policy.py apply`. It
+updates PR access, the two named rulesets and release immutability. Other
+rulesets are reported and left alone. Repair the `release` environment in
+Settings → Environments if its reviewer or branch restriction changes.
+
+Only collaborators can open PRs. Resolve conversations and queue the PR for
+squash merge. The queue tests one proposed merge at a time. Direct pushes,
+force pushes and deletion of `main` are blocked, including for admins. The
+sole maintainer can merge without a second reviewer. Revisit the approval
+count when another maintainer joins. Revert a broken merge through the queue.
+
+The required GitHub Actions checks are `Linux x64`, `Windows x64` and
+`macOS ARM64 and standalone WebAssembly`. The last name is retained across
+the runner change. It runs on Ubuntu, checks the expected upstream results
+and plays a move using the downloaded game. It requires `Metal capture and DMG`
+on every merge group and `main` push. Only superseded PR runs are cancelled.
 
 ## GitHub Pages
 
 In `pacomeme/rook`, set **Settings → Pages → Build and deployment → Source**
 to **GitHub Actions**. Restrict the `github-pages` environment to `main`.
-After the repository is public, a push to `main` stages only `build/site/`.
+On a push to `main`, Linux stages only `build/site/` for Pages.
 The deploy job waits for all three platforms, checks that the commit is still
 the tip of `main` and uses the Pages and OIDC permissions to deploy that run's
 artifact. Forks, pull requests and manual runs cannot deploy.
@@ -43,15 +66,15 @@ Run these commands from the repository root on ARM64 macOS with Nix:
 nix develop --no-update-lock-file --command bash -euo pipefail -c '
   blood --version
   blood pkg fetch
-  make harden differential app web-check package-check
-  node --test web/downloads.test.mjs release/publish.test.mjs
-  test -s build/Rook.html
-  cmp build/site/play.html build/Rook.html
+  make ci capture app package
 '
-nix develop --no-update-lock-file --command python3 packaging/build.py
 ```
 
-The native checks include the Metal capture and guarded chess tests. The web
+`make ci` runs the shared checks. Linux CI runs this target inside
+`python3 packaging/build.py --check-linux` so Blood can find the pinned GPU
+library and desktop headers. See the Linux job for compiler paths and
+`ci/linux-web.sh` for the checksum-verified esbuild and chess archives.
+The native checks include guarded chess tests. The web
 checks exercise the WebAssembly engine, compare it with the chess oracle, and
 verify that the tested engine is embedded in the page. The copy uploaded as
 `Rook.html` must match `build/site/play.html` byte for byte.
@@ -76,5 +99,5 @@ the executable's dependencies and resolves the GPU library from the package.
 To check workflow syntax locally with actionlint 1.7.12:
 
 ```sh
-actionlint .github/workflows/build.yml
+actionlint .github/workflows/*.yml
 ```
