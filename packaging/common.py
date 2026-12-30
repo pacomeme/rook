@@ -21,6 +21,22 @@ def require(condition, message):
         raise PackageError(message)
 
 
+def package_version(manifest):
+    versions = re.findall(
+        r'(?m)^\s*version:\s*"([^"]+)"\s*,?\s*(?://[^\n]*)?$', manifest
+    )
+    require(
+        len(versions) == 1
+        and re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", versions[0]),
+        "package.blood must contain one numeric major.minor.patch version",
+    )
+    return versions[0]
+
+
+def project_version():
+    return package_version((ROOT / "package.blood").read_text(encoding="utf-8"))
+
+
 def build_info(directory, version, env):
     commit = env.get("GITHUB_SHA")
     if commit is None:
