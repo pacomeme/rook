@@ -6,7 +6,9 @@ namespace rook
 enum Panel {
     Closed
     More
+    Options
     ConfirmNew
+    ConfirmMode { mode: Mode, level: Level }
     ConfirmResign
     Promotion { origin: u64, target: u64 }
 }
@@ -14,6 +16,10 @@ enum Panel {
 @derive(Copy, Eq)
 enum Command {
     More
+    Options
+    ChooseLocal
+    ChooseComputer { level: Level }
+    ConfirmMode
     New
     Restart
     Cancel
@@ -57,9 +63,34 @@ fn Position.status(p: Position) -> str {
     }
 }
 
+fn Game.status(g: Game) -> str {
+    if g.mode == .Local || g.position.outcome != .Playing { return g.position.status() }
+    if g.bot_turn() {
+        if g.position.check { return "Rook in check" }
+        return if g.panel == .Closed { "Rook thinking" } else { "Rook to move" }
+    }
+    if g.position.check { "You're in check" } else { "Your move" }
+}
+
+fn Level.label(level: Level) -> str {
+    match level {
+        .Easy => "Easy"
+        .Normal => "Normal"
+        .Hard => "Hard"
+    }
+}
+
+fn Game.mode_label(g: Game) -> str {
+    if g.mode == .Local { "Two players" } else { "Computer · ${g.level.label()}" }
+}
+
 fn Command.title(c: Command, p: Position) -> str {
     match c {
         .More => "More"
+        .Options => "Play options…"
+        .ChooseLocal => "Two players"
+        .ChooseComputer { level } => "Computer · ${level.label()}"
+        .ConfirmMode => "Switch and start over"
         .Cancel => "Cancel"
         .New | .Restart => "New game"
         .Resign => "Resign…"
@@ -92,20 +123,35 @@ fn Game.choices(g: Game) -> Vec<Command> {
         .Promotion { .. } => for k in PROMOTIONS { choices.push(.Promote { kind: k }) }
         .ConfirmResign => {
             choices.push(.Cancel)
-            choices.push(.ConfirmResign)
+            if g.position.outcome == .Playing && !g.bot_turn() { choices.push(.ConfirmResign) }
         }
         .ConfirmNew => {
             choices.push(.Cancel)
             choices.push(.Restart)
         }
+        .ConfirmMode { .. } => {
+            choices.push(.Cancel)
+            choices.push(.ConfirmMode)
+        }
+        .Options => {
+            choices.push(.ChooseLocal)
+            for level in [Level.Easy, .Normal, .Hard] {
+                choices.push(.ChooseComputer { level })
+            }
+        }
         .More => {
-            if g.position.offered {
+            // Prepend the entry so existing actions keep their order and anchor.
+            choices.push(.Options)
+            let playing = g.position.outcome == .Playing
+            let shared = playing && g.mode == .Local
+            let human_turn = playing && !g.bot_turn()
+            if shared && g.position.offered {
                 choices.push(.Accept)
                 choices.push(.Decline)
             }
-            if g.position.claimable(.None).is_some() {
+            if human_turn && g.position.claimable(.None).is_some() {
                 choices.push(.Claim { intended: .None })
-            } else if g.position.history.len() >= 8 || g.position.quiet >= 99 {
+            } else if human_turn && (g.position.history.len() >= 8 || g.position.quiet >= 99) {
                 // Show the exact intended move before the player declares it.
                 for m in g.position.layout.moves() {
                     if g.position.claimable(.Some(m)).is_some() {
@@ -114,11 +160,11 @@ fn Game.choices(g: Game) -> Vec<Command> {
                     }
                 }
             }
-            if !g.position.offered && !g.position.declined && g.position.ply >= 2 {
+            if shared && !g.position.offered && !g.position.declined && g.position.ply >= 2 {
                 choices.push(.Offer)
             }
             choices.push(.New)
-            choices.push(.Resign)
+            if human_turn { choices.push(.Resign) }
         }
     }
     choices
@@ -127,6 +173,7 @@ fn Game.choices(g: Game) -> Vec<Command> {
 fn Game.open_panel(mut g: Game, panel: Panel) {
     g.panel = panel
     g.cursor = 0
+    g.panel_focus += 1
     g.gesture = .Idle
     g.focus = .None
     g.glide = .None
@@ -134,11 +181,33 @@ fn Game.open_panel(mut g: Game, panel: Panel) {
 
 fn Game.command(mut g: Game, c: Command) {
     let pending = g.panel
-    if c != .Cancel && c != .New && c != .More && !g.choices().contains(c) { return }
+    if c == .More && pending != .Closed { return }
+    if c == .Options && pending != .Closed && pending != .More { return }
+    if c != .Cancel && c != .New && c != .More && c != .Options && !g.choices().contains(c) { return }
     g.open_panel(.Closed)
     match c {
         .Cancel => {}
-        .More => if pending == .Closed && g.position.outcome == .Playing { g.open_panel(.More) }
+        .More => g.open_panel(.More)
+        .Options => {
+            g.open_panel(.Options)
+            if g.mode == .Computer {
+                g.cursor = match g.level {
+                    .Easy => 1
+                    .Normal => 2
+                    .Hard => 3
+                }
+            }
+        }
+        .ChooseLocal => {
+            let level = g.level
+            g.choose_mode(.Local, level)
+        }
+        .ChooseComputer { level } => g.choose_mode(.Computer, level)
+        .ConfirmMode => if pending is .ConfirmMode { mode, level } {
+            g.mode = mode
+            g.level = level
+            g.position = Position.opening()
+        }
         .New => {
             if g.position.outcome == .Playing && g.position.ply > 0 { g.open_panel(.ConfirmNew) }
             else { g.position = Position.opening() }
@@ -158,14 +227,32 @@ fn Game.command(mut g: Game, c: Command) {
     }
 }
 
+fn Game.choose_mode(mut g: Game, mode: Mode, level: Level) {
+    if mode == g.mode {
+        g.level = level
+    } else if g.position.outcome == .Playing && g.position.ply > 0 {
+        g.open_panel(.ConfirmMode { mode, level })
+    } else {
+        g.mode = mode
+        g.level = level
+        g.position = Position.opening()
+    }
+}
+
 fn Game.panel_input(mut g: Game, action: Action) {
     let choices = g.choices()
     if choices.is_empty() { return }
     match action {
         .Cancel | .Down => g.open_panel(.Closed)
         .Confirm => g.command(choices[g.cursor])
-        .Left | .UpArrow => g.cursor = (g.cursor + choices.len() - 1) % choices.len()
-        .Right | .DownArrow | .Tab => g.cursor = (g.cursor + 1) % choices.len()
+        .Left | .UpArrow => {
+            g.cursor = (g.cursor + choices.len() - 1) % choices.len()
+            g.panel_focus += 1
+        }
+        .Right | .DownArrow | .Tab => {
+            g.cursor = (g.cursor + 1) % choices.len()
+            g.panel_focus += 1
+        }
         .Drag | .Up => {}
     }
 }

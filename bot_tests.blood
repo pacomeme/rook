@@ -1,0 +1,143 @@
+namespace rook
+
+priv fn bot_board(reduced: bool) -> Board {
+    let game = Game.opening()
+    game.mode = .Computer
+    game.level = .Easy
+    let none = ui.ImageId.none()
+    Board {
+        game: move game,
+        images: Pieces { pieces: [], white: none, black: none, vacant: none },
+        scale: 1.0,
+        reduced,
+    }
+}
+
+priv fn bot_click(mut board: Board, square: u64, mut cmds: ui.Cmds<Msg>, now: u64) {
+    let grid = Grid.fit(576.0, 624.0, 1.0)
+    let point = grid.center(square)
+    board.update(.Input { action: .Down, point, grid }, mut cmds, now)
+    board.update(.Input { action: .Up, point, grid }, mut cmds, now)
+}
+
+priv fn bot_timer(mut cmds: ui.Cmds<Msg>, delay: u64) -> Msg {
+    assert cmds.len() == 1
+    let .Some(effect) = cmds.pop() else {
+        assert false
+        return .Frame { ply: 0 }
+    }
+    let .After { delay_ns, msg } = effect else {
+        assert false
+        return .Frame { ply: 0 }
+    }
+    assert delay_ns == delay
+    msg
+}
+
+priv fn bot_think_timer(mut cmds: ui.Cmds<Msg>, expected_generation: u64) -> Msg {
+    let timer = bot_timer(mut cmds, 1000000)
+    let .Think { generation, ply } = timer else {
+        assert false
+        return timer
+    }
+    assert generation == expected_generation
+    assert ply == 1
+    timer
+}
+
+test "bot timers wait for the human glide and pause while the menu is open" {
+    let board = bot_board(false)
+    let cmds = ui.Cmds.new<Msg>()
+    let now = std.perf.now_ns()
+    bot_click(mut board, 52, mut cmds, now)
+    bot_click(mut board, 36, mut cmds, now)
+    assert board.game.position.ply == 1
+    assert board.game.glide.is_some()
+    assert board.search.is_none()
+    let frame = bot_timer(mut cmds, 8000000)
+    assert frame is .Frame { ply: 1 }
+    board.update(frame, mut cmds, now + 120000000)
+    assert board.game.glide.is_none()
+    assert board.search.is_some()
+    let first = bot_timer(mut cmds, 1000000)
+    assert first is .Think { ply: 1, .. }
+    let generation = board.generation
+
+    board.update(.Choose { command: .More }, mut cmds, now + 121000000)
+    assert board.game.panel == .More
+    assert board.search.is_none()
+    assert board.generation != generation
+    board.update(first, mut cmds, now + 122000000)
+    assert cmds.is_empty()
+    assert board.game.position.ply == 1
+
+    board.update(.Choose { command: .Cancel }, mut cmds, now + 123000000)
+    assert board.game.panel == .Closed
+    assert board.search.is_some()
+    let _ = bot_think_timer(mut cmds, board.generation)
+    board.update(first, mut cmds, now + 124000000)
+    assert cmds.is_empty()
+    assert board.search.is_some()
+    assert board.game.position.ply == 1
+}
+
+test "bot timers from a restarted game cannot move at the same ply" {
+    let board = bot_board(true)
+    let cmds = ui.Cmds.new<Msg>()
+    let now = std.perf.now_ns()
+    bot_click(mut board, 52, mut cmds, now)
+    bot_click(mut board, 36, mut cmds, now)
+    assert board.progress == 1.0
+    assert board.game.glide.is_none()
+    let old = bot_timer(mut cmds, 1000000)
+    assert old is .Think { ply: 1, .. }
+    board.update(.Choose { command: .New }, mut cmds, now)
+    board.update(.Choose { command: .Restart }, mut cmds, now)
+    assert board.game.position.ply == 0
+    assert board.search.is_none()
+    assert cmds.is_empty()
+
+    bot_click(mut board, 51, mut cmds, now)
+    bot_click(mut board, 35, mut cmds, now)
+    assert board.game.position.notation() == "1. d4"
+    let _ = bot_think_timer(mut cmds, board.generation)
+    let generation = board.generation
+    board.update(old, mut cmds, now)
+    board.update(.Think { generation, ply: 0 }, mut cmds, now)
+    assert cmds.is_empty()
+    assert board.generation == generation
+    assert board.search.is_some()
+    assert board.game.position.ply == 1
+}
+
+test "bot timer chain commits one legal reply and respects Reduce Motion" {
+    let board = bot_board(true)
+    let cmds = ui.Cmds.new<Msg>()
+    let now = std.perf.now_ns()
+    bot_click(mut board, 52, mut cmds, now)
+    bot_click(mut board, 36, mut cmds, now)
+    let before = board.game.position.layout.clone()
+    let timer = bot_think_timer(mut cmds, board.generation)
+    for _ in 0..2048 {
+        let delivered = timer
+        let tick = std.perf.now_ns()
+        board.update(delivered, mut cmds, tick)
+        if board.game.position.ply == 2 {
+            assert cmds.is_empty()
+        } else {
+            assert board.game.position.ply == 1
+            timer = bot_think_timer(mut cmds, board.generation)
+        }
+        board.update(delivered, mut cmds, tick)
+        assert cmds.is_empty()
+        if board.game.position.ply == 2 { break }
+    }
+    assert board.game.position.ply == 2
+    assert board.game.position.layout.turn == .White
+    assert board.game.position.scoresheet.len() == 2
+    let .Some(reply) = board.game.position.last else { assert false; return }
+    assert before.after(reply) == .Some(board.game.position.layout.clone())
+    assert board.game.glide.is_none()
+    assert board.progress == 1.0
+    assert board.search.is_none()
+}

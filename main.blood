@@ -5,6 +5,10 @@ const TITLE: f64 = 40.0
 const WIDTH: f32 = 576.0
 const HEIGHT: f32 = 664.0
 const CAPACITY: u64 = 384
+const THINK_NS: u64 = 4000000
+// The UI delivers timers on display ticks. Let fast machines spend the
+// available four milliseconds on search, with a separate upper bound on work.
+const THINK_NODES: u64 = 1024
 
 extern service Preferences {
     fn reduce_motion() -> bool = "rook_reduce_motion"
@@ -16,6 +20,7 @@ enum Msg {
     Input { action: Action, point: Point, grid: Grid }
     Choose { command: Command }
     Frame { ply: u64 }
+    Think { generation: u64, ply: u64 }
 }
 
 struct Board {
@@ -24,6 +29,8 @@ struct Board {
     scale: f64
     reduced: bool
     progress: f64 = 1.0
+    search: Option<Search> = .None
+    generation: u64 = 0
 }
 
 fn open_window() -> ui.Window needs { ui.WindowHost } {
@@ -33,12 +40,66 @@ fn open_window() -> ui.Window needs { ui.WindowHost } {
 fn Board.load(mut window: ui.Window, reduced: bool) -> Option<Board> needs { ui.WindowHost } {
     let scale = if window.window_display() is .Some(display) { display.scale.to_f64() } else { 1.0 }
     let .Some(images) = Pieces.load(mut window, scale) else { return .None }
-    .Some(Board { game: Game.opening(), images: move images, scale, reduced })
+    let game = Game.opening()
+    game.mode = .Computer
+    .Some(Board { game: move game, images: move images, scale, reduced })
+}
+
+priv fn Board.can_think(b: Board) -> bool {
+    b.game.bot_turn() && b.game.panel == .Closed && b.game.glide.is_none()
+}
+
+priv fn Board.schedule_think(mut b: Board, mut cmds: ui.Cmds<Msg>) {
+    // A timer token is valid for one slice, including when the search continues.
+    b.generation += 1
+    cmds.after(std.time.millis(1), .Think { generation: b.generation, ply: b.game.position.ply })
+}
+
+fn Board.update(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_ns: u64) {
+    let now = now_ns.to_f64() / 1000000000.0
+    let previous = b.game.glide
+    let previous_ply = b.game.position.ply
+    match msg {
+        .Input { action, point, grid } => b.game.input(action, grid, point, now)
+        .Choose { command } => b.game.command(command)
+        .Frame { ply } => if ply != previous_ply { return }
+        .Think { generation, ply } => {
+            if generation != b.generation || ply != previous_ply || b.search.is_none() { return }
+            if b.can_think() {
+                let pending = b.search.take()
+                let .Some(search) = move pending else { return }
+                if search.advance(now_ns + THINK_NS, THINK_NODES) {
+                    let best = search.best()
+                    assert best.is_some()
+                    let .Some(reply) = best else { return }
+                    let played = b.game.bot_move(reply, now)
+                    assert played
+                } else {
+                    b.search = .Some(move search)
+                    b.schedule_think(mut cmds)
+                }
+            }
+        }
+    }
+    b.progress = b.game.progress(now, b.reduced)
+    if b.game.glide.is_some() && (previous.is_none() || previous_ply != b.game.position.ply || msg is .Frame { .. }) {
+        cmds.after(std.time.millis(8), .Frame { ply: b.game.position.ply })
+    }
+    if b.can_think() {
+        if b.search.is_none() {
+            b.search = .Some(Search.start(b.game.position, b.game.level, now_ns))
+            b.schedule_think(mut cmds)
+        }
+    } else if b.search.is_some() {
+        b.generation += 1
+        b.search = .None
+    }
 }
 
 fn keys(mut v: ui.View<Msg>, grid: Grid) {
     v.key(.Char { ch: 110 }, ui.Mods { cmd: true }, .Choose { command: .New })
     v.key(.Char { ch: 109 }, ui.Mods {}, .Choose { command: .More })
+    v.key(.Char { ch: 112 }, ui.Mods {}, .Choose { command: .Options })
     let bindings: [(ui.KeyIn, Action); 8] = [
         (.Escape, .Cancel), (.Tab, .Tab), (.Left, .Left), (.Right, .Right),
         (.Up, .UpArrow), (.Down, .DownArrow), (.Space, .Confirm), (.Enter, .Confirm)
@@ -82,17 +143,7 @@ impl ui.App<Msg> for Board {
     }
 
     fn on(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>) {
-        let now = std.perf.now_ns().to_f64() / 1000000000.0
-        let previous = b.game.glide
-        match msg {
-            .Input { action, point, grid } => b.game.input(action, grid, point, now)
-            .Choose { command } => b.game.command(command)
-            .Frame { ply } => if ply != b.game.position.ply { return }
-        }
-        b.progress = b.game.progress(now, b.reduced)
-        if b.game.glide.is_some() && (previous.is_none() || msg is .Frame { .. }) {
-            cmds.after(std.time.millis(8), .Frame { ply: b.game.position.ply })
-        }
+        b.update(msg, mut cmds, std.perf.now_ns())
     }
 }
 

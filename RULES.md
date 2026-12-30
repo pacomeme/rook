@@ -1,16 +1,28 @@
-# Play and verify a local game
+# Play and verify an offline game
 
-Rook uses the [FIDE Laws of Chess effective 1 January 2023](https://handbook.fide.com/chapter/E012023) for standard chess on a shared, untimed board. Both players use the same device. A new game starts with White at the bottom.
+Open Rook and move a white piece. Rook plays Black and replies automatically. Both the computer opponent and two-player games run entirely on your Mac. Games are untimed, with White at the bottom.
+
+Rook uses the [FIDE Laws of Chess effective 1 January 2023](https://handbook.fide.com/chapter/E012023) for standard chess. See [Rule coverage](#rule-coverage) for the limits of automatic adjudication.
+
+## Choose an opponent
+
+Click **CPU · Normal** below the board or press **P** to open **Play options**. Choose **Easy**, **Normal** or **Hard**, or select **Two players** to share the board. Use the arrow keys and Return to choose, or Escape to cancel.
+
+Changing difficulty keeps your position. Switching opponents starts a fresh game, with confirmation if the current game is unfinished. **New game** keeps the selected opponent and difficulty. Relaunching starts a new game against Rook on Normal.
+
+The [search](engine.blood) looks ahead up to 2, 3 or 5 half-moves respectively, with extra search for captures, promotions and escapes from check. It yields between short bursts of work so you can still use the menus. Opening a menu interrupts the search; closing it resumes play. The levels have no assigned Elo ratings.
 
 ## Play a move
 
 Click the piece and its destination, drag it, or use Tab, the arrow keys and Space or Return. For castling, move the king two squares. For en passant, move to the empty square behind the pawn. To promote, choose Queen, Rook, Bishop or Knight. Escape cancels a selection or pending promotion. The board changes only after a complete legal move.
 
-Use **More** (the three dots) to offer or claim a draw, resign or start over. On the shared board, the player who just moved can offer a draw after both players have moved. The other player can accept, decline or play a move to decline. Resignation applies to the player whose turn it is. A finished game stays visible until **New game**.
+Use **More** (the three dots, or **M**) to claim a draw, resign or start over. **⌘N** starts a new game after confirmation if a game is in progress. A finished game stays visible until **New game**.
+
+In two-player games, the player who just moved can offer a draw after both players have moved. The other player can accept, decline or play a move to decline. Resignation applies to the player whose turn it is.
 
 ## Claim a draw
 
-Play `1. Nf3 Nf6 2. Ng1 Ng8 3. Nf3 Nf6 4. Ng1`. Black can now choose **More → Claim draw with Ng8**. This declares the intended move and ends the game with the knight still on f6. If Black plays `Ng8` instead, White can claim on the resulting position. Rook shows one qualifying intended move when several would work.
+In two-player mode, play `1. Nf3 Nf6 2. Ng1 Ng8 3. Nf3 Nf6 4. Ng1`. Black can now choose **More → Claim draw with Ng8**. This declares the intended move and ends the game with the knight still on f6. If Black plays `Ng8` instead, White can claim on the resulting position. Rook shows one qualifying intended move when several would work.
 
 | Condition | Result |
 | --- | --- |

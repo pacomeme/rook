@@ -5,6 +5,7 @@ const LIGHT: u32 = 0xCFD5D4
 const DARK: u32 = 0x798891
 const INK: u32 = 0x101316
 const LABEL: u32 = 0xE5E9E8
+const ACCENT: u32 = 0xFFB577
 
 fn at(x: f64, y: f64) -> ui.Box {
     ui.Box { h: .Fill, pad: ui.Insets { left: x.to_f32(), top: y.to_f32() } }
@@ -24,8 +25,11 @@ fn text_style(mut v: ui.View<Msg>, size: f32, face: u8, rgb: u32) -> ui.StyleId 
     v.style(ui.Style { color: .Some(ui.Color.from_rgb(rgb, 1.0)), font: ui.Font.sized(size, face) })
 }
 
-fn label(mut v: ui.View<Msg>, key: str, x: f64, y: f64, text: str, style: ui.StyleId) {
-    v.stack(key, at(x, y)) { mut v => v.text("label", text, style) }
+fn label(mut v: ui.View<Msg>, key: str, x: f64, y: f64, text: str, style: ui.StyleId, live: bool = false) {
+    v.stack(key, at(x, y)) { mut v =>
+        v.text("label", text, style)
+        if live { v.describe_live_polite() }
+    }
 }
 
 fn image(mut v: ui.View<Msg>, key: str, x: f64, y: f64, side: f64, id: ui.ImageId) {
@@ -35,76 +39,99 @@ fn image(mut v: ui.View<Msg>, key: str, x: f64, y: f64, side: f64, id: ui.ImageI
     }
 }
 
+fn mode_button(mut v: ui.View<Msg>, b: Board, x: f64, compact: bool) {
+    let width: f64 = if compact { 34.0 } else { 138.0 }
+    let title = b.game.mode_label()
+    let rook = if b.game.mode == .Computer { b.images.black } else { b.images.vacant }
+    let active = b.game.panel == .Options || b.game.panel is .ConfirmMode { .. }
+    v.stack("mode", at(x, 7.0)) { mut v =>
+        let style = v.style(ui.Style {
+            bg: .Some(ui.Color.from_rgb(if active { 0x39434B } else { 0x20252A }, 1.0)),
+            hover_bg: .Some(ui.Color.from_rgb(0x424C54, 1.0)), radius: 6.0,
+            border: if active { .Some(ui.Color.from_rgb(ACCENT, 1.0)) } else { .None },
+            border_w: if active { 1.0 } else { 0.0 }
+        })
+        v.button_box("options", "", .Fixed { pt: width.to_f32() }, .Fixed { pt: 34.0 }, style,
+            .Choose { command: .Options })
+        v.describe_label("Play options: $title")
+        if !compact {
+            let caption = if b.game.mode == .Local { title } else { "CPU · ${b.game.level.label()}" }
+            label(mut v, "value", 9.0, 9.0, caption, text_style(mut v, 12.0, ui.FACE_SEMIBOLD, LABEL))
+            v.decorative()
+        }
+        image(mut v, "seat", width - (if compact { 27.0 } else { 28.0 }), 7.0, 20.0, rook)
+    }
+}
+
 fn strip(mut v: ui.View<Msg>, board: Board, w: f64) {
     let p = board.game.position
     let white = p.layout.turn == .White
     let style = text_style(mut v, 14.0, ui.FACE_SEMIBOLD, LABEL)
     block(mut v, "strip", 0.0, 0.0, w, STRIP, solid(mut v, 0x15191D))
     if p.outcome != .Playing {
-        label(mut v, "result", 12.0, 15.0, p.status(), style)
-        v.describe_live_polite()
-        if w >= 448.0 {
-            label(mut v, "last", w - 220.0, 16.0, p.notation(), text_style(mut v, 13.0, ui.FACE_MONO, 0xB6BDC5))
+        let compact = w < 464.0
+        let result_style = if compact { text_style(mut v, 13.0, ui.FACE_SEMIBOLD, LABEL) } else { style }
+        label(mut v, "result", 12.0, 15.0, p.status(), result_style, true)
+        if w >= 560.0 {
+            label(mut v, "last", w - 350.0, 16.0, p.notation(), text_style(mut v, 13.0, ui.FACE_MONO, 0xB6BDC5))
         }
+        mode_button(mut v, board, w - (if compact { 154.0 } else { 258.0 }), compact)
         command_button(mut v, "new", w - 112.0, 7.0, 100.0, "New game", .New, true)
         return
     }
     image(mut v, "turn", 12.0, 12.0, 24.0, if white { board.images.white } else { board.images.black })
-    block(mut v, "marker", 15.0, 39.0, 18.0, 2.0, solid(mut v, 0xFFB577))
-    label(mut v, "side", 44.0, 15.0, p.status(), style)
-    v.describe_live_polite()
-    let named = p.ply == 0 && w >= 448.0
-    let swatch = w - (if named { 296.0 } else { 230.0 })
-    if w >= 384.0 {
-        let dark = solid(mut v, DARK)
-        block(mut v, "swatch", swatch, 16.0, 16.0, 16.0, solid(mut v, LIGHT))
-        block(mut v, "upper", swatch + 8.0, 16.0, 8.0, 8.0, dark)
-        block(mut v, "lower", swatch, 24.0, 8.0, 8.0, dark)
-        if named {
-            label(mut v, "settings", swatch + 24.0, 15.0, "Settings", text_style(mut v, 14.0, ui.FACE_MEDIUM, LABEL))
-        }
+    block(mut v, "marker", 15.0, 39.0, 18.0, 2.0, solid(mut v, ACCENT))
+    let offered = board.game.mode == .Local && p.offered
+    label(mut v, "side", 44.0, if offered { 7.0 } else { 15.0 }, board.game.status(), style, true)
+    if offered {
+        label(mut v, "offer", 44.0, 26.0, "Draw offered", text_style(mut v, 11.0, ui.FACE_MEDIUM, ACCENT), true)
     }
     if p.ply > 0 && w >= 464.0 {
         let notation = v.style(ui.Style {
             color: .Some(ui.Color.from_rgb(0xB6BDC5, 1.0)),
             font: ui.Font.aligned(13.0, ui.FACE_MONO, .Center)
         })
-        v.stack("notation", at(144.0, 15.0)) { mut v =>
-            v.text_box("last", p.notation(), .Fixed { pt: (swatch - 144.0).to_f32() }, .Hug, notation)
+        v.stack("notation", at(150.0, 15.0)) { mut v =>
+            v.text_box("last", p.notation(), .Fixed { pt: (w - 359.0).to_f32() }, .Hug, notation)
             v.describe_live_polite()
         }
     }
-    let dot = v.style(ui.Style { radius: 1.5, bg: .Some(ui.Color.from_rgb(LABEL, 1.0)) })
-    for i in 0..3 {
-        block(mut v, "dot$i", w - 191.0 + i.to_f64() * 6.0, 22.0, 3.0, 3.0, dot)
-    }
     v.stack("more", at(w - 201.0, 7.0)) { mut v =>
         let button = v.style(ui.Style {
-            bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.from_rgb(LABEL, 0.12)), radius: 6.0
+            bg: .Some(ui.Color.from_rgb(LABEL, if board.game.panel == .More { 0.12 } else { 0.0 })),
+            hover_bg: .Some(ui.Color.from_rgb(LABEL, 0.12)), radius: 6.0
         })
         v.button_box("menu", "", .Fixed { pt: 34.0 }, .Fixed { pt: 34.0 }, button, .Choose { command: .More })
-        v.describe_label("More")
+        v.describe_label(if offered { "More: draw offered" } else { "More" })
+        let dot = v.style(ui.Style { radius: 1.5, bg: .Some(ui.Color.from_rgb(if offered { ACCENT } else { LABEL }, 1.0)) })
+        for i in 0..3 {
+            block(mut v, "dot$i", 10.0 + i.to_f64() * 6.0, 15.0, 3.0, 3.0, dot)
+        }
     }
-    if p.offered {
-        command_button(mut v, "offer", w - 150.0, 7.0, 138.0, "Draw offered…", .More, true)
-        v.describe_live_polite()
-    } else {
-        label(mut v, "friend", w - 136.0, 15.0, "Play a friend", style)
-        image(mut v, "vacant", w - 36.0, 12.0, 24.0, board.images.vacant)
-    }
+    mode_button(mut v, board, w - 150.0, false)
 }
 
 fn command_button(mut v: ui.View<Msg>, key: str, x: f64, y: f64, width: f64,
-                  title: str, command: Command, active: bool) {
+                  title: str, command: Command, active: bool,
+                  focus: u64 = 0, radio: Option<bool> = .None) {
     let style = v.style(ui.Style {
         bg: .Some(ui.Color.from_rgb(if active { 0x39434B } else { 0x20252A }, 1.0)),
         hover_bg: .Some(ui.Color.from_rgb(0x424C54, 1.0)),
         color: .Some(ui.Color.from_rgb(LABEL, 1.0)), radius: 6.0,
+        border: if focus > 0 { .Some(ui.Color.from_rgb(ACCENT, 1.0)) } else { .None },
+        border_w: if focus > 0 { 1.0 } else { 0.0 },
         font: ui.Font.aligned(14.0, ui.FACE_MEDIUM, .Center)
     })
     v.stack(key, at(x, y)) { mut v =>
         v.button_box("choice", title, .Fixed { pt: width.to_f32() }, .Fixed { pt: 34.0 },
             style, .Choose { command })
+        if radio is .Some(checked) { v.describe_radio(checked) }
+        if focus > 0 { v.request_a11y_focus(focus) }
+        if radio == .Some(true) {
+            let dot = v.style(ui.Style { radius: 3.0, bg: .Some(ui.Color.from_rgb(ACCENT, 1.0)) })
+            block(mut v, "selected", 12.0, 14.0, 6.0, 6.0, dot)
+            v.decorative()
+        }
     }
 }
 
@@ -114,7 +141,7 @@ fn popover(mut v: ui.View<Msg>, b: Board, grid: Grid) {
     let choices = b.game.choices()
     let width = 216.0
     let height = choices.len().to_f64() * 38.0 + 44.0
-    let x = grid.x + grid.side - 184.0 - width / 2.0
+    let x = (grid.x + grid.side - 184.0 - width / 2.0).max(grid.x + 12.0)
     let y = grid.y + grid.side - height - 8.0
     let title = match panel {
         .Promotion { target, .. } => {
@@ -125,8 +152,16 @@ fn popover(mut v: ui.View<Msg>, b: Board, grid: Grid) {
             "Promote on ${file_name(target)}${8 - target / 8}"
         }
         .ConfirmNew => "Replace this game?"
+        .ConfirmMode { .. } => {
+            x = grid.x + grid.side - width - 12.0
+            "Switch modes and start over?"
+        }
         .ConfirmResign => "Resign this game?"
-        .More => "Local game"
+        .More => if b.game.mode == .Local { "Local game" } else { "Computer game" }
+        .Options => {
+            x = grid.x + grid.side - width - 12.0
+            "Play options"
+        }
         .Closed => return
     }
     let style = v.style(ui.Style {
@@ -138,7 +173,15 @@ fn popover(mut v: ui.View<Msg>, b: Board, grid: Grid) {
     for i in 0..choices.len() {
         let c = choices[i]
         let top = y + 36.0 + i.to_f64() * 38.0
-        command_button(mut v, "option$i", x + 8.0, top, width - 16.0, c.title(b.game.position), c, i == b.game.cursor)
+        let active = i == b.game.cursor
+        let radio: Option<bool> = match c {
+            .ChooseLocal => .Some(b.game.mode == .Local)
+            .ChooseComputer { level } => .Some(b.game.mode == .Computer && level == b.game.level)
+            .More | .Options | .ConfirmMode | .New | .Restart | .Cancel | .Resign | .ConfirmResign |
+            .Offer | .Accept | .Decline | .Claim { .. } | .Promote { .. } => .None
+        }
+        command_button(mut v, "option$i", x + 8.0, top, width - 16.0, c.title(b.game.position), c, active,
+            if active { b.game.panel_focus } else { 0 }, radio)
         if c is .Promote { kind } {
             let piece = Piece { side: b.game.position.layout.turn, kind }
             if piece.side == .Black {

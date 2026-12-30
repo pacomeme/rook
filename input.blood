@@ -12,17 +12,35 @@ enum Gesture {
 @derive(Copy, Eq)
 enum Action { Down, Drag, Up, Cancel, Tab, Left, Right, UpArrow, DownArrow, Confirm }
 
+@derive(Copy, Eq)
+enum Mode { Local, Computer }
+
 struct Game {
     position: Position
+    mode: Mode = .Local
+    level: Level = .Normal
     gesture: Gesture = .Idle
     focus: Option<u64> = .None
     glide: Option<f64> = .None
     panel: Panel = .Closed
     cursor: u64 = 0
+    panel_focus: u64 = 64
 }
 
 fn Game.opening() -> Game {
     Game { position: Position.opening() }
+}
+
+fn Game.bot_turn(g: Game) -> bool {
+    g.mode == .Computer && g.position.outcome == .Playing && g.position.layout.turn == .Black
+}
+
+fn Game.bot_move(mut g: Game, m: Move, now: f64) -> bool {
+    if !g.bot_turn() || g.panel != .Closed || !g.position.commit(m) { return false }
+    g.gesture = .Idle
+    g.focus = .None
+    g.glide = .Some(now)
+    true
 }
 
 fn Game.selected(g: Game) -> Option<u64> {
@@ -85,6 +103,11 @@ fn Game.release(mut g: Game, hit: Option<u64>) {
 }
 
 fn Game.input(mut g: Game, action: Action, grid: Grid, point: Point, now: f64) {
+    if g.panel != .Closed {
+        g.panel_input(action)
+        return
+    }
+    if g.position.outcome != .Playing || g.bot_turn() { return }
     // Mouse-up belongs to the same click that started the glide.
     if action == .Up {
         g.release(grid.hit(point))
@@ -95,11 +118,6 @@ fn Game.input(mut g: Game, action: Action, grid: Grid, point: Point, now: f64) {
         return
     }
     g.glide = .None
-    if g.panel != .Closed {
-        g.panel_input(action)
-        return
-    }
-    if g.position.outcome != .Playing { return }
     let home: u64 = if g.position.layout.turn == .White { 52 } else { 12 }
     let current = g.focus ?? (g.selected() ?? home)
     match action {
