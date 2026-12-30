@@ -1,6 +1,7 @@
 """Generate deterministic reference lines with the optional chess 1.11.2 package."""
 
 import random
+
 import chess
 
 
