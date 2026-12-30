@@ -1,0 +1,117 @@
+namespace rook
+
+test "history replaces game ids and sorts timestamps" {
+    provide { std.sys.MemFs } {
+        let slot = SaveSlot.in_directory("/rook")
+        let g = Game.opening()
+        assert slot.save_revision(g, 1, 20, "", 1) == .Some(1)
+        assert slot.save_revision(g, 2, 30, "", 2) == .Some(2)
+        assert slot.save_revision(g, 1, 40, g.record(), 3) == .Some(1)
+        let recent = slot.recent()
+        assert recent.len() == 2
+        assert recent[0].id == 1
+        assert recent[0].timestamp == 40
+        assert recent[1].id == 2
+    }
+}
+
+test "autosave preserves unreadable history" {
+    provide { std.sys.MemFs } {
+        let slot = SaveSlot.in_directory("/rook")
+        std.sys.Fs.make_dir_all("/rook") catch { std.sys.IoError { .. } => { assert false; return } }
+        let path = std.path.join_in(std.path.host_flavor(), slot.directory, "history.save")
+        let bad = "not a history file\n"
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(bad)) catch { std.sys.IoError { .. } => { assert false; return } }
+        assert slot.save_revision(Game.opening(), 1, 20, "", 1).is_none()
+        let data = std.sys.Fs.read_text(path) catch {
+            std.sys.IoError { .. } => { assert false; return }
+            std.Malformed { .. } => { assert false; return }
+        }
+        assert data == bad
+    }
+}
+
+test "autosave copies old records without replaying them" {
+    provide { std.sys.MemFs } {
+        let slot = SaveSlot.in_directory("/rook")
+        std.sys.Fs.make_dir_all("/rook") catch { std.sys.IoError { .. } => { assert false; return } }
+        let path = std.path.join_in(std.path.host_flavor(), slot.directory, "history.save")
+        let old = "1\t10\tR2|not-a-fen|L|N|W|-|P|\n"
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(old)) catch { std.sys.IoError { .. } => { assert false; return } }
+        assert slot.save_revision(Game.opening(), 1, 20, "R2|not-a-fen|L|N|W|-|P|", 2).is_none()
+        assert slot.save_revision(Game.opening(), 2, 20, "", 2) == .Some(2)
+        let data = std.sys.Fs.read_text(path) catch {
+            std.sys.IoError { .. } => { assert false; return }
+            std.Malformed { .. } => { assert false; return }
+        }
+        assert data.ends_with(old)
+    }
+}
+
+test "revisions compare and fork without colliding with another game" {
+    provide { std.sys.MemFs } {
+        let slot = SaveSlot.in_directory("/rook")
+        let base = Game.opening()
+        let initial = base.record()
+        assert slot.save_revision(base, 10, 1, "", 20) == .Some(10)
+        assert slot.save_revision(base, 20, 2, "", 30) == .Some(20)
+        let first = Game.opening()
+        assert first.position.play(52, 36)
+        assert slot.save_revision(first, 10, 3, initial, 20) == .Some(10)
+        let second = Game.opening()
+        assert second.position.play(51, 35)
+        assert slot.save_revision(second, 10, 4, initial, 20) == .Some(21)
+        let all = slot.recent()
+        assert all.len() == 3
+        assert all[0].id == 21 && all[0].game.record() == second.record()
+        assert all[1].id == 10 && all[1].game.record() == first.record()
+        assert all[2].id == 20
+        assert slot.save_revision(base, 10, 5, "", std.u64.MAX) == .Some(std.u64.MAX)
+        assert slot.save_revision(base, 10, 6, "", std.u64.MAX) == .Some(1)
+    }
+}
+
+test "recent recovers valid lines around corrupt entries" {
+    provide { std.sys.MemFs } {
+        let slot = SaveSlot.in_directory("/rook")
+        let g = Game.opening()
+        assert slot.save_revision(g, 1, 10, "", 1) == .Some(1)
+        assert slot.save_revision(g, 2, 20, "", 2) == .Some(2)
+        let path = std.path.join_in(std.path.host_flavor(), slot.directory, "history.save")
+        let record = g.record()
+        let raw = "2\t20\t$record\nbad entry\n1\t10\t$record\n"
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(raw)) catch { std.sys.IoError { .. } => { assert false; return } }
+        let (games, warning) = slot.read_recent()
+        assert warning
+        assert games.len() == 2
+        assert games[0].id == 2 && games[1].id == 1
+        assert slot.recent().len() == 2
+        assert slot.save_revision(g, 3, 30, "", 4).is_none()
+        let after = std.sys.Fs.read_text(path) catch {
+            std.sys.IoError { .. } => { assert false; return }
+            std.Malformed { .. } => { assert false; return }
+        }
+        assert after == raw
+    }
+}
+
+test "recent recovers across invalid utf8 and reports missing files normally" {
+    provide { std.sys.MemFs } {
+        let slot = SaveSlot.in_directory("/rook")
+        let (empty, missing_warning) = slot.read_recent()
+        assert empty.is_empty() && !missing_warning
+        assert slot.save_revision(Game.opening(), 7, 10, "", 7) == .Some(7)
+        let (_, healthy_warning) = slot.read_recent()
+        assert !healthy_warning
+        let path = std.path.join_in(std.path.host_flavor(), slot.directory, "history.save")
+        let record = Game.opening().record()
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str("7\t10\t$record\n")
+        bytes.push_byte(255)
+        bytes.push_str("\n8\t20\t$record\n")
+        std.sys.Fs.write_atomic(path, bytes.view_of()) catch { std.sys.IoError { .. } => { assert false; return } }
+        let (games, warning) = slot.read_recent()
+        assert warning && games.len() == 2
+        assert games[0].id == 8 && games[1].id == 7
+    }
+}

@@ -5,7 +5,7 @@ const WIDTH: f32 = 576.0
 const HEIGHT: f32 = 624.0
 const MIN_WIDTH: f32 = 352.0
 const MIN_HEIGHT: f32 = 400.0
-const CAPACITY: u64 = 384
+const CAPACITY: u64 = 896
 
 extern service Preferences {
     fn reduce_motion() -> bool = "rook_reduce_motion"
@@ -17,8 +17,12 @@ fn title_height() -> f32 {
 }
 
 fn open_window() -> ui.Window needs { ui.WindowHost } {
+    open_board_window(false)
+}
+
+priv fn open_board_window(light: bool) -> ui.Window needs { ui.WindowHost } {
     let title = title_height()
-    ui.Window.open(WIDTH, HEIGHT + title, "Rook", .Dark, .Standard {
+    ui.Window.open(WIDTH, HEIGHT + title, "Rook", if light { .Light } else { .Dark }, .Standard {
         min_w_pt: MIN_WIDTH, min_h_pt: MIN_HEIGHT + title
     })
 }
@@ -30,19 +34,21 @@ fn Board.load(mut window: ui.Window, reduced: bool) -> Option<Board> needs { ui.
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, Preferences, std.sys.SystemEnv, std.sys.SystemFs } {
-        let window = open_window()
+    provide { ui.WindowHost, Preferences, Platform, Feedback, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        Platform.prepare()
+        let window = open_board_window(Platform.light())
         if !window.is_open() { return 2 }
         defer window.close()
+        let host = window.host_handle()
+        Platform.install_menu(host)
         let .Some(board) = Board.load(mut window, Preferences.reduce_motion()) else { return 3 }
         if SaveSlot.for_user() is .Some(slot) { board.load_save(move slot) }
+        board.launch(std.os.args())
+        if board.game.bot_turn() && !window.post_event(ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_ESCAPE, 0) {
+            board.notice = "Press Escape to start the computer’s turn."
+        }
         let scene = ui.Scene.open<Msg>(CAPACITY, WIDTH, HEIGHT + title_height())
-        window.run_with(mut scene, mut board, 1000,
-            |b, mut v| { ui.App.draw(b, mut v) },
-            |mut b, move msg, move cmds| {
-                b.update_native(msg, mut cmds)
-                move cmds
-            })
+        run_windows(mut window, mut scene, mut board)
         0
     }
 }

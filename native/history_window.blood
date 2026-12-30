@@ -1,0 +1,88 @@
+namespace rook
+
+// Share the board's history selection and keyboard commands. The auxiliary
+// window owns only its own scene and image handles.
+struct HistoryWindow {
+    window: ui.Window
+    scene: ui.Scene<Msg>
+    images: Pieces
+    focus: u64 = 0
+}
+
+const HISTORY_WIDTH: f32 = 352.0
+const HISTORY_HEIGHT: f32 = 502.0
+priv const HISTORY_PAGE: u64 = 5
+
+fn HistoryWindow.open() -> Option<HistoryWindow> needs { ui.WindowHost } {
+    let height = HISTORY_HEIGHT + title_height()
+    let window = ui.Window.open(HISTORY_WIDTH, height, "Games", .Dark, .Standard {
+        min_w_pt: HISTORY_WIDTH, min_h_pt: height
+    })
+    if !window.is_open() { return .None }
+    let .Some(images) = Pieces.load(mut window, 1.0) else { window.close(); return .None }
+    let scene = ui.Scene.open_in<Msg>(3, CAPACITY, HISTORY_WIDTH, height)
+    .Some(HistoryWindow { window: move window, scene: move scene, images: move images })
+}
+
+priv fn history_view(mut v: ui.View<Msg>, board: Board, images: Pieces) {
+    let inset = title_height().to_f64()
+    let x = (v.width().to_f64() - 320.0) / 2.0
+    let y = (v.height().to_f64() - HISTORY_HEIGHT.to_f64() + inset) / 2.0
+    let start = board.tool_cursor / HISTORY_PAGE * HISTORY_PAGE
+    let n = board.recent.len()
+    let title = if board.partial_history { "Some games unreadable" } else { "Recent games" }
+    let bg = solid(mut v, 0x191B1E)
+    v.stack("history", ui.Box { h: .Fill, style: bg }) { mut v =>
+        if inset > 0.0 {
+            let style = v.style(ui.Style {
+                color: .Some(ui.Color.from_rgb(LABEL, 1.0)),
+                font: ui.Font.aligned(14.0, ui.FACE_SEMIBOLD, .Center)
+            })
+            v.stack("title", at(0.0, 11.0)) { mut v =>
+                v.text_box("name", "Games", .Fill, .Hug, style)
+            }
+            block(mut v, "rule", 0.0, inset - 1.0, v.width().to_f64(), 1.0, solid(mut v, 0x383D43))
+        }
+        v.stack("rows", at(x, y)) { mut v =>
+            label(mut v, "heading", 12.0, 14.0, title, text_style(mut v, 16.0, ui.FACE_SEMIBOLD, LABEL))
+            if start > 0 {
+                study_button(mut v, "previous", 236.0, 8.0, 32.0, "←", .Focus { index: start - 1 }, 0, false, "Newer games")
+            }
+            if start + HISTORY_PAGE < n {
+                study_button(mut v, "next", 276.0, 8.0, 32.0, "→", .Focus { index: start + HISTORY_PAGE }, 0, false, "Older games")
+            }
+            history_rows(mut v, board, images, start, HISTORY_PAGE)
+        }
+    }
+    let grid = Grid.fit(WIDTH.to_f64(), HEIGHT.to_f64(), 1.0)
+    let point = Point { x: 0.0, y: 0.0 }
+    let bindings: [(ui.KeyIn, Action); 8] = [
+        (.Escape, .Cancel), (.Tab, .Tab), (.Left, .Left), (.Right, .Right),
+        (.Up, .UpArrow), (.Down, .DownArrow), (.Space, .Confirm), (.Enter, .Confirm)
+    ]
+    for pair in bindings { v.key(pair.0, ui.Mods {}, .Input { action: pair.1, point, grid }) }
+    v.key(.Tab, ui.Mods { shift: true }, .Input { action: .UpArrow, point, grid })
+}
+
+fn HistoryWindow.step(mut h: HistoryWindow, board: Board, mut events: [ui.engine.HostEvent]) -> Vec<Msg>
+    needs { ui.WindowHost } {
+    if h.focus != board.game.panel_focus {
+        h.focus = board.game.panel_focus
+        h.scene.invalidate()
+    }
+    history_step(mut h.scene, mut h.window, h.images, board, mut events)
+}
+
+priv fn history_step(mut scene: ui.Scene<Msg>, mut window: ui.Window, images: Pieces, board: Board,
+    mut events: [ui.engine.HostEvent]) -> Vec<Msg> needs { ui.WindowHost } {
+    let frame = scene.step_host_with(board, mut window) { b, mut v =>
+        history_view(mut v, b, images)
+    }
+    present_window(mut window, mut scene, frame)
+    let pending: Vec<Msg> = []
+    let alive = window.poll_inputs_with(0, mut events, mut scene, mut pending, ui.OutlineText {},
+        |_, mut v| { history_view(mut v, board, images) },
+        |mut messages, move msg, move cmds| { messages.push(msg); move cmds })
+    if !alive { pending.push(.Tool { tool: .Dismiss }) }
+    pending
+}

@@ -8,6 +8,7 @@ const THINK_NODES: u64 = 4096
 
 @derive(Copy)
 enum Msg {
+    Tool { tool: Tool }
     Input { action: Action, point: Point, grid: Grid }
     Choose { command: Command }
     Settings { control: Setting }
@@ -24,6 +25,24 @@ struct Board {
     display: Display = Display {}
     editor: Option<Editor> = .None
     progress: f64 = 1.0
+    prior: Option<Layout> = .None
+    landing: Option<Landing> = .None
+    rotated: bool = false
+    review: Option<Game> = .None
+    variation: Option<Game> = .None
+    review_rotated: bool = false
+    shelf: Shelf = .Closed
+    tool_cursor: u64 = 0
+    quick: Option<u64> = .None
+    advice: Option<Advice> = .None
+    analyzing: bool = false
+    notice: str = ""
+    recent: Vec<Recent> = []
+    partial_history: bool = false
+    history_window: bool = false
+    game_id: u64 = 0
+    revision: str = ""
+    dirty_document: bool = false
     frame_generation: u64 = 0
     search: Option<Search> = .None
     generation: u64 = 0
@@ -36,15 +55,20 @@ fn Board.can_continue(b: Board) -> bool {
     b.pending_resume.is_some() && b.game.position.ply == 0 && b.game.position.outcome == .Playing
 }
 
-priv fn Board.menu_message(b: Board, msg: Msg) -> Msg {
-    if b.editor.is_some() || b.game.panel != .More || !b.can_continue() { return msg }
+fn Board.menu_message(b: Board, msg: Msg) -> Msg {
+    if b.editor.is_some() { return msg }
+    if b.review.is_some() && msg is .Choose { command: .More } { return .Tool { tool: .Tools } }
+    if msg is .Input { action, .. } {
+        if b.study_key(action) is .Some(tool) { return .Tool { tool } }
+    }
+    if b.game.panel != .More || !b.can_continue() { return msg }
     match msg {
         .Choose { command: .Continue } => .Continue
         .Input { action: .Confirm, .. } => {
             let choices = b.game.choices()
             if choices[b.game.cursor] == .Continue { .Continue } else { msg }
         }
-        .Input { .. } | .Choose { .. } | .Settings { .. } | .Continue | .Frame { .. } | .Think { .. } => msg
+        .Tool { .. } | .Input { .. } | .Choose { .. } | .Settings { .. } | .Continue | .Frame { .. } | .Think { .. } => msg
     }
 }
 
@@ -81,14 +105,31 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
     let now = now_ns.to_f64() / 1000000000.0
     let previous = b.game.glide
     let previous_ply = b.game.position.ply
+    let layout = b.game.position.layout.clone()
+    let old_human = b.game.human
+    let promoting = b.game.panel is .Promotion { .. }
+    if !(msg is .Frame { .. } || msg is .Think { .. } || msg is .Input { action: .Up, .. } || msg is .Input { action: .Drag, .. }) {
+        b.notice = ""
+    }
     match msg {
-        .Settings { control } => b.edit(control)
+        .Tool { tool } => b.study(tool)
+        .Settings { control } => {
+            b.close_shelf()
+            b.edit(control)
+        }
         .Input { action, point, grid } => {
             if b.editor.is_some() { b.editor_input(action, grid, point) }
+            else if b.shelf != .Closed || b.quick.is_some() {
+                if action == .Down || action == .Cancel { b.dismiss() }
+            }
             else { b.game.input(action, grid, point, now) }
         }
         .Choose { command } => {
             if b.editor.is_some() { b.edit(.Cancel) }
+            b.close_shelf()
+            if b.review.is_some() && (command == .New || command == .Options) {
+                b.leave_review()
+            }
             b.game.command(command)
         }
         .Continue => {
@@ -121,11 +162,20 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
             }
         }
     }
+    if old_human != b.game.human && b.review.is_none() && !(msg is .Tool { tool: .Return }) {
+        b.rotated = false
+    }
+    if b.game.position.ply == previous_ply + 1 {
+        if promoting { b.game.glide = .Some(now) }
+        if b.game.glide.is_some() { b.prior = .Some(move layout) }
+        if b.review.is_some() && !(msg is .Tool { .. }) { b.variation = .Some(b.game.clone()) }
+    }
     if b.game.position.ply != previous_ply && b.game.position.ply > 0 {
         b.pending_resume = .None
     }
     b.game.resume_available = b.can_continue()
     b.progress = b.game.progress(now, b.reduced || !b.display.animate)
+    if b.game.glide.is_none() { b.prior = .None }
     if b.game.glide.is_some() && (previous.is_none() || previous_ply != b.game.position.ply || msg is .Frame { .. }) {
         // Each callback owns one frame, even when the glide continues at the
         // same ply. Opening a panel can cancel a glide with a timer in flight.
@@ -134,7 +184,7 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
     }
     if b.can_think() {
         if b.search.is_none() {
-            b.search = .Some(Search.start(b.game.position, b.game.level, now_ns))
+            b.search = .Some(Search.start_varied(b.game.position, b.game.level, now_ns, now_ns))
             b.schedule_think(mut cmds)
         }
     } else if b.search.is_some() {
