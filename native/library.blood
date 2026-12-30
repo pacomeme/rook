@@ -1,0 +1,162 @@
+namespace rook
+
+// The history file is replaced atomically under the same lock as other writers.
+const RECENT_LIMIT: u64 = 50
+const RECENT_MAX_BYTES: u64 = RECENT_LIMIT * (LIBRARY_MAX_BYTES + 48)
+
+struct Recent {
+    id: u64
+    timestamp: u64
+    game: Game
+}
+
+priv fn SaveSlot.library_path(slot: SaveSlot) -> str {
+    std.path.join_in(std.path.host_flavor(), slot.directory, "history.save")
+}
+
+// Keep old games as raw records during autosave: replay is reserved for recent().
+priv struct RecentLine {
+    id: u64
+    timestamp: u64
+    text: str
+}
+
+priv fn library_lines(text: str) -> Option<Vec<RecentLine>> {
+    if text.is_empty() || !text.ends_with("\n") { return .None }
+    let lines = text.lines()
+    if lines.len() > RECENT_LIMIT { return .None }
+    let out: Vec<RecentLine> = []
+    for line in lines {
+        let fields = line.split("\t")
+        if fields.len() != 3 || fields[2].len() > LIBRARY_MAX_BYTES { return .None }
+        let parts = fields[2].split("|")
+        if parts.len() != 8 || parts[0] != "R2" { return .None }
+        let id = std.num.parse_u64(fields[0]) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+        let timestamp = std.num.parse_u64(fields[1]) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+        if fields[0] != "$id" || fields[1] != "$timestamp" { return .None }
+        for earlier in out { if earlier.id == id { return .None } }
+        if out.len() > 0 && out[out.len() - 1].timestamp < timestamp { return .None }
+        out.push(RecentLine { id, timestamp, text: line.clone() })
+    }
+    .Some(out)
+}
+
+fn SaveSlot.recent(slot: SaveSlot) -> Vec<Recent> needs { std.sys.Fs } {
+    let (recent, _) = slot.read_recent()
+    recent
+}
+
+// A missing archive is normal; an unreadable file or skipped entry is reported.
+fn SaveSlot.read_recent(slot: SaveSlot) -> (Vec<Recent>, bool) needs { std.sys.Fs } {
+    let out: Vec<Recent> = []
+    let path = slot.library_path()
+    let exists = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => return (out, true) }
+    if !exists { return (out, false) }
+    let data = std.sys.Fs.read_regular_bounded_nofollow(path, RECENT_MAX_BYTES) catch {
+        std.sys.IoError { .. } => return (out, true)
+    }
+    let bytes = data.view_of()
+    let warning = bytes.is_empty()
+    let start: u64 = 0
+    let count: u64 = 0
+    for i in 0..bytes.len() {
+        if bytes[i] != 10 { continue }
+        count += 1
+        if count > RECENT_LIMIT { warning = true; break }
+        let line = std.text.from_utf8_slice(bytes[start..i]) catch {
+            std.Malformed { .. } => { warning = true; start = i + 1; continue }
+        }
+        start = i + 1
+        let .Some(entry) = library_recent_line(line) else { warning = true; continue }
+        let duplicate = false
+        for previous in out { if previous.id == entry.id { duplicate = true } }
+        if duplicate { warning = true; continue }
+        out.push(move entry)
+    }
+    if start != bytes.len() { warning = true }
+    out.sort_by { a, b =>
+        if a.timestamp > b.timestamp { .Less }
+        else if a.timestamp < b.timestamp { .Greater }
+        else { .Equal }
+    }
+    (out, warning)
+}
+
+priv fn library_recent_line(line: str) -> Option<Recent> {
+    let fields = line.split("\t")
+    if fields.len() != 3 || fields[2].len() > LIBRARY_MAX_BYTES { return .None }
+    let id = std.num.parse_u64(fields[0]) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    let timestamp = std.num.parse_u64(fields[1]) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    if fields[0] != "$id" || fields[1] != "$timestamp" { return .None }
+    let .Some(game) = Game.load_record(fields[2]) else { return .None }
+    .Some(Recent { id, timestamp, game: move game })
+}
+
+fn SaveSlot.save_revision(slot: SaveSlot, game: Game, id: u64, timestamp: u64, expected: str, candidate: u64)
+    -> Option<u64> needs { std.sys.Fs } {
+    if id == 0 || candidate == 0 { return .None }
+    let record = game.record()
+    if record.len() > LIBRARY_MAX_BYTES || Game.load_record(record).is_none() { return .None }
+    std.sys.Fs.make_dir_all(slot.directory) catch { std.sys.IoError { .. } => return .None }
+    let path = slot.library_path()
+    let lock = std.sys.Fs.try_lock_path(path) catch { std.sys.IoError { .. } => return .None }
+    let .Some(lock) = lock else { return .None }
+    defer std.sys.Fs.Lock.release(move lock)
+    let previous: Vec<RecentLine> = []
+    let exists = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => return .None }
+    if exists {
+        let data = std.sys.Fs.read_regular_bounded_nofollow(path, RECENT_MAX_BYTES) catch {
+            std.sys.IoError { .. } => return .None
+        }
+        let raw = std.text.from_utf8_slice(data.view_of()) catch { std.Malformed { .. } => return .None }
+        let .Some(lines) = library_lines(raw) else { return .None }
+        previous = move lines
+    }
+    let actual = id
+    for entry in previous {
+        if entry.id != id { continue }
+        let fields = entry.text.split("\t")
+        if fields[2] == expected { break }
+        actual = candidate
+        // Zero denotes a fresh board; there are at most RECENT_LIMIT ids in use.
+        for _ in 0..=RECENT_LIMIT {
+            let used = false
+            for existing in previous { if existing.id == actual { used = true } }
+            if !used { break }
+            actual = if actual == std.u64.MAX { 1 } else { actual + 1 }
+        }
+        break
+    }
+    let text = ""
+    let inserted = false
+    let count: u64 = 0
+    for entry in previous {
+        if entry.id == actual {
+            // Never replace an entry whose original game cannot be read.
+            let fields = entry.text.split("\t")
+            if Game.load_record(fields[2]).is_none() { return .None }
+            continue
+        }
+        if !inserted && timestamp >= entry.timestamp {
+            text.push("$actual\t$timestamp\t$record\n")
+            inserted = true
+            count += 1
+        }
+        if count < RECENT_LIMIT {
+            text.push(entry.text)
+            text.push("\n")
+            count += 1
+        } else {
+            // Retention may evict a readable game, but not an unreadable one.
+            if actual != id && entry.id == id { return .None }
+            let fields = entry.text.split("\t")
+            if Game.load_record(fields[2]).is_none() { return .None }
+        }
+    }
+    if !inserted {
+        if count >= RECENT_LIMIT { return .None }
+        text.push("$actual\t$timestamp\t$record\n")
+    }
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(text)) catch { std.sys.IoError { .. } => return .None }
+    .Some(actual)
+}

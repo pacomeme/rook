@@ -1,5 +1,94 @@
 namespace rook
 
+test "minimum strip opens moves and keeps all three result actions reachable" {
+    let title = title_height()
+    let window = ui.Window.headless(.Dark)
+    let none = ui.ImageId.none()
+    for x in [158.0f32, 223.0f32, 300.0f32] {
+        let board = bot_board(true)
+        board.game = Game.opening()
+        board.images.pieces = Vec.filled(36, (none, none))
+        let scene = ui.Scene.open<Msg>(CAPACITY, MIN_WIDTH, MIN_HEIGHT + title)
+        assert board.game.position.play(53, 45)
+        let _ = scene.step_outline(board, mut window, ui.OutlineText {})
+        scene.input(mut board, .Down { x: 175.0, y: 376.0 + title })
+        scene.input(mut board, .Up { x: 175.0, y: 376.0 + title })
+        assert board.shelf == .Moves
+        board.dismiss()
+        for pair in [(12u64, 28u64), (54, 38), (3, 39)] {
+            assert board.game.position.play(pair.0, pair.1)
+        }
+        scene.invalidate()
+        let _ = scene.step_outline(board, mut window, ui.OutlineText {})
+        scene.input(mut board, .Down { x, y: 376.0 + title })
+        scene.input(mut board, .Up { x, y: 376.0 + title })
+        if x == 158.0 { assert board.review.is_some() }
+        else { assert board.game.position.ply == 0 }
+    }
+}
+
+test "native settings window routes all four rows and footer buttons" {
+    let none = ui.ImageId.none()
+    let view = SettingsView {
+        editor: Editor { draft: Display {}, focus: 0, board_focus: .None, detached: true },
+        focus: 1, transition: .Snap, previews: [(none, none); 3]
+    }
+    let title = title_height()
+    let scene = ui.Scene.open_in<Msg>(2, CAPACITY, WIDTH, HEIGHT + title)
+    let window = ui.Window.headless(.Dark)
+    let targets: [(f32, f32, Setting); 8] = [
+        (460.0, 124.0, .Set { set: .Atelier }),
+        (64.0, 380.0, .Coordinates), (520.0, 428.0, .Hints),
+        (200.0, 476.0, .Animate), (520.0, 524.0, .Sounds),
+        (94.0, 586.0, .Reset), (410.0, 586.0, .Cancel), (510.0, 586.0, .Done)
+    ]
+    for target in targets {
+        let _ = scene.step_outline(view, mut window, ui.OutlineText {})
+        scene.input(mut view, .Down { x: target.0, y: target.1 + title })
+        scene.input(mut view, .Up { x: target.0, y: target.1 + title })
+        assert view.pending.len() == 1
+        let .Settings { control } = view.pending[0] else { assert false }
+        assert control == target.2
+        view.pending.clear()
+    }
+}
+
+test "move sounds preview, restore and cancel keep committed preferences separate" {
+    let board = bot_board(true)
+    assert !board.display.sounds
+    board.edit(.Open)
+    board.edit(.Sounds)
+    assert board.preview().sounds
+    assert !board.display.sounds
+    board.edit(.Done)
+    assert board.display.sounds
+    board.edit(.Open)
+    board.edit(.Reset)
+    assert board.preview() == Display {}
+    board.edit(.Cancel)
+    assert board.preview().sounds
+    board.edit(.Open)
+    board.edit(.Reset)
+    board.edit(.Done)
+    assert board.display == Display {}
+}
+
+test "tab reaches all four play switches and escape restores defaults" {
+    let board = bot_board(true)
+    let grid = Grid.fit(352.0, 400.0, 1.0)
+    let point = grid.center(52)
+    board.edit(.Open)
+    for control in [Setting.Coordinates, .Hints, .Animate, .Sounds] {
+        board.editor_input(.Tab, grid, point)
+        let .Some(editor) = board.editor else { assert false }
+        assert CONTROLS[editor.focus] == control
+        board.editor_input(.Confirm, grid, point)
+    }
+    assert board.preview() == Display { coordinates: false, hints: false, animate: false, sounds: true }
+    board.editor_input(.Cancel, grid, point)
+    assert board.preview() == Display {}
+}
+
 test "settings preserve the selected square and keyboard cursor while changing hints" {
     let board = bot_board(false)
     let cmds = ui.Cmds.new<Msg>()

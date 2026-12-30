@@ -44,34 +44,97 @@ fn piece_center(grid: Grid, square: u64) -> Point {
     c
 }
 
+priv fn travel(grid: Grid, origin: u64, target: u64, t: f64) -> Point {
+    let a = piece_center(grid, origin)
+    let z = piece_center(grid, target)
+    Point { x: a.x.lerp(z.x, t), y: a.y.lerp(z.y, t) }
+}
+
+priv fn moving_piece(mut v: ui.View<Msg>, key: str, c: Point, size: f64, id: ui.ImageId, opacity: f64) {
+    if opacity <= 0.0 { return }
+    let box = at(c.x - size / 2.0, c.y - size / 2.0)
+    box.style = v.style(ui.Style { opacity: opacity.to_f32(), transition: .Snap })
+    v.stack(key, box) { mut v =>
+        v.image("icon", ui.Size.new(size.to_f32(), size.to_f32()), id)
+        v.decorative()
+    }
+}
+
 fn army(mut v: ui.View<Msg>, b: Board, grid: Grid) {
     let lifted: Option<u64> = .None
+    let rook: Option<u64> = .None
     let center = Point { x: 0.0, y: 0.0 }
+    let lift: f64 = 0.0
+    let size = grid.side / 9.0
+    let set = b.preview().set
+    let t = b.progress
+    let pawn: Option<Piece> = .None
     if b.game.gesture is .Dragging { square, point } {
         lifted = .Some(square)
         center = point
+        if !b.reduced && b.display.animate { lift = 1.0 }
+        if b.display.hints && grid.hit(point) is .Some(target) && b.game.position.allows(square, target) {
+            let c = grid.center(target)
+            let side = grid.side / 8.0
+            let cue = v.style(ui.Style {
+                bg: .Some(ui.Color.from_rgb(LABEL, 0.16)), border: .Some(ui.Color.from_rgb(INK, 1.0)),
+                border_w: (grid.side / 192.0).max(2.0).to_f32()
+            })
+            block(mut v, "drop", c.x - side / 2.0, c.y - side / 2.0, side, side, cue)
+        }
     } else if b.game.position.last is .Some(m) {
-        if b.progress < 1.0 {
+        if t < 1.0 && !b.reduced && b.display.animate {
             lifted = .Some(m.target)
-            let a = piece_center(grid, m.origin)
-            let z = piece_center(grid, m.target)
-            center = Point { x: a.x.lerp(z.x, b.progress), y: a.y.lerp(z.y, b.progress) }
+            center = travel(grid, m.origin, m.target, t)
+            lift = 3.0 * t * (1.0 - t)
+            if b.prior is .Some(before) {
+                if before.capture(m.origin, m.target) {
+                    // En passant removes the pawn on the moving pawn's original rank.
+                    let i: u64 = if before.cells[m.target].is_some() { m.target } else { m.origin / 8 * 8 + m.target % 8 }
+                    if before.cells[i] is .Some(victim) {
+                        let fade = ((t - 0.56) / 0.38).clamp(0.0, 1.0)
+                        moving_piece(mut v, "taken", piece_center(grid, i), size * (1.0 - 0.16 * fade),
+                            b.images.image(victim, size, set), 1.0 - fade)
+                    }
+                }
+                if m.promotion.is_some() { pawn = before.cells[m.origin] }
+                if before.cells[m.origin] == .Some(Piece { side: before.turn, kind: .King }) &&
+                        (m.origin.to_i64() - m.target.to_i64()).abs() == 2 {
+                    rook = .Some((m.origin + m.target) / 2)
+                }
+            }
         }
     }
-    let size = grid.side / 9.0
-    let set = b.preview().set
     for i in 0..64 {
-        if lifted == .Some(i) { continue }
+        if lifted == .Some(i) || rook == .Some(i) { continue }
         if b.game.position.layout.cells[i] is .Some(piece) {
             let c = piece_center(grid, i)
             image(mut v, "piece$i", c.x - size / 2.0, c.y - size / 2.0, size, b.images.image(piece, size, set))
         }
     }
-    if lifted is .Some(square) {
-        if b.game.position.layout.cells[square] is .Some(piece) {
-            image(mut v, "lift", center.x - size / 2.0, center.y - size / 2.0, size, b.images.image(piece, size, set))
+    if rook is .Some(target) {
+        let origin = target / 8 * 8 + (if target % 8 == 5 { 7 } else { 0 })
+        if b.game.position.layout.cells[target] is .Some(piece) {
+            moving_piece(mut v, "castle", travel(grid, origin, target, t), size, b.images.image(piece, size, set), 1.0)
         }
     }
+    let .Some(square) = lifted else { return }
+    let .Some(piece) = b.game.position.layout.cells[square] else { return }
+    if lift > 0.0 {
+        let shadow = v.style(ui.Style {
+            bg: .Some(ui.Color.from_rgb(INK, (0.09 * lift).to_f32())), radius: (size * 0.07).to_f32(),
+            shadow_blur: (size * 0.10).to_f32(), shadow_alpha: (0.40 * lift).to_f32()
+        })
+        block(mut v, "cast", center.x - size * 0.32, center.y + size * 0.32, size * 0.64, size * 0.13, shadow)
+    }
+    center.y -= size * 0.075 * lift
+    let raised = size * (1.0 + 0.09 * lift)
+    let reveal: f64 = 1.0
+    if pawn is .Some(original) {
+        reveal = ((t - 0.74) / 0.24).clamp(0.0, 1.0)
+        moving_piece(mut v, "pawn", center, raised, b.images.image(original, size, set), 1.0 - reveal)
+    }
+    moving_piece(mut v, "lift", center, raised, b.images.image(piece, size, set), reveal)
 }
 
 fn focus_ring(mut v: ui.View<Msg>, grid: Grid, square: u64) {
@@ -220,6 +283,11 @@ priv fn paint(mut v: ui.View<Msg>, b: Board, grid: Grid) {
     if b.game.panel != .Closed {
         let reveal = v.style(ui.Style { fade_enter: !b.reduced, transition: tool_transition(b) })
         v.stack("popover", ui.Box { h: .Fill, style: reveal }) { mut v => popover(mut v, b, grid) }
+    } else if !b.notice.is_empty() {
+        let x = grid.x + grid.side / 2.0 - 160.0
+        let y = grid.y + grid.side - 54.0
+        block(mut v, "notice", x, y, 320.0, 42.0, panel_style(mut v))
+        label(mut v, "message", x + 12.0, y + 12.0, b.notice, text_style(mut v, 13.0, ui.FACE_MEDIUM, LABEL), true)
     }
 }
 
@@ -233,6 +301,18 @@ priv fn keys(mut v: ui.View<Msg>, grid: Grid) {
     v.key(.Char { ch: 'm' }, ui.Mods {}, .Choose { command: .More })
     v.key(.Char { ch: 'p' }, ui.Mods {}, .Choose { command: .Options })
     v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .Settings { control: .Open })
+    v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .Tool { tool: .Undo })
+    v.key(.Char { ch: 'o' }, ui.Mods { cmd: true }, .Tool { tool: .ImportPgn })
+    v.key(.Char { ch: 's' }, ui.Mods { cmd: true }, .Tool { tool: .ExportPgn })
+    v.key(.Char { ch: 'c' }, ui.Mods { cmd: true }, .Tool { tool: .CopyFen })
+    v.key(.Char { ch: 'v' }, ui.Mods { cmd: true }, .Tool { tool: .PasteFen })
+    v.key(.Char { ch: 'n' }, ui.Mods { cmd: true, shift: true }, .Tool { tool: .Window })
+    v.key(.Char { ch: 'f' }, ui.Mods {}, .Tool { tool: .Flip })
+    v.key(.Char { ch: 'h' }, ui.Mods {}, .Tool { tool: .Hint })
+    v.key(.Char { ch: 'a' }, ui.Mods {}, .Tool { tool: .Analyze })
+    v.key(.Char { ch: 'p' }, ui.Mods { shift: true }, .Tool { tool: .Practice })
+    v.key(.Char { ch: 'r' }, ui.Mods {}, .Tool { tool: .Moves })
+    v.key(.Char { ch: 'g' }, ui.Mods {}, .Tool { tool: .History })
     let bindings: [(ui.KeyIn, Action); 8] = [
         (.Escape, .Cancel), (.Tab, .Tab), (.Left, .Left), (.Right, .Right),
         (.Up, .UpArrow), (.Down, .DownArrow), (.Space, .Confirm), (.Enter, .Confirm)
@@ -247,7 +327,7 @@ impl ui.App<Msg> for Board {
         let width = v.width()
         let title_inset = title_height().to_f64()
         let grid = Grid.fit(width.to_f64(), v.height().to_f64() - title_inset, b.scale)
-        grid.flipped = b.game.mode == .Computer && b.game.human == .Black
+        grid.flipped = b.flipped()
         grid.y += title_inset
         let bg = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x191B1E, 1.0)) })
         v.stack("board", ui.Box { h: .Fill, style: bg }) { mut v =>

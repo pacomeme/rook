@@ -21,7 +21,7 @@ fn click_move(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: r
         let frame = scene.step_host(board, mut window)
         let _ = window.present(mut scene, frame, scene.wants_frame())
         if board.game.position.ply == 1 {
-            if board.progress == 1.0 { break }
+            if board.progress == 1.0 && !scene.wants_frame() { break }
             if board.progress > 0.0 { moving = true }
         }
     }
@@ -263,6 +263,80 @@ priv fn settle_tool(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut bo
     assert false
 }
 
+priv fn study(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: rook.Board) needs { ui.WindowHost } {
+    board.reduced = true
+    let original = board.game.record()
+    click(mut scene, mut board, 204.0, 600.0)
+    assert board.shelf == .Moves
+    snapshot(mut window, mut scene, board, "build/moves.png")
+    scene.input(mut board, .Key { key: .Left })
+    scene.input(mut board, .Key { key: .Enter })
+    assert board.review.is_some()
+    assert board.game.position.notation() == "1... e5"
+    snapshot(mut window, mut scene, board, "build/review.png")
+    click(mut scene, mut board, 468.0, 540.0)
+    click(mut scene, mut board, 396.0, 396.0)
+    assert board.game.position.notation() == "2. Nf3"
+    snapshot(mut window, mut scene, board, "build/variation.png")
+    click(mut scene, mut board, 452.0, 600.0)
+    assert board.game.mode == .Computer && board.game.human == .Black
+    snapshot(mut window, mut scene, board, "build/practice.png")
+    click(mut scene, mut board, 532.0, 600.0)
+    assert board.game.record() == original && board.review.is_none()
+    scene.input(mut board, .Key { key: .Char { ch: 'h' } })
+    assert board.shelf == .Advice && board.advice.is_some()
+    snapshot(mut window, mut scene, board, "build/hint.png")
+    scene.input(mut board, .Key { key: .Escape })
+    for i in 0..4 {
+        let g = board.game.clone()
+        assert g.seek(3 - i)
+        board.recent.push(rook.Recent { id: i + 1, game: move g, timestamp: 1798502400 - i * 86400 })
+    }
+    scene.input(mut board, .Key { key: .Char { ch: 'g' } })
+    assert board.shelf == .History
+    snapshot(mut window, mut scene, board, "build/history.png")
+    let .Some(h) = rook.HistoryWindow.open() else { assert false }
+    let empty = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
+    let events: [ui.engine.HostEvent; 32] = [empty; 32]
+    let _ = h.step(board, mut events)
+    assert h.window.screenshot("build/games-window.png")
+    let y = (90 + rook.title_height().to_i32()) * 16
+    assert h.window.post_event(ui.engine.EV_DOWN, 0, 140 * 16, y)
+    assert h.window.post_event(ui.engine.EV_UP, 0, 140 * 16, y)
+    let selected = false
+    for _ in 0..32 {
+        let messages = h.step(board, mut events)
+        for msg in messages {
+            if msg is .Tool { tool: .Open { index: 0 } } { selected = true }
+        }
+        if selected { break }
+    }
+    assert selected
+    h.window.close()
+    click(mut scene, mut board, 380.0, 274.0)
+    assert board.tool_cursor == 3
+    scene.input(mut board, .Key { key: .Escape })
+    scene.input(mut board, .Key { key: .Char { ch: 'm' } })
+    scene.input(mut board, .Key { key: .Up })
+    scene.input(mut board, .Key { key: .Enter })
+    assert board.shelf == .Tools
+    snapshot(mut window, mut scene, board, "build/tools.png")
+    scene.input(mut board, .Key { key: .Escape })
+    board.edit(.Open)
+    let .Some(editor) = board.editor else { assert false }
+    let draft = editor
+    draft.detached = true
+    let .Some(s) = rook.SettingsWindow.open(board, draft) else { assert false }
+    let frame = s.scene.step_host(s.view, mut s.window)
+    rook.present_window(mut s.window, mut s.scene, frame)
+    assert s.window.screenshot("build/settings-window.png")
+    s.window.close()
+    board.edit(.Cancel)
+    scene.invalidate()
+    assert board.game.record() == original
+    let _ = scene.step_host(board, mut window)
+}
+
 priv fn rules(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: rook.Board) needs { ui.WindowHost } {
     let title = rook.title_height()
     board.reduced = true
@@ -302,6 +376,17 @@ priv fn rules(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: r
     click(mut scene, mut board, 540.0, 324.0)
     assert board.game.position.notation() == "2... Qh4#"
     snapshot(mut window, mut scene, board, "build/mate.png")
+    click(mut scene, mut board, 330.0, 600.0)
+    assert board.review.is_some()
+    let _ = scene.step_host(board, mut window)
+    click(mut scene, mut board, 452.0, 600.0)
+    assert board.shelf == .Advice && board.advice.is_some()
+    snapshot(mut window, mut scene, board, "build/turning-point.png")
+    scene.input(mut board, .Key { key: .Enter })
+    assert board.game.position.ply < 4
+    scene.input(mut board, .Key { key: .Escape })
+    assert board.review.is_none() && board.game.position.ply == 4
+    let _ = scene.step_host(board, mut window)
     click(mut scene, mut board, 526.0, 600.0)
     assert board.game.position.ply == 0
     for pair in [(62u64, 45u64), (6, 21), (45, 62), (21, 6), (62, 45), (6, 21), (45, 62)] {
@@ -337,8 +422,41 @@ priv fn continue_game(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut 
     assert board.game.position.notation() == "1. e4"
 }
 
+// Exercise the native service dispatch too: route real input, run its timers,
+// persist both moves and reopen them without touching the user's archive.
+priv fn native_round_trip(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: rook.Board)
+    needs { ui.WindowHost, rook.Platform, rook.Feedback, std.sys.Fs, std.sys.Clock } {
+    board.game = rook.Game.computer_opening()
+    board.reduced = false
+    board.load_save(rook.SaveSlot.in_directory("/verification"))
+    scene.invalidate()
+    let _ = scene.step_host(board, mut window)
+    let empty = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
+    let events: [ui.engine.HostEvent; 32] = [empty; 32]
+    for row in [468i32, 324] {
+        let y = (row + rook.title_height().to_i32()) * 16
+        assert window.post_event(ui.engine.EV_DOWN, 0, 324 * 16, y)
+        assert window.post_event(ui.engine.EV_UP, 0, 324 * 16, y)
+    }
+    let start = std.perf.now_ns()
+    for _ in 0..300 {
+        assert rook.poll_board(mut window, mut events, mut scene, mut board, 50)
+        let frame = scene.step_host(board, mut window)
+        rook.present_window(mut window, mut scene, frame)
+        if board.game.position.ply == 2 && !scene.wants_frame() { break }
+        if std.perf.now_ns() - start > 5000000000 { break }
+    }
+    assert board.game.position.ply == 2
+    assert board.game.position.scoresheet[0] == "1. e4"
+    assert board.game.glide.is_none() && board.search.is_none() && !scene.wants_frame()
+    let record = board.game.record()
+    board.game = rook.Game.computer_opening()
+    board.resume_latest()
+    assert board.game.record() == record
+}
+
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.SystemStdio } {
+    provide { ui.WindowHost, std.sys.SystemStdio, rook.Platform, rook.Feedback, std.sys.MemFs, std.sys.Clock.Live } {
         let title = rook.title_height()
         let window = rook.open_window()
         if !window.is_open() { return 2 }
@@ -391,8 +509,10 @@ pub fn main() -> u8 {
         scene.input(mut board, .Up { x: 180.0, y: 396.0 + title })
         assert board.game.position.notation() == "2. Nc3"
         snapshot(mut window, mut scene, board, "build/knight.png")
+        study(mut window, mut scene, mut board)
         rules(mut window, mut scene, mut board)
         continue_game(mut window, mut scene, mut board)
+        native_round_trip(mut window, mut scene, mut board)
         0
     }
 }
