@@ -1,5 +1,13 @@
 # Rook
 
+## Nix and Blood
+
+- When bumping Blood, update `package.blood`’s `toolchain`, the release version and archive hash in `flake.nix`, and refresh `package.lock`. `.Blood` dependencies follow the compiler’s release tag.
+- Keep `BLOOD_GIT` and `BLOOD_LIBLLVM` explicit. Blood probes `/usr/bin/git` and host LLVM locations even when Nix tools come first on `PATH`.
+- Keep the macOS SDK in `mkShell.buildInputs`. Putting it in `packages` left `SDKROOT` pointing at the older default SDK. Check with `direnv exec . printenv SDKROOT`.
+- If Blood refuses `ui` headers as “outside package root”, check the `rook-clang` wrapper’s `lib` and `include` links for Clang and CUPS. Run `direnv exec . make app`; `nix flake check` misses native link failures.
+- Blood rejects `BLOOD_CACHE_DIR` and `BLOOD_PKG_CACHE` inside the checkout, even under `.blood/`. Use an external temporary cache for cold builds; run `blood pkg fetch` before `--frozen` on an empty cache.
+
 ## Chess engine
 
 - Keep `Layout.after` allocation-free. Previews, intended claims and perft share it; actual play goes through `Position.commit` for game-over checks, history and notation.
