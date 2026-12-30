@@ -29,7 +29,7 @@ sudo apt-get install --no-install-recommends \
   python3 git clang-20 lld-20 libclang-rt-20-dev libllvm20 \
   libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev \
   libfontconfig-dev libfreetype-dev libharfbuzz-dev libglib2.0-dev \
-  dpkg-dev patchelf desktop-file-utils pkg-config
+  dpkg-dev binutils patchelf desktop-file-utils pkg-config
 export BLOOD_CC=/usr/bin/clang-20
 export BLOOD_GIT=/usr/bin/git
 export BLOOD_LIBLLVM=/usr/lib/x86_64-linux-gnu/libLLVM.so.20.1
@@ -37,7 +37,7 @@ export PATH="/usr/lib/llvm-20/bin:$PATH"
 python3 packaging/build.py
 ```
 
-Blood UI in `package.lock` uses **wgpu-native v29** and Vulkan. The script downloads the checksum-pinned wgpu-native headers and shared library, appimagetool, and AppImage runtime listed in [`linux-tools.json`](linux-tools.json) into temporary staging. No wgpu-native system installation, FUSE mount, or root access is needed to package. The build rejects a headless-only Blood UI executable and verifies that the loader resolves the packaged GPU library. Both Linux packages bundle that library; the system supplies the Vulkan loader and driver, desktop and font libraries, and fonts. For an Ubuntu launch test without a hardware GPU, install `libvulkan1 mesa-vulkan-drivers` and use a display session or `xvfb` with `xauth`. To launch an AppImage without FUSE, use the extraction command below.
+Blood UI in `package.lock` uses **wgpu-native v29** and Vulkan. The script downloads the checksum-pinned wgpu-native SDK, appimagetool and AppImage runtime from [`linux-tools.json`](linux-tools.json) into temporary staging. No wgpu-native system installation, FUSE mount or root access is needed to package. The build links `libwgpu_native.a` into the executable, checks for the renderer symbol and rejects missing desktop libraries or a dependency on the shared GPU library. The system supplies the Vulkan loader and driver, desktop and font libraries, and fonts. For an Ubuntu launch test without a hardware GPU, install `libvulkan1 mesa-vulkan-drivers` and use a display session or `xvfb` with `xauth`. To launch an AppImage without FUSE, use the extraction command below.
 
 On Linux Rook also uses GIO/GObject from the host. The Clang wrapper forwards `pkg-config --cflags gio-2.0`; at runtime, Rook reads the GNOME `org.gnome.desktop.interface` GSettings schema to honor disabled animations. The schema is available from `gsettings-desktop-schemas` on Ubuntu. If it is absent, Rook uses its normal animations. On Wayland compositors that do not supply server-side decorations, Rook has no fallback client-side title bar or window controls. Test on X11 or a compositor that supplies decorations if you need to exercise those controls.
 

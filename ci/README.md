@@ -91,10 +91,10 @@ reduced-motion preferences, and wgpu-native v29 with Vulkan.
 The macOS Blood archive is pinned in `flake.nix`. The Linux and Windows
 archives in [`install-blood.py`](install-blood.py) are SHA-256 pinned and must
 match the `package.blood` toolchain version. Update those pins alongside
-`flake.nix` and `package.lock` when bumping Blood. The Linux packager uses its
-[pinned wgpu-native archive](../packaging/linux-tools.json) for both compiling
-the desktop renderer and bundling the matching shared library. It also checks
-the executable's dependencies and resolves the GPU library from the package.
+`flake.nix` and `package.lock` when bumping Blood. Linux links the
+[pinned static wgpu-native archive](../packaging/linux-tools.json) into the
+native tests and app. Blood's isolated tests clear `LD_LIBRARY_PATH`. Packaging
+checks the renderer symbol and rejects a dependency on `libwgpu_native.so`.
 
 To check workflow syntax locally with actionlint 1.7.12:
 
