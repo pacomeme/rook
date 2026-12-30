@@ -1,6 +1,8 @@
 // The browser owns scheduling and a scratch buffer. All game state lives in Blood.
 const commands = ['More', 'Options', 'New', 'Cancel']
 const decoder = new TextDecoder('utf-8', { fatal: true })
+const encoder = new TextEncoder()
+const maxTextBytes = 1048576
 const searchBatchesPerFrame = 256 // 4096 nodes at 16 nodes per Wasm call.
 
 function isSquare(value) {
@@ -57,6 +59,20 @@ export async function createEngine(bytes) {
     return true
   }
 
+  function importText(kind, text) {
+    const current = game()
+    if (typeof text !== 'string' || !text.length || text.length > maxTextBytes) return false
+    const data = encoder.encode(text)
+    if (data.length > maxTextBytes) return false
+    reserve(data.length)
+    new Uint8Array(wasm.memory.buffer, buffer, data.length).set(data)
+    return Boolean(wasm.rook_import(current, kind, buffer, data.length))
+  }
+
+  function text(kind) {
+    return decoder.decode(read((handle, pointer, size) => wasm.rook_text(handle, kind, pointer, size), maxTextBytes))
+  }
+
   return {
     maxSaveBytes,
 
@@ -78,6 +94,31 @@ export async function createEngine(bytes) {
       const current = game()
       return copySave(data) && Boolean(wasm.rook_restore(current, buffer, data.length))
     },
+
+    record() { return text(0) },
+    pgn() { return text(1) },
+    fen() { return text(2) },
+    loadRecord(value) { return importText(0, value) },
+    importPgn(value) { return importText(1, value) },
+    importFen(value) { return importText(2, value) },
+    importGame(value) {
+      if (typeof value !== 'string') return false
+      const text = value.trim()
+      // A PGN result like "1/2-1/2" can also begin with a digit and a slash.
+      return (text.length <= 256 && importText(2, text)) || importText(1, text)
+    },
+    advice(turningPoint) {
+      return JSON.parse(decoder.decode(read(
+        (handle, pointer, size) => wasm.rook_advice(handle, Boolean(turningPoint), pointer, size),
+        maxTextBytes,
+      )))
+    },
+    seek(ply) {
+      if (!Number.isInteger(ply) || ply < 0 || ply > 0xffffffff) return false
+      return Boolean(wasm.rook_action(game(), 0, ply))
+    },
+    practice() { return Boolean(wasm.rook_action(game(), 1, 0)) },
+    rematch() { return Boolean(wasm.rook_action(game(), 2, 0)) },
 
     move(from, to, promotion = '') {
       if (!isSquare(from) || !isSquare(to)) return false
