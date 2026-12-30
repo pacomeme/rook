@@ -86,6 +86,7 @@ def macos(stage, output, version, env, identity, notary_profile):
     )
     (contents / "Info.plist").write_bytes(plistlib.dumps(metadata))
     (contents / "Resources").mkdir()
+    shutil.copyfile(ROOT / "LICENSE", contents / "Resources" / "LICENSE")
     shutil.copyfile(ROOT / NOTICE, contents / "Resources" / NOTICE)
 
     if identity:
@@ -193,6 +194,7 @@ def windows(stage, output, version, env):
     require(
         pe_header(executable) == (0x8664, 2), "expected an x64 Windows GUI executable"
     )
+    shutil.copyfile(ROOT / "LICENSE", payload / "LICENSE")
     shutil.copyfile(ROOT / NOTICE, payload / NOTICE)
     (payload / "VERSION.txt").write_text(f"{version}\n", encoding="ascii")
 
