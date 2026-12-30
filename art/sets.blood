@@ -23,7 +23,7 @@ struct Palette {
 
 fn ChessSet.palette(set: ChessSet) -> Palette {
     match set {
-        .Graphite => Palette { light: 0xCFD5D4, dark: 0x798891, strip: 0x15191D }
+        .Graphite => Palette { light: 0xE3DFD2, dark: 0x81908F, strip: 0x1D201F }
         .Prism => Palette { light: 0xD8CDFA, dark: 0x9382BA, strip: 0x1C1237 }
         .Atelier => Palette { light: 0xE9D1A8, dark: 0xB58662, strip: 0x35241C }
     }
@@ -164,10 +164,10 @@ fn ChessSet.art(set: ChessSet, kind: Kind, side: Side, compact: bool) -> str {
         .Atelier => atelier(kind, white)
     }
     let (outline, colors) = match set {
-        .Graphite => ("#10161C", if white {
-            ["#899BAA", "#E1EBF0", "#FFFFFF", "#EFF3F4", "#D2DAE0", "#9DAFBE", "#DCE9F2"]
+        .Graphite => (if white { "#39362F" } else { "#111514" }, if white {
+            ["#D8CDB6", "#FFF9E9", "#FFFCF2", "#FAF4E5", "#EBE1CD", "#CBBFA8", "#E6DBC5"]
         } else {
-            ["#121A22", "#40505D", "#303C48", "#1C242D", "#111820", "#090F16", "#43505C"]
+            ["#202524", "#424947", "#343937", "#242928", "#1B1F1E", "#131716", "#343936"]
         })
         .Prism => ("#210B47", if white {
             ["#FF4355", "#FFBE78", "#FF9159", "#FF6346", "#FF394F", "#D51350", "#FF993F"]
@@ -192,15 +192,25 @@ fn ChessSet.art(set: ChessSet, kind: Kind, side: Side, compact: bool) -> str {
         </linearGradient>
         """
     } else { "" }
-    // 64 units occupy 8/9 of the cell. At 44 pt a 2.5-unit stroke is
-    // 1.53 pt; the bottom of the stroke lands 11.5% above the cell edge.
-    let stroke = if compact { "2.8" } else { "2.5" }
+    // At 44 pt the compact Graphite contour still covers over one point.
+    let stroke = if set == .Graphite {
+        if compact { "2.1" } else { "1.7" }
+    } else if compact { "2.8" } else { "2.5" }
     let radius: u64 = if kind == .Pawn { 18 } else { 22 }
+    let shadow = if set == .Graphite {
+        """
+        <ellipse cx="34" rx="${radius + 3}" cy="58" ry="4" fill="#211E17" opacity=".08"/>
+        <ellipse cx="33" rx="${radius + 1}" cy="58" ry="3" fill="#211E17" opacity=".15"/>
+        <ellipse cx="32" rx="$radius" cy="58" ry="2" fill="#211E17" opacity=".28"/>
+        """
+    } else {
+        "<ellipse cx='33' rx='$radius' cy='58.5' ry='2.5' fill='$outline' opacity='.22'/>"
+    }
     let opacity = if set == .Prism { ".92" } else { "1" }
     """
     <svg viewBox="0 0 64 64">
       <defs><linearGradient id="finish" x2="100%" y2="12%">$stops</linearGradient>$brass</defs>
-      <ellipse cx="33" rx="$radius" cy="58.5" ry="2.5" fill="$outline" opacity=".22"/>
+      $shadow
       <path d="$path" fill="url(#finish)" opacity="$opacity"/>
       $details
       <path d="$path" fill="none" stroke="$outline" stroke-width="$stroke" stroke-linejoin="round"/>
