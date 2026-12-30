@@ -4,7 +4,6 @@ import argparse
 import json
 import os
 import platform
-import plistlib
 import re
 import shutil
 import struct
@@ -22,6 +21,7 @@ from common import (
     build_executable,
     build_info,
     check_payload,
+    project_version,
     require,
     run,
     tool,
@@ -34,18 +34,6 @@ ARTIFACTS = {
 }
 
 
-def package_version(manifest):
-    versions = re.findall(
-        r'(?m)^\s*version:\s*"([^"]+)"\s*,?\s*(?://[^\n]*)?$', manifest
-    )
-    require(
-        len(versions) == 1
-        and re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", versions[0]),
-        "package.blood must contain one numeric major.minor.patch version",
-    )
-    return versions[0]
-
-
 def host_target(system, machine):
     if system == "Darwin" and machine.lower() == "arm64":
         return "macOS"
@@ -55,6 +43,9 @@ def host_target(system, machine):
 
 
 def macos(stage, output, version, env, identity, notary_profile):
+    import dmg as finder
+    from mac_bundle import stage_resources, verify_icon
+
     require(
         not identity or identity.startswith("Developer ID Application: "),
         "--mac-sign-identity must name a Developer ID Application certificate",
@@ -79,14 +70,7 @@ def macos(stage, output, version, env, identity, notary_profile):
         f"expected a macOS 15.0 deployment target:\n{load_commands}",
     )
 
-    metadata = plistlib.loads((ROOT / "mac" / "Info.plist").read_bytes())
-    metadata.update(
-        CFBundleVersion=version,
-        CFBundleShortVersionString=version,
-        LSMinimumSystemVersion="15.0",
-    )
-    (contents / "Info.plist").write_bytes(plistlib.dumps(metadata))
-    (contents / "Resources").mkdir()
+    stage_resources(contents, version)
     build_info(contents / "Resources", version, env)
     shutil.copyfile(ROOT / "LICENSE", contents / "Resources" / "LICENSE")
     shutil.copyfile(ROOT / NOTICE, contents / "Resources" / NOTICE)
@@ -107,19 +91,9 @@ def macos(stage, output, version, env, identity, notary_profile):
         run("codesign", "--force", "--sign", "-", bundle)
     (volume / "Applications").symlink_to("/Applications")
     dmg = output / ARTIFACTS["macOS"][0]
-    run(
-        "hdiutil",
-        "create",
-        "-volname",
-        "Rook",
-        "-srcfolder",
-        volume,
-        "-fs",
-        "HFS+",
-        "-format",
-        "UDZO",
-        dmg,
-    )
+    mount = stage / "mounted"
+    mount.mkdir()
+    finder.create(volume, dmg, mount, env)
 
     if identity:
         run("codesign", "--timestamp", "--sign", identity, dmg)
@@ -146,19 +120,16 @@ def macos(stage, output, version, env, identity, notary_profile):
         run("xcrun", "stapler", "validate", dmg)
 
     run("hdiutil", "verify", dmg)
-    mount = stage / "mounted"
-    mount.mkdir()
-    run("hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", mount, dmg)
-    try:
+    with finder.mounted(dmg, mount, "-readonly"):
         mounted_bundle = mount / bundle.name
         check_payload(bundle, mounted_bundle)
+        verify_icon(mounted_bundle / "Contents", stage)
+        finder.verify(mount, env)
         require(
             (mount / "Applications").readlink() == Path("/Applications"),
             "DMG is missing its Applications link",
         )
         run("codesign", "--verify", "--strict", mounted_bundle)
-    finally:
-        run("hdiutil", "detach", mount)
 
 
 def pe_header(executable):
@@ -180,6 +151,8 @@ def pe_header(executable):
 
 
 def windows(stage, output, version, env):
+    from windows_icons import verify_icon
+
     if env.get("ROOK_ISCC"):
         iscc = tool(env["ROOK_ISCC"])
     else:
@@ -190,6 +163,8 @@ def windows(stage, output, version, env):
         )
         iscc = shutil.which("ISCC.exe") or tool(default)
 
+    icon = stage / "rook.ico"
+    shutil.copyfile(PACKAGING / icon.name, icon)
     payload = stage / "payload"
     executable = payload / "Rook.exe"
     build_executable(executable, env)
@@ -207,7 +182,9 @@ def windows(stage, output, version, env):
             archive.write(path, f"Rook/{path.name}")
     with zipfile.ZipFile(portable) as archive:
         archive.extractall(stage / "unpacked")
-    check_payload(payload, stage / "unpacked" / "Rook")
+    extracted = stage / "unpacked" / "Rook"
+    check_payload(payload, extracted)
+    verify_icon(extracted / executable.name, icon, group_name=1)
 
     setup = stage / "rook.iss"
     shutil.copyfile(PACKAGING / setup.name, setup)
@@ -218,6 +195,7 @@ def windows(stage, output, version, env):
         machine in (0x14C, 0x8664) and subsystem == 2,
         "expected an Inno Setup GUI installer",
     )
+    verify_icon(installer, icon, group_name="MAINICON")
 
 
 def deliver(staged, destination, names):
@@ -278,7 +256,7 @@ def main():
             or not (args.mac_sign_identity or args.mac_notary_profile),
             "macOS signing options require an arm64 Mac",
         )
-        version = package_version((ROOT / "package.blood").read_text(encoding="utf-8"))
+        version = project_version()
         notice = ROOT / NOTICE
         require(
             notice.is_file() and notice.stat().st_size > 0, f"missing or empty {NOTICE}"

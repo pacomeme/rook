@@ -18,7 +18,7 @@ The script uses the `major.minor.patch` version in `package.blood` and verifies 
 
 ## Set up the build host
 
-- **macOS:** macOS 15+, Apple silicon, and Xcode Command Line Tools 16.3+ (`clang`, `lipo`, `otool`). macOS supplies `codesign` and `hdiutil`; the Nix shell supplies the project’s Blood and Clang configuration. The default bundle uses an ad hoc signature for local launch.
+- **macOS:** macOS 15+, Apple silicon, and Xcode Command Line Tools 16.3+ (`clang`, `lipo`, `otool`, `SetFile`, `GetFileInfo`). macOS supplies `codesign`, `iconutil` and `hdiutil`; the Nix shell supplies the project’s Blood and Clang configuration. The default bundle uses an ad hoc signature for local launch.
 - **Windows:** use an **x64 Native Tools Command Prompt** or a PowerShell session initialized for x64 Visual Studio C++ tools. Install or provision Visual Studio C++ Build Tools with a Windows 10/11 SDK, LLVM Clang 19+ and `lld-link`, and [Inno Setup 6](https://jrsoftware.org/isinfo.php) (6.3 or newer). The script looks for `ISCC.exe` on `PATH` and under `%ProgramFiles(x86)%\Inno Setup 6`; `ROOK_ISCC` can point at the exact compiler executable. The installer is unsigned and installs per user, with a Start menu shortcut and an uninstaller.
 - **Linux:** use Ubuntu 24.04 x64 as the CI build baseline. Build against the desktop libraries on that baseline; an AppImage built on a newer host can require a newer glibc. The script uses `clang` on `PATH` unless `BLOOD_CC` names another Clang. Use the matching LLVM shared library via `BLOOD_LIBLLVM` if Blood cannot find it.
 
@@ -41,6 +41,22 @@ Blood UI in `package.lock` uses **wgpu-native v29** and Vulkan. The script downl
 
 On Linux Rook also uses GIO/GObject from the host. The Clang wrapper forwards `pkg-config --cflags gio-2.0`; at runtime, Rook reads the GNOME `org.gnome.desktop.interface` GSettings schema to honor disabled animations. The schema is available from `gsettings-desktop-schemas` on Ubuntu. If it is absent, Rook uses its normal animations. On Wayland compositors that do not supply server-side decorations, Rook has no fallback client-side title bar or window controls. Test on X11 or a compositor that supplies decorations if you need to exercise those controls.
 
+## Update the desktop icons
+
+Edit [rook.svg](rook.svg), the Linux icon and source for both native icon sets.
+On macOS with Python 3.12 and [uv](https://docs.astral.sh/uv/), regenerate the
+files from the repository root:
+
+```sh
+uv run --no-project --python 3.12 --with Pillow==11.3.0 python packaging/generate_icons.py
+make package-check
+```
+
+Review the smallest and largest sizes on light and dark backgrounds. If you
+change the mark, [regenerate the Finder artwork](dmg/README.md) too. Commit
+`rook.icns`, `rook.ico` and the updated artwork with the SVG. Regular builds
+use those files directly and need neither uv nor Pillow.
+
 ## Sign and notarize a Mac test build
 
 With a Developer ID Application certificate in the keychain and credentials stored in a `notarytool` keychain profile, pass the actual identity and profile:
@@ -55,12 +71,18 @@ This signs the bundle and the disk image, submits the image to Apple and staples
 
 ## Smoke-test the packaged app
 
-Run script tests with `python3 -B -m unittest discover -s packaging` (use `python` on Windows). The packaging command also mounts or extracts the resulting DMG, ZIP, AppImage and deb and checks their contents against the staged payload. It checks the Windows installer’s executable format; use a Windows session for the installer smoke test.
+Run script tests with `python3 -B -m unittest discover -s packaging` (use `python` on Windows). The packaging command also mounts or extracts the resulting DMG, ZIP, AppImage and deb and checks their contents against the staged payload.
+
+The same command runs in CI. On macOS it checks the mounted volume icon and
+Finder layout files, then extracts all ten app icon sizes and scales with `iconutil`.
+On Windows it compares all nine icon images in the portable app and finished
+installer with `rook.ico`. Windows CI also installs the app and compares its
+executable with the verified portable copy.
 
 On each installed or extracted copy, check that Rook opens directly to a playable board. Move `e2` to `e4`, wait for the computer’s reply, resize to the minimum window size, then quit and reopen.
 
-- **macOS:** Open the DMG in Finder, drag `Rook.app` to Applications, and run that copy. For a notarized build, `xcrun stapler validate build/dist/Rook-macos-arm64.dmg` checks the delivered ticket.
-- **Windows:** Extract the ZIP and launch `Rook\Rook.exe`. Run the EXE installer, launch Rook from the Start menu, and verify the installed `Rook.exe` and `THIRD-PARTY-NOTICES.txt` are in `%LOCALAPPDATA%\Programs\Rook`. Uninstall using Settings → Apps.
+- **macOS:** Open the DMG in Finder. Check that the arrow points from Rook to Applications and both names are legible. Drag `Rook.app` to Applications and run that copy. Confirm the peach rook appears in Finder and the Dock. For a notarized build, `xcrun stapler validate build/dist/Rook-macos-arm64.dmg` checks the delivered ticket.
+- **Windows:** Extract the ZIP and launch `Rook\Rook.exe`. Check the icon on the app and installer in Explorer. Run the EXE installer, launch Rook from its Start menu icon, and verify the installed `Rook.exe` and `THIRD-PARTY-NOTICES.txt` are in `%LOCALAPPDATA%\Programs\Rook`. Uninstall using Settings → Apps.
 - **Linux:** Open the AppImage or run the FUSE-free command below. For the deb, launch the extracted executable without installing, or in a disposable Debian-family desktop use `sudo apt install ./build/dist/Rook-linux-x64.deb`, launch Rook from the application menu, and remove it with `sudo apt remove rook`.
 
 ```sh

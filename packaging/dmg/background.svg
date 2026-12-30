@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="396" viewBox="0 0 640 396">
+  <defs>
+    <linearGradient id="slate" x2="0" y2="1">
+      <stop stop-color="#252629"/>
+      <stop offset="1" stop-color="#191b1e"/>
+    </linearGradient>
+    <radialGradient id="light" cx=".5" cy=".24" r=".59" gradientTransform="matrix(1 0 0 1.35 0 -.084)">
+      <stop stop-color="#ffb577" stop-opacity=".075"/>
+      <stop offset="1" stop-color="#ffb577" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="board-fade" x2="0" y2="1">
+      <stop stop-color="#343438" stop-opacity="0"/>
+      <stop offset="1" stop-color="#343438"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="396" fill="url(#slate)"/>
+  <rect width="640" height="396" fill="url(#light)"/>
+  <!-- A few files of the board emerge below the drag targets. -->
+  <path fill="url(#board-fade)"
+        d="M0 329h48v48H0z M96 329h48v48H96z M192 329h48v48h-48z M288 329h48v48h-48z
+           M384 329h48v48h-48z M480 329h48v48h-48z M576 329h48v48h-48z
+           M48 377h48v19H48z M144 377h48v19h-48z M240 377h48v19h-48z
+           M336 377h48v19h-48z M432 377h48v19h-48z M528 377h48v19h-48z M624 377h16v19h-16z"/>
+  <path d="M40 40h108m344 0h108" stroke="#514743" stroke-width="1"/>
+  <path d="M40 40h4m552 0h4" stroke="#ffb577" stroke-width="1"/>
+  <g id="rook-mark" transform="translate(271 24) scale(.5)"/>
+  <text x="313" y="46" fill="#ffb577" font-family="Helvetica Neue" font-weight="700"
+        font-size="15" letter-spacing="4">ROOK</text>
+  <text x="320" y="105" fill="#fff3e9" text-anchor="middle" font-family="Helvetica Neue"
+        font-weight="700" font-size="38">Install Rook</text>
+  <text x="320" y="136" fill="#d6c8bf" text-anchor="middle" font-family="Helvetica Neue"
+        font-size="17">Drag Rook to Applications</text>
+  <!-- Finder places the actual icons over the two clear areas. -->
+  <rect x="104.5" y="169.5" width="143" height="142" rx="22" fill="#fff3e9"
+        fill-opacity=".025" stroke="#555051"/>
+  <rect x="392.5" y="169.5" width="143" height="142" rx="22" fill="#ffb577"
+        fill-opacity=".05" stroke="#755748"/>
+  <!-- Finder draws dark item labels even in Dark Mode on a picture background. -->
+  <rect x="117" y="280" width="118" height="27" rx="8" fill="#eadacf"/>
+  <rect x="405" y="280" width="118" height="27" rx="8" fill="#ffc593"/>
+  <path d="M281 232h78m-14-14 14 14-14 14" fill="none" stroke="#ffb577"
+        stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

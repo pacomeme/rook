@@ -47,7 +47,7 @@ try {
   const art = execFileSync('blood', ['run', 'rook.art.main', '--release'], { cwd: stage });
   writeFileSync(join(stage, 'pieces.mjs'), art);
   writeFileSync(join(stage, 'downloads.mjs'), downloads);
-  for (const name of ['app', 'board', 'strip', 'engine']) {
+  for (const name of ['app', 'board', 'strip', 'engine', 'platform']) {
     copyFileSync(`site/${name}.mjs`, join(stage, `${name}.mjs`));
   }
   const js = execFileSync('esbuild', ['app.mjs', '--bundle', '--loader:.wasm=binary', '--minify'],

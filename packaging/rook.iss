@@ -9,6 +9,7 @@ DisableProgramGroupPage=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=lowest
+SetupIconFile=rook.ico
 UninstallDisplayIcon={app}\Rook.exe
 OutputBaseFilename=Rook-windows-x64
 Compression=lzma2

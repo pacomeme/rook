@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { downloadsModule } from './downloads.mjs';
+import { desktopPlatform } from '../site/platform.mjs';
+
+test('desktop suggestions respect mobile, iPadOS and unsupported Linux architectures', () => {
+  assert.equal(desktopPlatform({ userAgent: 'Macintosh; Intel Mac OS X', maxTouchPoints: 0 }), 'macos');
+  assert.equal(desktopPlatform({ userAgent: 'Windows NT 10.0; Win64; x64' }), 'windows');
+  assert.equal(desktopPlatform({ userAgent: 'X11; Linux x86_64' }), 'linux');
+  for (const userAgent of ['Macintosh', 'Linux; Android', 'X11; CrOS', 'Linux aarch64', 'unknown']) {
+    assert.equal(desktopPlatform({ userAgent, maxTouchPoints: 5 }), undefined);
+  }
+  assert.equal(desktopPlatform({ userAgentData: { platform: 'Linux', mobile: true } }), undefined);
+});
 
 const diskImage = {
   platform: 'macos', format: 'dmg', arch: 'arm64',

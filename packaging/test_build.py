@@ -1,19 +1,37 @@
 """Exercise the host, version and output contracts without native toolchains."""
 
 import os
+import plistlib
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-from common import PackageError, build_info, check_payload
+from common import PACKAGING, PackageError, build_info, check_payload, package_version
 from linux import toolchain
+from mac_bundle import stage_resources, verify_icon
 
-from build import ARTIFACTS, deliver, host_target, package_version, pe_header
+from build import ARTIFACTS, deliver, host_target, pe_header
 
 
 class PackageTests(unittest.TestCase):
+    def test_mac_icon_is_declared_and_distributed(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            contents = Path(scratch)
+            stage_resources(contents, "1.2.3")
+            metadata = plistlib.loads((contents / "Info.plist").read_bytes())
+            self.assertEqual(metadata["CFBundleShortVersionString"], "1.2.3")
+            self.assertEqual(metadata.get("CFBundleIconFile"), "Rook.icns")
+            icon = contents / "Resources/Rook.icns"
+            data = icon.read_bytes()
+            self.assertEqual(data, (PACKAGING / "rook.icns").read_bytes())
+            self.assertEqual(data[:4], b"icns")
+            self.assertEqual(int.from_bytes(data[4:8], "big"), len(data))
+            icon.unlink()
+            with self.assertRaisesRegex(PackageError, "Missing or changed app icon"):
+                verify_icon(contents, contents)
+
     def test_linux_linker_only_sees_the_static_gpu_archive(self):
         # Blood runs isolated tests with LD_LIBRARY_PATH removed.
         with tempfile.TemporaryDirectory() as scratch:

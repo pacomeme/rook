@@ -3,6 +3,7 @@ import { createEngine } from './engine.mjs';
 import { createBoard } from './board.mjs';
 import { createStrip } from './strip.mjs';
 import { downloads } from './downloads.mjs';
+import { desktopPlatform } from './platform.mjs';
 
 const help = document.querySelector('#instructions');
 const download = document.querySelector('#download');
@@ -13,14 +14,18 @@ const announcement = document.querySelector('#announce');
 const restart = document.querySelector('#new');
 const instructions = document.querySelector('#help');
 
-function desktopPlatform() {
-  const { userAgentData, userAgent, maxTouchPoints } = navigator;
-  if (userAgentData?.mobile || /Android|Mobile|iPhone|iPad|\bCrOS\b/i.test(userAgent)) return;
-  const os = userAgentData?.platform || userAgent;
-  if (/^Windows$|Windows NT/.test(os)) return 'windows';
-  // iPadOS can send a desktop Mac user agent.
-  if (/macOS|Macintosh/.test(os) && maxTouchPoints < 2) return 'macos';
-  if (/Linux/.test(os)) return 'linux';
+function suggestDownload() {
+  const button = document.querySelector('#get-rook');
+  if (!button) return;
+  const platform = desktopPlatform(navigator);
+  if (!platform) return;
+  const row = document.querySelector(`#desktop [data-platform="${platform}"]`);
+  button.href = row.querySelector('a').href;
+  button.querySelector('span').textContent = `Download for ${row.querySelector('dt').textContent}`;
+  document.querySelector('.actions .primary').classList.remove('primary');
+  button.classList.add('primary');
+  document.querySelector('.download-info span').textContent = row.querySelector('dd').textContent;
+  document.querySelector('.download-info a').hidden = false;
 }
 
 function releaseLink(name, { platform, format, arch, url, bytes, version }) {
@@ -43,7 +48,7 @@ function releaseLink(name, { platform, format, arch, url, bytes, version }) {
 }
 
 function prepareDownloads() {
-  const current = desktopPlatform();
+  const current = desktopPlatform(navigator);
   const platforms = { macos: 'macOS 15+', windows: 'Windows', linux: 'Linux' };
   const order = Object.keys(platforms).filter(platform => platform !== current);
   if (current) order.unshift(current);
@@ -239,3 +244,4 @@ createEngine(wasm.buffer).then(start).catch(error => {
   console.error('Could not start Rook', error);
 });
 if (location.protocol !== 'file:' && downloads.length) prepareDownloads();
+else suggestDownload();

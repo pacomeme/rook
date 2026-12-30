@@ -2,7 +2,7 @@
 
 app:
 	mkdir -p build/Rook.app/Contents/MacOS
-	cp mac/Info.plist build/Rook.app/Contents/
+	python3 packaging/mac_bundle.py
 	blood build -o build/Rook.app/Contents/MacOS/Rook
 	codesign --force --sign - build/Rook.app
 
