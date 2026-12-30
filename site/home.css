@@ -83,6 +83,11 @@ nav .brand { color: #fffcf4; margin-right: auto; font-size: 1.75rem; font-weight
 body:has(#play:target) { display: grid; background: #0c0c0e; }
 .site:has(#play:target) > :not(#play) { display: none; }
 #play:target { grid-template-columns: min(60%, max(340px, 100svh - 175px)) 1fr; padding-bottom: 18px; }
+@media (min-width: 901px) {
+  #play:target:has(:is(#review, #finish):not([hidden])) {
+    grid-template-columns: min(60%, max(340px, 100svh - 224px)) 1fr;
+  }
+}
 #play:target > .back { display: block; grid-column: 1 / -1; width: fit-content; padding: 18px 0; font-size: 1.15rem; }
 main {
   width: 100%;
@@ -123,6 +128,7 @@ aside h2, #desktop h2 { margin: 0; font-size: 2.6rem; font-weight: 570; line-hei
 #openings button:disabled { opacity: .5; cursor: default; }
 #openings code, #history ol { font: 1.15rem/1.5 ui-monospace, Menlo, monospace; }
 #history ol {
+  position: relative;
   padding: 0;
   list-style: none;
   display: grid;
@@ -132,9 +138,24 @@ aside h2, #desktop h2 { margin: 0; font-size: 2.6rem; font-weight: 570; line-hei
   scrollbar-width: thin;
   color: var(--muted);
 }
-#history li { padding-block: 8px; border-bottom: 1px solid var(--rule); }
-#history li:last-child { color: var(--accent); }
-#undo { font-size: 1.15rem; margin-left: -8px; min-height: 44px; }
+#history li { border-bottom: 1px solid var(--rule); }
+#history ol button {
+  display: block;
+  width: 100%;
+  padding: 8px;
+  border: none;
+  border-radius: 5px;
+  font: inherit;
+  text-align: left;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+#history ol button:hover { color: #fffcf4; background: #ffffff10; }
+#history ol button[aria-current] { color: var(--accent); background: #ffb57713; }
+#history ol button:focus-visible { outline-offset: -2px; }
+.move-tools { display: flex; gap: 4px; flex-wrap: wrap; margin-left: -8px; }
+.move-tools button { font-size: 1.15rem; min-height: 44px; }
 
 .site > section { border-top: 1px solid var(--rule); margin-top: 64px; padding-top: 48px; }
 #sets h2 { margin: 0; font-size: 2.25rem; font-weight: 600; letter-spacing: -.04em; }
@@ -217,6 +238,7 @@ aside h2, #desktop h2 { margin: 0; font-size: 2.6rem; font-weight: 570; line-hei
   .site:has(#play:target) { margin-block: 0; align-self: start; }
   #play, #play:target { grid-template-columns: minmax(0, 1fr); }
   #play:target { max-width: max(320px, 100svh - 166px); margin: auto; }
+  #play:target:has(:is(#review, #finish):not([hidden])) { max-width: max(320px, 100svh - 244px); }
   aside { margin-top: 32px; }
   aside h2, #desktop h2, #sets h2 { font-size: 2rem; }
   #openings p { margin-bottom: 14px; }
@@ -253,7 +275,16 @@ aside h2, #desktop h2 { margin: 0; font-size: 2.6rem; font-weight: 570; line-hei
   .site, .site:not(:has(#play:target)) { width: auto; display: block; }
   .site:has(#play:target) { margin: auto; align-self: center; }
   .site > :not(#play), #play:target > .back, aside, footer { display: none; }
-  #play, #play:target { display: block; padding: 0; max-width: none; }
+  #play, #play:target, #play:target:has(:is(#review, #finish):not([hidden])) { display: block; padding: 0; max-width: none; }
   main { display: block; width: min(100vw, max(260px, 100svh - 96px)); }
+  main:has(:is(#review, #finish):not([hidden])) { width: min(100vw, max(260px, 100svh - 182px)); }
   header { justify-content: flex-end; border-radius: 12px 12px 0 0; }
+}
+@media (max-height: 560px) and (min-width: 560px) and (orientation: landscape) {
+  #play:target:has(:is(#review, #finish):not([hidden])) {
+    max-width: min(100%, max(410px, 100svh + 26px));
+  }
+  #play:target main:has(:is(#review, #finish):not([hidden])) { width: 100%; }
+  #play:target > .back { padding: 6px 0; }
+  #play:target:has(:is(#review, #finish):not([hidden])) :is(header, footer) { height: 34px; }
 }

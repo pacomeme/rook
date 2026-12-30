@@ -117,6 +117,70 @@ function reply(game) {
   return after;
 }
 
+test('records and interchange round-trip without replacing a game on bad input', async t => {
+  const game = await opening(t, 'Two players');
+  assert.ok(game.move(52, 36));
+  assert.ok(game.move(12, 28));
+  const record = game.record();
+  const pgn = game.pgn();
+  const fen = game.fen();
+  const loaded = await opening(t);
+  assert.ok(loaded.loadRecord(record));
+  assert.equal(loaded.record(), record);
+  assert.deepEqual(loaded.state(), game.state());
+  for (const method of ['loadRecord', 'importPgn', 'importFen']) {
+    for (const input of ['', 'not a valid game', null, 'x'.repeat(1048577), 'é'.repeat(524289)]) {
+      assert.equal(loaded[method](input), false, method);
+      assert.equal(loaded.record(), record, `${method} changed the game`);
+    }
+  }
+  assert.ok(loaded.importPgn(pgn));
+  assert.equal(loaded.fen(), fen);
+  assert.ok(loaded.importFen(fen));
+  assert.equal(loaded.fen(), fen);
+});
+
+test('analysis truncates locally, practice takes the side to move and rematch resets a finished game', async t => {
+  const game = await opening(t, 'Two players');
+  assert.ok(game.move(52, 36));
+  assert.ok(game.move(12, 28));
+  const record = game.record();
+  assert.equal(game.seek(3), false);
+  assert.equal(game.seek(-1), false);
+  assert.equal(game.record(), record);
+  assert.ok(game.seek(1));
+  assert.equal(game.state().moves.length, 1);
+  assert.equal(game.state().level, 'Local');
+  assert.ok(game.practice());
+  assert.equal(game.state().human, 'black');
+  assert.equal(game.state().bot, false);
+  assert.equal(game.rematch(), false);
+  assert.ok(game.loadRecord(record));
+  assert.ok(game.command('More'));
+  assert.ok(game.choose(game.state().choices.indexOf('Offer draw as Black')));
+  assert.ok(game.command('More'));
+  assert.ok(game.choose(game.state().choices.indexOf('Accept draw')));
+  assert.ok(game.state().over);
+  assert.ok(game.rematch());
+  assert.equal(game.state().moves.length, 0);
+  assert.equal(game.state().over, false);
+});
+
+test('advice returns null or structured advice', async t => {
+  const game = await opening(t, 'Two players');
+  const openingHint = game.advice(false);
+  assert.equal(openingHint.ply, 0);
+  assert.equal(openingHint.title, 'Develop a piece');
+  assert.match(openingHint.detail, /knight/);
+  assert.equal(game.advice(true), null);
+  assert.ok(game.importFen('4k3/8/8/8/8/8/4q3/4R1K1 w - - 0 1'));
+  const advice = game.advice(false);
+  assert.ok(advice);
+  assert.equal(typeof advice.ply, 'number');
+  assert.equal(typeof advice.title, 'string');
+  assert.equal(typeof advice.detail, 'string');
+});
+
 test('a Black seat starts with a computer move and undo returns to the Black turn', async t => {
   const game = await opening(t);
   assert.ok(game.command('Options'));

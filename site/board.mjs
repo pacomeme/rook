@@ -46,8 +46,74 @@ function setPiece(cell, piece, pieces, changedSet) {
   if (!previous) cell.append(img)
 }
 
+// Only committed moves reach this point. The old board still tells us what
+// disappeared, including the pawn beside an en passant destination.
+function transition(before, after) {
+  const { from, to } = after.last
+  const piece = before.cells[from]
+  const pawn = piece.toUpperCase() === 'P'
+  const victim = before.cells[to] ? to : pawn && file(from) !== file(to)
+    ? row(from) * 8 + file(to) : null
+  const castle = piece.toUpperCase() === 'K' && Math.abs(from - to) === 2
+  return { from, to, piece, victim, castle, promotion: pawn && piece !== after.cells[to] }
+}
+
+// A short, dry impact: noise at contact and two rapidly damped, inharmonic
+// wood resonances. Cache each articulation at the device sample rate.
+function wood(context, frequency) {
+  const buffer = context.createBuffer(1, Math.ceil(context.sampleRate * 0.085), context.sampleRate)
+  const samples = buffer.getChannelData(0)
+  for (let i = 0; i < samples.length; i++) {
+    const t = i / context.sampleRate
+    const phase = 2 * Math.PI * frequency * t
+    samples[i] = (1 - Math.exp(-5500 * t)) * (
+      0.32 * Math.sin(phase) * Math.exp(-83 * t) +
+      0.18 * Math.sin(phase * 2.63) * Math.exp(-186 * t) +
+      0.26 * (Math.random() * 2 - 1) * Math.exp(-420 * t))
+  }
+  return buffer
+}
+
+function contacts() {
+  let context
+  const buffers = new Map()
+  return ({ castle, victim }, check, delay) => {
+    if (!window.AudioContext || document.hidden) return
+    try {
+      context ??= new window.AudioContext()
+      if (context.state === 'suspended') {
+        if (navigator.userActivation && !navigator.userActivation.isActive) return
+        context.resume().catch(error => console.warn('Rook sound unavailable', error))
+      }
+      const at = context.currentTime + delay
+      function tap(offset, frequency, volume) {
+        if (!buffers.has(frequency)) buffers.set(frequency, wood(context, frequency))
+        const source = context.createBufferSource()
+        source.buffer = buffers.get(frequency)
+        const gain = context.createGain()
+        gain.gain.value = volume
+        source.connect(gain).connect(context.destination)
+        source.start(at + offset)
+      }
+      if (castle) {
+        tap(0, 325, 0.70)
+        tap(0.055, 450, 0.58)
+      } else if (victim !== null) {
+        tap(0, 820, 0.48)
+        tap(0.021, 260, 0.86)
+      } else {
+        tap(0, 390, 0.55)
+      }
+      if (check) tap(0.095, 1060, 0.42)
+    } catch (error) {
+      console.warn('Rook sound unavailable', error)
+    }
+  }
+}
+
 export function createBoard(root, play) {
   const cells = buildGrid(root)
+  const contact = contacts()
   const motion = window.matchMedia('(prefers-reduced-motion: reduce)')
   let state, flipped, hints, position, ply
   let cursor = 52
@@ -96,8 +162,11 @@ export function createBoard(root, play) {
 
   function settle() {
     if (!glide) return
-    glide.onfinish = null
-    glide.cancel()
+    for (const animation of glide.animations) {
+      animation.onfinish = null
+      animation.cancel()
+    }
+    for (const img of glide.extras) img.remove()
     glide = null
     motion.removeEventListener('change', settle)
     document.removeEventListener('visibilitychange', settle)
@@ -105,28 +174,69 @@ export function createBoard(root, play) {
     document.removeEventListener('keydown', settle, true)
   }
 
-  function animateMove({ from, to }) {
+  function animateMove({ from, to, piece, victim, promotion, castle }, before, pieces) {
     const img = cellAt(to).querySelector('img')
-    if (!img?.animate || motion.matches || document.hidden) return
+    if (!img?.animate || motion.matches || document.hidden) return 0
+    glide = { animations: [], extras: [] }
+    const timing = { duration: 110, easing: 'cubic-bezier(.333,.667,.667,1)', fill: 'both' }
+    function run(node, frames) {
+      const animation = node.animate(frames, timing)
+      glide.animations.push(animation)
+      return animation
+    }
+    function extra(i, code) {
+      const ghost = img.cloneNode()
+      ghost.src = pieces[code]
+      ghost.setAttribute('aria-hidden', 'true')
+      cellAt(i).append(ghost)
+      glide.extras.push(ghost)
+      return ghost
+    }
     // Translate in artwork units so the path resizes with the board. A 72pt
     // square contains a 64pt image, lifted 3pt on the bottom rank.
-    const start = orient(from)
-    const end = orient(to)
     const y = i => row(i) * 72 - (row(i) === 7 ? 3 : 0)
-    const dx = (file(start) - file(end)) * 72 / 64 * 100
-    const dy = (y(start) - y(end)) / 64 * 100
-    glide = img.animate([
-      { transform: `translate(${dx}%, ${dy}%)`, zIndex: 2 },
-      { transform: 'translate(0, 0)', zIndex: 2 },
-    ], { duration: 110, easing: 'ease-out' })
-    glide.onfinish = settle
+    function path(a, b, height, zIndex) {
+      const dx = (file(orient(a)) - file(orient(b))) * 72 / 64 * 100
+      const dy = (y(orient(a)) - y(orient(b))) / 64 * 100
+      return [0, 0.25, 0.5, 0.74, 0.98, 1].map(offset => {
+        const lift = height * 3 * offset * (1 - offset)
+        const x = dx * (1 - offset)
+        const y = dy * (1 - offset) - lift * 7.5
+        return {
+          offset, zIndex,
+          transform: `translate(${x}%, ${y}%) scale(${1 + lift * 0.09})`,
+          filter: `drop-shadow(0 ${lift * 1.2}cqw ${lift * 0.78}cqw rgb(16 19 22 / ${lift * 0.35}))`,
+        }
+      })
+    }
+    if (victim !== null) {
+      run(extra(victim, before.cells[victim]), [
+        { offset: 0.56, opacity: 1, transform: 'scale(1)' },
+        { offset: 0.94, opacity: 0, transform: 'scale(.84)' },
+        { opacity: 0, transform: 'scale(.84)' },
+      ])
+    }
+    if (castle) {
+      const corner = row(from) * 8 + (to > from ? 7 : 0)
+      const middle = (from + to) / 2
+      run(cellAt(middle).querySelector('img'), path(corner, middle, 0, 2))
+    }
+    const frames = path(from, to, 1, 3)
+    if (promotion) {
+      for (const frame of frames) frame.opacity = frame.offset >= 0.98 ? 1 : 0
+      run(extra(to, piece), frames.map(frame => ({ ...frame, opacity: 1 - frame.opacity })))
+    }
+    run(img, frames).onfinish = settle
     motion.addEventListener('change', settle)
     document.addEventListener('visibilitychange', settle)
     document.addEventListener('pointerdown', settle, true)
     document.addEventListener('keydown', settle, true)
+    // Contact comes just before the lift settles. Web Audio uses seconds.
+    return timing.duration / 1000 * 0.72
   }
 
   function render(next, options) {
+    const before = state
     const key = next.turn + next.cells.join('.')
     const changed = key !== position || ply !== next.moves.length
     const advanced = ply !== undefined && next.moves.length === ply + 1
@@ -161,7 +271,12 @@ export function createBoard(root, play) {
     }
     markSelection()
     if (focused && document.activeElement !== cellAt(cursor)) focus()
-    if (advanced && options.animate && state.last && state.last.to !== draggedTo) animateMove(state.last)
+    if (advanced && options.moved && state.last) {
+      const move = transition(before, state)
+      const delay = options.animate && (move.to !== draggedTo || move.promotion)
+        ? animateMove(move, before, sets[options.set]) : 0
+      if (options.sounds) contact(move, state.check, delay)
+    }
     if (state.panel !== 'Promotion') {
       window.removeEventListener('click', promotionClick, true)
       draggedTo = null
@@ -186,10 +301,11 @@ export function createBoard(root, play) {
 
   function endHold() {
     if (!held) return
-    const { id, img } = held
+    const { id, img, drop } = held
     held = null
     window.removeEventListener('blur', cancel)
     if (img) {
+      drop?.classList.remove('drop')
       img.style.removeProperty('transform')
       root.classList.remove('dragging')
     }
@@ -246,7 +362,14 @@ export function createBoard(root, play) {
     const box = cellAt(selected).getBoundingClientRect()
     const dx = x - box.left - box.width / 2
     const dy = y - box.top - box.height / 2 + (row(orient(selected)) === 7 ? box.height / 24 : 0)
-    held.img.style.transform = `translate(${dx}px, ${dy}px)`
+    const target = hints ? hit(document.elementFromPoint(x, y)) : null
+    const drop = target !== null && legal(target) ? cellAt(target) : null
+    if (held.drop !== drop) {
+      held.drop?.classList.remove('drop')
+      drop?.classList.add('drop')
+      held.drop = drop
+    }
+    held.img.style.transform = `translate(${dx}px, ${dy}px) var(--lift)`
   })
 
   // Don't treat the click generated by a promotion's pointerup as an outside

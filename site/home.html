@@ -38,8 +38,12 @@
       </div>
       <div id="history" hidden>
         <h2>Moves</h2>
-        <ol tabindex="0" aria-label="Moves in order"></ol>
-        <button class="tool" id="undo">↶ Undo move</button>
+        <ol aria-label="Moves in order"></ol>
+        <div class="move-tools">
+          <button class="tool" id="undo">↶ Undo move</button>
+          <button class="tool" id="side-hint" data-action="hint">Hint</button>
+          <button class="tool" id="side-review" data-action="review">Review</button>
+        </div>
       </div>
     </aside>
   </div>

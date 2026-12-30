@@ -1,7 +1,8 @@
 import wasm from './rook.wasm';
 import { createEngine } from './engine.mjs';
 import { createBoard } from './board.mjs';
-import { createStrip, setPicker } from './strip.mjs';
+import { createStrip, scoreMoves, setPicker } from './strip.mjs';
+import { createHistory, createStudy } from './study.mjs';
 import { sets } from './pieces.mjs';
 import { downloads } from './downloads.mjs';
 import { desktopPlatform } from './platform.mjs';
@@ -10,16 +11,21 @@ const help = document.querySelector('#instructions');
 const download = document.querySelector('#download');
 const downloadDialog = document.querySelector('#downloads');
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-const preferences = { set: 'Graphite', hints: true, coordinates: true, animate: true };
+const preferences = { set: 'Graphite', hints: true, coordinates: true, animate: true, sounds: false };
 const announcement = document.querySelector('#announce');
 const restart = document.querySelector('#new');
 const instructions = document.querySelector('#help');
 const gameDialog = document.querySelector('#open-game');
 const gameFile = document.querySelector('#game-file');
-const gameFileLabel = document.querySelector('#game-file-label');
+const gameText = document.querySelector('#game-text');
 const gameFileError = document.querySelector('#game-file-error');
 const loadGame = document.querySelector('#load-game');
-const gameSlot = 'rook.game';
+const games = document.querySelector('#games');
+const library = document.querySelector('#library');
+const copyDialog = document.querySelector('#copy-position');
+const review = document.querySelector('#review');
+const finish = document.querySelector('#finish');
+const advice = document.querySelector('#advice');
 
 function suggestDownload() {
   const button = document.querySelector('#get-rook');
@@ -101,21 +107,20 @@ function loadPreferences() {
   }
 }
 
-function readGameSlot() {
-  if (location.protocol === 'file:') return undefined;
-  try {
-    return localStorage.getItem(gameSlot);
-  } catch {
-    return undefined;
+function miniature(board) {
+  const grid = document.createElement('span');
+  grid.className = 'miniature';
+  grid.dataset.set = preferences.set;
+  grid.setAttribute('aria-hidden', 'true');
+  for (const [index, piece] of [...board].entries()) {
+    if (piece === '.') continue;
+    const image = new Image();
+    image.alt = '';
+    image.src = sets[preferences.set][piece];
+    image.style.gridArea = `${1 + Math.floor(index / 8)} / ${1 + index % 8}`;
+    grid.append(image);
   }
-}
-
-function encodeGame(bytes) {
-  let text = '';
-  for (let i = 0; i < bytes.length; i += 4096) {
-    text += String.fromCharCode(...bytes.subarray(i, i + 4096));
-  }
-  return btoa(text);
+  return grid;
 }
 
 function start(engine) {
@@ -144,121 +149,74 @@ function start(engine) {
   let state;
   let frame;
   let replyGeneration = 0;
-  let expectedSlot = readGameSlot();
-  let observedSlot;
-  let savedGame = null;
-  let gameSave = null;
-  let saveMessage = '';
-  let slotRevision = 0;
-  const slotWriter = crypto.getRandomValues(new Uint32Array(2)).join('-');
-  let continueRequest = null;
+  const history = createHistory(engine);
+  const study = createStudy(engine);
+  const initial = engine.fen();
   let fileRequest = 0;
-
-  function observeSlot(raw) {
-    if (raw === observedSlot) return;
-    observedSlot = raw;
-    savedGame = null;
-    const limit = 4 * Math.ceil(engine.maxSaveBytes / 3);
-    if (typeof raw !== 'string' || raw.length > limit + 64) return;
-    const divider = raw.indexOf(':');
-    const encoded = raw.slice(divider + 1);
-    if (divider < 0 || !encoded || encoded.length > limit) return;
-    let data;
-    try {
-      data = Uint8Array.from(atob(encoded), char => char.charCodeAt(0));
-    } catch {
-      return;
-    }
-    if (engine.canRestore(data)) savedGame = { raw, encoded, data };
-  }
-
-  function renderGameSave() {
-    strip.renderGameSave({
-      canContinue: savedGame !== null && savedGame.encoded !== gameSave,
-      canSave: gameSave !== null,
-      message: saveMessage,
-    });
-  }
-
-  function autosave() {
-    const data = engine.save();
-    const encoded = data ? encodeGame(data) : null;
-    if (encoded === gameSave) return;
-    gameSave = encoded;
-    if (location.protocol === 'file:') return;
-
-    const current = readGameSlot();
-    observeSlot(current);
-    if (current === undefined) {
-      saveMessage = 'Browser storage is unavailable. Use Save game to keep a copy.';
-      return;
-    }
-    // Compare the revision as well as the game. A tab that is playing an
-    // older board can still export it, but must not replace the newer slot.
-    if (current !== expectedSlot) {
-      saveMessage = 'The saved game changed in another tab. Use Save game to keep this one.';
-      return;
-    }
-    const raw = data ? `${slotWriter}/${++slotRevision}:${encoded}` : null;
-    try {
-      if (raw === null) localStorage.removeItem(gameSlot);
-      else localStorage.setItem(gameSlot, raw);
-    } catch {
-      saveMessage = 'Browser storage couldn’t save this game. Use Save game to keep a copy.';
-      return;
-    }
-    expectedSlot = observedSlot = raw;
-    savedGame = data ? { raw, encoded, data } : null;
-    saveMessage = '';
-  }
+  let retryPly = null;
+  let originalFlip = false;
 
   function preview(settings) {
-    board.render(state, { ...settings, flipped, animate: false });
+    board.render(state, { ...settings, flipped, animate: false, moved: false });
     picker?.select(settings.set);
   }
 
-  function renderSidebar(replaced) {
-    openings.hidden = state.human === 'black' || state.over || state.moves.length > 0;
-    moveHistory.hidden = !state.over && !state.moves.length;
-    undo.disabled = !state.undo;
+  function renderSidebar(moves) {
+    openings.hidden = study.active || state.human === 'black' || state.over || state.moves.length > 0 || engine.fen() !== initial;
+    moveHistory.hidden = !openings.hidden;
+    undo.disabled = !state.undo || study.active;
+    undo.hidden = study.active;
+    document.querySelector('#side-hint').disabled = state.bot || state.over;
+    document.querySelector('#side-review').disabled = !moves.length;
     const scoresheet = moveHistory.querySelector('ol');
-    // Continuing or opening a file can replace even a same-length scoresheet.
-    if (replaced) scoresheet.replaceChildren();
-    for (let i = scoresheet.childElementCount; i > state.moves.length; i--) scoresheet.lastChild.remove();
-    for (let i = scoresheet.childElementCount; i < state.moves.length; i++) {
-      const item = document.createElement('li');
-      item.textContent = state.moves[i];
-      scoresheet.append(item);
-    }
-    scoresheet.scrollTop = scoresheet.scrollHeight;
+    scoreMoves(scoresheet, moves, state.moves.length, action);
+    const selected = scoresheet.querySelector('[aria-current]');
+    if (selected) scoresheet.scrollTop = selected.offsetTop - scoresheet.clientHeight / 2;
   }
 
-  function render({ dragged = false, replaced = false } = {}) {
+  function render({ dragged = false, replaced = false, fresh = false } = {}) {
     const previous = state;
     state = engine.state();
     const changedSeat = state.human !== previous?.human;
-    if (changedSeat) flipped = state.human === 'black';
-    const moved = !replaced && previous && state.moves.length > previous.moves.length;
-    const animate = !!moved && !dragged && preferences.animate && !reduced.matches;
-    // A declined offer always clears offered. Panels and display settings
-    // cannot change the saved game.
-    if (previous && (replaced || changedSeat || state.moves.length !== previous.moves.length ||
-        state.level !== previous.level || state.offered !== previous.offered || state.over !== previous.over)) {
-      autosave();
+    if (fresh) {
+      history.reset();
+      study.reset();
     }
-    renderGameSave();
-    board.render(state, { ...preferences, flipped, animate });
-    strip.render(state, { ...preferences, flipped });
+    if (!previous || (!replaced && changedSeat) || fresh) flipped = state.human === 'black';
+    const moved = !replaced && !!previous && state.moves.length > previous.moves.length;
+    const animate = moved && !dragged && preferences.animate && !reduced.matches;
+    const changed = !previous || replaced || fresh || changedSeat || state.moves.length !== previous.moves.length ||
+      state.over !== previous.over || state.level !== previous.level || state.offered !== previous.offered;
+    if (changed) {
+      advice.hidden = true;
+      if (study.active && !replaced) study.advance();
+      if (!study.active && !replaced && (state.moves.length || state.over || history.current)) history.save(state);
+    }
+    const moves = study.moves ?? state.moves;
+    if (state.panel === 'More') {
+      // The portable v1 format replays from the standard opening only.
+      const canSave = !!engine.save() && !engine.pgn().includes('[SetUp "1"]');
+      strip.renderGameSave({ canSave, message: history.message });
+    }
+    board.render(state, { ...preferences, flipped, animate, moved });
+    strip.render(state, { ...preferences, flipped, moves, study: study.active, practice: study.practice });
     picker?.select(preferences.set);
-    if (openings && (!previous || replaced || changedSeat || previous.moves.length !== state.moves.length ||
-        previous.over !== state.over)) {
-      renderSidebar(replaced);
-    }
-    restart.hidden = state.over;
+    if (openings && changed) renderSidebar(moves);
+    restart.hidden = state.over || study.active;
+    finish.hidden = !state.over || study.active;
+    finish.querySelector('[data-action="turning"]').disabled = !state.moves.length;
+    review.hidden = !study.active;
+    document.querySelector('#line-name').textContent = study.practice ? 'Practice' : study.variation ? 'Variation' : 'Review';
+    document.querySelector('#progress').textContent = `${state.moves.length} / ${moves.length}`;
+    review.querySelector('[data-action="previous"]').disabled = !state.moves.length;
+    review.querySelector('[data-action="next"]').disabled = state.moves.length === moves.length;
+    review.querySelector('[data-action="main"]').hidden = !study.variation;
+    review.querySelector('[data-action="practice"]').hidden = study.practice || state.over;
     if (replaced || !previous || state.status !== previous.status || previous.moves.length !== state.moves.length ||
         state.offered !== previous.offered) {
       const status = state.offered ? `Draw offered. ${state.status}` : state.status;
-      announcement.textContent = replaced ? `Game restored. ${status}`
+      announcement.textContent = replaced && study.active ? `${state.moves.at(-1) || 'Starting position'}. ${status}`
+        : replaced ? `Game restored. ${status}`
         : moved ? `${state.moves.at(-1)}. ${status}` : status;
     }
     schedule(animate ? 110 : 0);
@@ -271,8 +229,7 @@ function start(engine) {
 
   function schedule(delay) {
     cancelReply();
-    if (!state.bot || state.panel !== 'Closed' || help.open || downloadDialog.open ||
-        gameDialog.open || document.hidden) return;
+    if (!state.bot || state.panel !== 'Closed' || document.querySelector('dialog[open]') || document.hidden) return;
     const generation = replyGeneration;
     const after = performance.now() + delay;
     function think(now) {
@@ -287,118 +244,230 @@ function start(engine) {
     if (engine.move(from, to)) render(gesture);
   }
 
-  function restoreGame(data, candidate = null) {
-    cancelReply();
-    if (!engine.restore(data)) {
-      schedule(0);
-      return false;
-    }
-    if (candidate) {
-      expectedSlot = candidate.raw;
-      gameSave = candidate.encoded;
-      saveMessage = '';
-    }
+  function replaceGame(imported) {
     board.cancel();
+    study.reset();
+    if (imported) {
+      history.reset();
+      history.save(engine.state());
+    }
+    flipped = engine.state().human === 'black';
+    if (library.open) library.close();
     if (gameDialog.open) gameDialog.close();
     render({ replaced: true });
     board.focus();
-    return true;
   }
 
-  function showGameDialog(opener, candidate = null) {
+  function showGameDialog() {
     cancelReply();
     fileRequest++;
-    continueRequest = candidate;
-    const title = candidate ? 'Continue game' : 'Open game';
-    gameDialog.querySelector('h2').textContent = title;
-    gameDialog.querySelector('#open-game-note').textContent = candidate
-      ? 'Continue the saved game and replace the current board?'
-      : 'Choose a .rook file. Opening it replaces the current board.';
-    gameFileLabel.hidden = candidate !== null;
-    gameFile.value = '';
-    gameFile.disabled = loadGame.disabled = false;
+    gameFile.value = gameText.value = '';
+    gameFile.disabled = gameText.disabled = loadGame.disabled = false;
     gameFileError.textContent = '';
-    loadGame.textContent = title;
-    opener.focus({ preventScroll: true });
     gameDialog.showModal();
-    if (!candidate) gameFile.focus();
+    gameText.focus();
   }
 
-  function continueGame(opener) {
-    const displayed = savedGame;
-    observeSlot(readGameSlot());
-    if (!displayed || displayed.raw !== savedGame?.raw) {
-      saveMessage = 'The saved game changed. Choose Continue game again if it’s available.';
-    } else if (state.moves.length && !state.over) {
-      showGameDialog(opener, displayed);
-    } else if (!restoreGame(displayed.data, displayed)) {
-      saveMessage = 'The saved game couldn’t be opened.';
+  function showHistory() {
+    cancelReply();
+    const records = document.querySelector('#records');
+    const note = document.querySelector('#library-note');
+    const entries = history.entries();
+    records.replaceChildren();
+    note.textContent = history.message || (entries.length ? '' : 'Your games will appear here after your first move.');
+    let shown = 0;
+    function showMore() {
+      const batch = entries.slice(shown, shown + 20);
+      for (const entry of batch) records.append(historyButton(entry, note));
+      shown += batch.length;
+      older.hidden = shown === entries.length;
     }
-    renderGameSave();
+    const older = document.querySelector('#older');
+    older.onclick = showMore;
+    showMore();
+    library.showModal();
+    records.scrollTop = 0;
   }
 
-  function downloadGame(opener) {
-    const data = engine.save();
-    if (!data) {
-      saveMessage = 'There’s no unfinished game to save.';
-      renderGameSave();
-      return;
+  function historyButton(entry, note) {
+    const item = document.createElement('button');
+    item.className = 'tool record';
+    const title = document.createElement('strong');
+    title.textContent = entry.players;
+    const summary = document.createElement('span');
+    const count = Math.ceil(entry.ply / 2);
+    summary.textContent = `${entry.over ? entry.status : 'In progress'} · ${count} ${count === 1 ? 'move' : 'moves'}`;
+    const date = document.createElement('time');
+    date.textContent = new Date(entry.date).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+    if (history.current?.key === entry.key) {
+      item.setAttribute('aria-current', 'true');
+      title.append(' · Current');
     }
-    const url = URL.createObjectURL(new Blob([data], { type: 'application/octet-stream' }));
+    item.append(miniature(entry.board), title, summary, date);
+    item.addEventListener('click', () => {
+      if (history.load(entry)) replaceGame(false);
+      else note.textContent = 'This game could not be opened. Your board is unchanged.';
+    });
+    return item;
+  }
+
+  function downloadGame(pgn) {
+    const data = pgn ? engine.pgn() : engine.save();
+    if (!data) return;
+    const type = pgn ? 'application/x-chess-pgn' : 'application/octet-stream';
+    const url = URL.createObjectURL(new Blob([data], { type }));
     const link = document.createElement('a');
     link.href = url;
-    link.download = 'Rook.rook';
+    link.download = pgn ? 'Rook.pgn' : 'Rook.rook';
     link.hidden = true;
-    opener.after(link);
+    document.body.append(link);
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
+  async function copyFen() {
+    cancelReply();
+    const text = copyDialog.querySelector('textarea');
+    const note = copyDialog.querySelector('p');
+    text.value = engine.fen();
+    note.textContent = 'Select the text and copy it to your clipboard.';
+    if (!copyDialog.open) copyDialog.showModal();
+    text.select();
+    try {
+      await navigator.clipboard.writeText(text.value);
+      note.textContent = 'FEN copied to clipboard.';
+    } catch {
+      note.textContent = 'Clipboard access is unavailable. Copy the selected text manually.';
+    }
+  }
+
+  document.querySelector('#copy-fen').addEventListener('click', copyFen);
+  gameFile.addEventListener('change', () => { if (gameFile.files.length) gameText.value = ''; });
+  gameText.addEventListener('input', () => { if (gameText.value) gameFile.value = ''; });
   loadGame.addEventListener('click', async () => {
-    if (continueRequest) {
-      const raw = readGameSlot();
-      if (raw === continueRequest.raw && restoreGame(continueRequest.data, continueRequest)) return;
-      observeSlot(raw);
-      renderGameSave();
-      gameFileError.textContent = 'The saved game couldn’t be opened. Close this dialog and try again.';
-      return;
-    }
     const file = gameFile.files[0];
-    if (!file) {
-      gameFileError.textContent = 'Choose a .rook game file.';
-      gameFile.focus();
+    const binary = /\.rook$/i.test(file?.name);
+    if (!file && !gameText.value.trim()) {
+      gameFileError.textContent = 'Choose a file or paste PGN or FEN.';
+      gameText.focus();
       return;
     }
-    if (file.size > engine.maxSaveBytes) {
+    if (file && file.size > (binary ? engine.maxSaveBytes : gameText.maxLength)) {
       gameFileError.textContent = 'This file is too large for a Rook game.';
       return;
     }
     const request = ++fileRequest;
-    gameFile.disabled = loadGame.disabled = true;
+    gameFile.disabled = gameText.disabled = loadGame.disabled = true;
     gameFileError.textContent = '';
     let data = null;
     try {
-      data = new Uint8Array(await file.arrayBuffer());
+      data = binary ? new Uint8Array(await file.arrayBuffer()) : file ? await file.text() : gameText.value;
     } catch {
       // The file may have been deleted or made unavailable after selection.
     }
     if (request !== fileRequest || !gameDialog.open) return;
-    gameFile.disabled = loadGame.disabled = false;
-    if (data && restoreGame(data)) return;
-    gameFileError.textContent = data ? 'This isn’t a supported Rook game file.'
-      : 'This file couldn’t be read. Choose it again or try another file.';
-    gameFile.focus();
+    gameFile.disabled = gameText.disabled = loadGame.disabled = false;
+    const loaded = data && (binary ? engine.restore(data) : engine.importGame(data));
+    if (loaded) return replaceGame(true);
+    gameFileError.textContent = data === null ? 'This file couldn’t be read. Choose it again or try another file.'
+      : 'Couldn’t open this game. Check the file, PGN moves or FEN position.';
+    (file ? gameFile : gameText).focus();
   });
+
+  function seek(ply, main = false) {
+    if (state.panel !== 'Closed') engine.command('Cancel');
+    if (!study.active) originalFlip = flipped;
+    if (!study.seek(ply, main)) {
+      render();
+      announcement.textContent = 'This position is unavailable.';
+      return;
+    }
+    board.cancel();
+    render({ replaced: true });
+    const step = review.querySelector('.steps button:enabled');
+    if (step && !review.contains(document.activeElement)) step.focus({ preventScroll: true });
+    document.querySelector('#game').scrollIntoView({ block: 'nearest' });
+  }
+
+  function suggest(turning) {
+    if (state.panel !== 'Closed') engine.command('Cancel');
+    const result = engine.advice(turning);
+    render();
+    retryPly = turning ? result?.ply : null;
+    advice.querySelector('strong').textContent = result?.title || (turning ? 'No clear turning point' : 'No hint available');
+    advice.querySelector('span').textContent = result?.detail || 'Try another position.';
+    advice.querySelector('[data-action="retry"]').hidden = retryPly == null;
+    advice.hidden = false;
+    advice.scrollIntoView({ block: 'nearest' });
+  }
 
   function action(name, arg) {
     switch (name) {
-      case 'command': engine.command(arg); break;
-      case 'choose': engine.choose(arg); break;
-      case 'undo': engine.undo(); break;
-      case 'continue-game': return continueGame(arg);
-      case 'save-game': return downloadGame(arg);
-      case 'open-game': return showGameDialog(arg);
+      case 'new':
+        board.cancel();
+        action('command', 'New');
+        board.focus();
+        return;
+      case 'command':
+        engine.command(arg);
+        if (arg === 'New' && engine.state().panel === 'Closed') return render({ fresh: true });
+        break;
+      case 'choose': {
+        const choice = state.choices[arg];
+        engine.choose(arg);
+        const after = engine.state();
+        if (after.panel === 'Closed' && (choice === 'New game' ||
+          (state.panel === 'ConfirmMode' && arg === 1) ||
+          (state.panel === 'Options' && (after.human !== state.human || (after.level === 'Local') !== (state.level === 'Local'))))) {
+          return render({ fresh: true });
+        }
+        break;
+      }
+      case 'undo':
+        if (study.active && !study.practice) return seek(state.moves.length - 1);
+        engine.undo();
+        break;
+      case 'save-game': return downloadGame(false);
+      case 'pgn': return downloadGame(true);
+      case 'fen': return copyFen();
+      case 'open-game': return showGameDialog();
+      case 'history': return showHistory();
+      case 'hint': return suggest(false);
+      case 'turning': return suggest(true);
+      case 'retry':
+        seek(retryPly);
+        board.focus();
+        return;
+      case 'dismiss':
+        advice.hidden = true;
+        board.focus();
+        return;
+      case 'seek': return seek(arg);
+      case 'previous': return seek(state.moves.length - 1);
+      case 'next': return seek(state.moves.length + 1);
+      case 'main': return seek(study.fork, true);
+      case 'review': return seek(Math.max(0, state.moves.length - 1));
+      case 'practice':
+        if (state.panel !== 'Closed') engine.command('Cancel');
+        if (!study.active) originalFlip = flipped;
+        if (!study.play()) return render();
+        flipped = engine.state().human === 'black';
+        board.cancel();
+        render({ replaced: true });
+        board.focus();
+        return;
+      case 'return':
+        if (!study.leave()) return;
+        flipped = originalFlip;
+        board.cancel();
+        render({ replaced: true });
+        board.focus();
+        return;
+      case 'rematch':
+        if (engine.rematch()) render({ fresh: true });
+        board.focus();
+        return;
       case 'flip':
         flipped = !flipped;
         engine.command('Cancel');
@@ -417,14 +486,26 @@ function start(engine) {
     render();
   }
 
-  restart.disabled = instructions.disabled = false;
-  observeSlot(expectedSlot);
-  window.addEventListener('storage', event => {
-    if (event.key === gameSlot || event.key === null) {
-      observeSlot(readGameSlot());
-      renderGameSave();
-    }
+  restart.disabled = instructions.disabled = games.disabled = false;
+  games.addEventListener('click', showHistory);
+  document.querySelector('#library-import').addEventListener('click', () => {
+    library.close();
+    showGameDialog();
   });
+  for (const control of document.querySelectorAll('[data-action]')) {
+    control.addEventListener('click', () => action(control.dataset.action));
+  }
+  document.addEventListener('keydown', event => {
+    if (event.defaultPrevented || state.panel !== 'Closed' || event.isComposing || event.altKey ||
+        event.metaKey || event.ctrlKey || event.target.closest('dialog, input, textarea, select, [role="radio"]')) return;
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    if (event.target.closest('#history ol') || (event.target.closest('#board') && !event.shiftKey && !state.over)) return;
+    const ply = state.moves.length + (event.key === 'ArrowLeft' ? -1 : 1);
+    if (ply < 0 || ply > (study.moves ?? state.moves).length || (!study.active && !state.moves.length)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    seek(ply);
+  }, true);
   if (openings) {
     for (const button of openings.querySelectorAll('button')) {
       button.disabled = false;
@@ -449,7 +530,7 @@ function start(engine) {
     action('command', 'New');
   });
   for (const button of [instructions, download]) button.addEventListener('click', cancelReply);
-  for (const dialog of [help, downloadDialog, gameDialog]) dialog.addEventListener('close', () => schedule(0));
+  for (const dialog of document.querySelectorAll('dialog')) dialog.addEventListener('close', () => schedule(0));
   document.addEventListener('visibilitychange', () => schedule(0));
   window.addEventListener('pageshow', event => {
     if (event.persisted) schedule(0);
@@ -461,7 +542,8 @@ function start(engine) {
       engine.dispose();
     }
   });
-  render();
+  history.resume();
+  render({ replaced: !!history.current });
 }
 
 const expand = document.querySelector('#expand');
