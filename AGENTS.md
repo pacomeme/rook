@@ -2,7 +2,7 @@
 
 ## Nix and Blood
 
-- When bumping Blood, update `package.blood`’s `toolchain`, the release version and archive hash in `flake.nix`, and refresh `package.lock`. `.Blood` dependencies follow the compiler’s release tag.
+- When bumping Blood, update `package.blood`’s `toolchain`, the Mac archive pin in `flake.nix` and both archive pins in `ci/install-blood.py`. `.Blood` dependencies follow the compiler tag, so refresh `package.lock` and review `THIRD-PARTY-NOTICES.txt`.
 - Keep `BLOOD_GIT` and `BLOOD_LIBLLVM` explicit. Blood probes `/usr/bin/git` and host LLVM locations even when Nix tools come first on `PATH`.
 - Keep the macOS SDK in `mkShell.buildInputs`. Putting it in `packages` left `SDKROOT` pointing at the older default SDK. Check with `direnv exec . printenv SDKROOT`.
 - If Blood refuses `ui` headers as “outside package root”, check the `rook-clang` wrapper’s `lib` and `include` links for Clang and CUPS. Run `direnv exec . make app`; `nix flake check` misses native link failures.
@@ -17,7 +17,7 @@
 
 ## Offline opponent
 
-- `Game.opening()` creates a two-player game. `Board.load` selects Computer at launch. Reset `Game.position` in place so New Game preserves the opponent and difficulty.
+- `Game.opening()` creates a two-player game. Keep the Computer launch default in sync in `Board.load` and `web/bridge.blood.in`’s `rook_create`. Reset `Game.position` in place so New Game preserves the opponent and difficulty.
 - `Search.fivefold` already counts the root through `Position.history`. Skip stack frame zero and exclude the saved history once `reversible_from` advances.
 - `Search.start` trusts the committed `Position.outcome`. Inside the tree, use `Layout.insufficient()` for material draws; running `Layout.dead()` at every node would nest a second search.
 - Blood UI delivers `cmds.after` on display ticks. A 1 ms delay can cost a full frame, so bound each `Search.advance` by both elapsed time and nodes, and measure replies in the native window.
@@ -26,7 +26,7 @@
 
 ## Blood UI and verification
 
-- Blood UI owns the macOS window, input and Metal rendering. Its full-size view includes the 40-point title area; subtract `TITLE` before `Grid.fit` and add it back to `grid.y` for both drawing and hit testing.
+- `HEIGHT` and `MIN_HEIGHT` exclude the title bar. `title_height()` adds 40 points only on macOS. Subtract it before `Grid.fit` and add it back to `grid.y`; `capture.blood`’s `click` and `resize` already apply the inset.
 - A promotion button takes focus before its click arrives. Gate board blur cancellation on a held gesture or the panel disappears before the choice commits.
 - In `capture.blood`, `scene.input` takes logical points; `window.post_event` takes sixteenths of a point. After changing a fixture directly, invalidate and step the scene before clicking its new controls.
 - For automated replies, follow `capture.blood`’s `await_reply`: keep polling and presenting with `scene.wants_frame()` until the ply advances and the scene goes idle. A finished human glide can still have a search timer pending.
