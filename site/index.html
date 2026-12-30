@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#191b1e">
+  <meta name="description" content="Play chess against Rook or share the board with a friend. Runs on your device, with no account or installation.">
+  <title>Rook · Play chess</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23191b1e'/%3E%3Cpath fill='%23ffb577' d='M10 10H20V19H27V10H37V19H44V10H54V26L47 31V47L54 51V57H10V51L17 47V31L10 26Z'/%3E%3C/svg%3E">
+  <style>/* styles */</style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>
+        <svg viewBox="7 7 50 53" aria-hidden="true">
+          <path fill="#ffb577" d="M10 10H20V19H27V10H37V19H44V10H54V26L47 31V47L54 51V57H10V51L17 47V31L10 26Z"/>
+          <path fill="#191b1e" d="M10 25H54L51 28H13ZM12 49H52L56 52H8Z"/>
+        </svg>
+        Rook
+      </h1>
+      <button id="new" class="tool" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 5v6h6M4 10a8.25 8.25 0 1 1 1.6 7"/></svg>
+        New game
+      </button>
+      <button id="expand" class="tool" title="Full screen" aria-label="Full screen" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/>
+        </svg>
+      </button>
+    </header>
+    <div id="game">
+      <div id="board"></div>
+      <div id="strip"></div>
+      <div id="announce" class="visually-hidden" role="status" aria-atomic="true"></div>
+      <div id="problem" role="alert" hidden>
+        <p>Rook couldn’t start. Reload the page or try a browser with WebAssembly support.</p>
+        <a href="">Reload</a>
+      </div>
+      <noscript>Enable JavaScript to play chess.</noscript>
+    </div>
+    <footer>
+      <button class="tool" id="help" aria-haspopup="dialog" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="9"/><path d="M9.35 9a2.7 2.7 0 1 1 4 2.35c-.9.5-1.35.8-1.35 2.1M12 16.7v.1"/>
+        </svg>
+        How to play
+      </button>
+      <a class="tool" id="save" href="" download="Rook.html" title="Save Rook as a single HTML file. Open it in a browser to play offline.">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
+        Save for offline play
+      </a>
+    </footer>
+  </main>
+  <dialog aria-labelledby="help-title">
+    <form method="dialog">
+      <button class="tool" aria-label="Close" autofocus>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+    </form>
+    <h2 id="help-title">How to play</h2>
+    <p>You play White. Drag a piece or select it and then its destination. Try moving the pawn on e2 to e4.</p>
+    <p>Choose <strong>CPU · Normal</strong> to change difficulty or select <strong>Two players</strong> to share this board. Open <strong>More (…)</strong> to undo a move, flip the board or review the game.</p>
+    <h3>Keyboard</h3>
+    <dl>
+      <dt>Focus the board</dt><dd><kbd>Tab</kbd></dd>
+      <dt>Move between squares</dt><dd>Arrow keys</dd>
+      <dt>Select or move</dt><dd><kbd>Space</kbd> or <kbd>Enter</kbd></dd>
+      <dt>Cancel</dt><dd><kbd>Esc</kbd></dd>
+      <dt>Play options</dt><dd><kbd>P</kbd></dd>
+      <dt>More</dt><dd><kbd>M</kbd></dd>
+    </dl>
+    <p>Rook’s chess engine runs on this device. Each time you open the page, you start a fresh game.</p>
+    <a href="https://blood-lang.org/" target="_blank" rel="noopener noreferrer">Written in Blood ↗</a>
+  </dialog>
+  <script>/* script */</script>
+</body>
+</html>

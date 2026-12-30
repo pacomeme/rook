@@ -1,6 +1,6 @@
 # Play and verify an offline game
 
-Open Rook and move a white piece. Rook plays Black and replies automatically. Both the computer opponent and two-player games run entirely on your Mac. Games are untimed, with White at the bottom.
+Open Rook and move a white piece. Rook plays Black and replies automatically. Both the computer opponent and two-player games run entirely on your device. Games are untimed, with White at the bottom initially.
 
 Rook uses the [FIDE Laws of Chess effective 1 January 2023](https://handbook.fide.com/chapter/E012023) for standard chess. See [Rule coverage](#rule-coverage) for the limits of automatic adjudication.
 
@@ -16,7 +16,9 @@ The [search](engine.blood) looks ahead up to 2, 3 or 5 half-moves respectively, 
 
 Click the piece and its destination, drag it, or use Tab, the arrow keys and Space or Return. For castling, move the king two squares. For en passant, move to the empty square behind the pawn. To promote, choose Queen, Rook, Bishop or Knight. Escape cancels a selection or pending promotion. The board changes only after a complete legal move.
 
-Use **More** (the three dots, or **M**) to claim a draw, resign or start over. **⌘N** starts a new game after confirmation if a game is in progress. A finished game stays visible until **New game**.
+Use **More** (the three dots, or **M**) to claim a draw, resign or start over. Choose **New game** above the board in the browser or press **⌘N** in the Mac app. Confirm before replacing an unfinished game.
+
+In the browser, **More** also opens the move list, flips the board and lets you undo a move (**⌘Z** or **Ctrl+Z**). Undo against the computer takes you back to your previous turn. Open **Settings** to preview coordinates, move hints and animation. **Done** keeps those choices in this browser when storage is available.
 
 In two-player games, the player who just moved can offer a draw after both players have moved. The other player can accept, decline or play a move to decline. Resignation applies to the player whose turn it is.
 
@@ -45,9 +47,21 @@ The opening counts as an occurrence. Occurrences can be separated by other posit
 
 FIDE asks whether **any** legal continuation could lead to mate, even with cooperation. For example, two knights against a bare king can still mate. [endgame.blood](endgame.blood) checks material, bishop square colours, sealed pawn walls and constrained continuations. It explores up to eight plies and 48 branching positions, stopping at more than three replies or a promotion. An inconclusive search leaves play open. Rare dead positions can therefore continue, and a resignation or flag fall in a position with no mating sequence can incorrectly award a win. This is a limit on full adjudication.
 
+## Share the browser game
+
+Send `build/Rook.html` to a tester, or serve `build/site/` on a static host. Both contain the same standalone page. Open it in a browser with JavaScript and WebAssembly enabled. **Save for offline play** downloads the game from the hosted page. Reopening the file starts a fresh game.
+
+To build and test the page, use the development shell described below:
+
+```sh
+make web-check
+```
+
+`make web` builds the page alone. `make web-check` also runs the WebAssembly tests, including the same 50 reference games as `make differential`. `make web-serve` builds the page and previews it at <http://127.0.0.1:8080/> on this machine. Stop the preview with Ctrl+C.
+
 ## Build and verify
 
-On Apple Silicon with macOS 15 or later, run `direnv allow` once in the checkout with the direnv shell hook enabled, or enter `nix develop`. The flake supplies Blood 0.0.26, the macOS SDK, Clang, LLVM, Git, Make and Python with `chess`. macOS provides `codesign` and `open`.
+On Apple Silicon with macOS 15 or later, run `direnv allow` once in the checkout with the direnv shell hook enabled, or enter `nix develop`. The flake supplies Blood 0.0.26, the macOS SDK, Clang, LLVM, Git, Make, Python with `chess`, Node.js, esbuild and wasm-ld. macOS provides `codesign` and `open`.
 
 ```sh
 make run

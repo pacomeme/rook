@@ -1,4 +1,4 @@
-.PHONY: app run verify harden differential
+.PHONY: app run verify harden oracle differential web web-check web-serve
 
 app:
 	mkdir -p build/Rook.app/Contents/MacOS
@@ -8,6 +8,15 @@ app:
 
 run: app
 	open build/Rook.app
+
+web:
+	node web/build.mjs
+
+web-check: web oracle
+	node --test web/engine.test.mjs
+
+web-serve: web
+	python3 -m http.server 8080 --bind 127.0.0.1 --directory build/site
 
 verify:
 	blood check
@@ -21,7 +30,9 @@ harden: verify
 	blood test -k 'generated games' --release --guard --seeds 64
 
 # Optional oracle, isolated from the application and the offline verification gate.
-differential:
+oracle:
 	mkdir -p build
 	python3 verification/oracle.py > build/expected.txt
+
+differential: oracle
 	blood run rook.oracle.main --release < build/expected.txt

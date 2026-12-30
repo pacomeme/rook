@@ -1,0 +1,167 @@
+#board {
+  display: grid;
+  grid-template-rows: repeat(8, minmax(0, 1fr));
+  width: 100%;
+  aspect-ratio: 1;
+  container-type: inline-size;
+  isolation: isolate;
+  overflow: clip;
+  color: #101316;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  direction: ltr;
+  forced-color-adjust: none;
+}
+
+#board [role="row"] {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+}
+
+#board [role="gridcell"] {
+  position: relative;
+  background-color: #cfd5d4;
+  background-repeat: no-repeat;
+  outline: none;
+  font: 600 clamp(9px, 2.5cqw, 11px)/1.09 system-ui, sans-serif;
+  letter-spacing: normal;
+  font-variant-numeric: tabular-nums;
+  --ink-line: linear-gradient(currentColor, currentColor);
+  --line: max(2px, 0.521cqw);
+}
+
+#board .dark {
+  background-color: #798891;
+}
+
+#board [role="gridcell"] > *,
+#board [role="gridcell"]::before,
+#board [role="gridcell"]::after {
+  position: absolute;
+  pointer-events: none;
+}
+
+/* 64pt artwork on a 72pt square, with room for files on the bottom rank. */
+#board img {
+  width: 88.8889%;
+  height: 88.8889%;
+  left: 5.5556%;
+  top: 5.5556%;
+  object-fit: contain;
+}
+
+#board [data-file] img {
+  top: 1.3889%;
+}
+
+#board.coordinates [data-rank]::before {
+  content: attr(data-rank);
+  top: 4.167%;
+  left: 5.556%;
+}
+
+#board.coordinates [data-file]::after {
+  content: attr(data-file);
+  right: 5.556%;
+  bottom: 6.944%;
+}
+
+@container (max-width: 344px) {
+  #board.coordinates [data-rank]::before { left: 1px; }
+  #board.coordinates [data-file]::after { right: 1px; }
+}
+
+#board .origin {
+  --inset: 0.868cqw;
+  --arm: 2.431cqw;
+  background-image: var(--ink-line), var(--ink-line), var(--ink-line), var(--ink-line);
+  background-size: var(--arm) var(--line), var(--line) var(--arm),
+                   var(--arm) var(--line), var(--line) var(--arm);
+  background-position: left var(--inset) top var(--inset), left var(--inset) top var(--inset),
+                       right var(--inset) bottom var(--inset), right var(--inset) bottom var(--inset);
+}
+
+#board.coordinates .origin:is([data-rank], [data-file]) {
+  background-position: right var(--inset) top var(--inset), right var(--inset) top var(--inset),
+                       left var(--inset) bottom var(--inset), left var(--inset) bottom var(--inset);
+}
+
+#board .destination {
+  background-image: var(--ink-line);
+  background-size: 38.889% var(--line);
+  background-position: center bottom 0.868cqw;
+}
+
+#board [role="gridcell"]:focus-visible {
+  outline: 2px dashed currentColor;
+  outline-offset: -5px;
+}
+
+#board [role="gridcell"] > span {
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+
+#board [aria-selected="true"] > span::before {
+  content: "";
+  position: absolute;
+  inset: 1px;
+  border: 2px solid;
+}
+
+#board .dot > span::before,
+#board .ring > span::before {
+  content: "";
+  box-sizing: border-box;
+  aspect-ratio: 1;
+  border-radius: 50%;
+}
+
+#board .dot > span::before {
+  width: 16.667%;
+  background-color: currentColor;
+  opacity: 0.5;
+}
+
+#board .ring > span::before {
+  width: 91.667%;
+  border: 2px solid;
+}
+
+#board .check > span::after {
+  content: "+";
+  position: absolute;
+  z-index: 1;
+  top: 4%;
+  right: 4%;
+  display: grid;
+  place-items: center;
+  width: max(12px, 25%);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background-color: #101316;
+  color: #ff9792;
+  font: 800 max(11px, 2.78cqw)/1 system-ui, sans-serif;
+}
+
+#board[aria-disabled="false"] :is(.dot, .ring) {
+  cursor: pointer;
+}
+
+#board .own {
+  cursor: grab;
+  touch-action: pinch-zoom;
+}
+
+#board.dragging,
+#board.dragging [role="gridcell"] {
+  cursor: grabbing;
+}
+
+#board.dragging [aria-selected="true"] img {
+  z-index: 2;
+}
