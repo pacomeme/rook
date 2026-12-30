@@ -1,0 +1,243 @@
+namespace rook
+
+// Display preferences belong to this device, independently of the saved position.
+@derive(Copy, Eq)
+struct Display {
+    set: ChessSet = .Graphite
+    coordinates: bool = true
+    hints: bool = true
+    animate: bool = true
+}
+
+priv fn SaveSlot.display_path(slot: SaveSlot) -> str {
+    std.path.join_in(std.path.host_flavor(), slot.directory, "display.save")
+}
+
+fn SaveSlot.load_display(slot: SaveSlot) -> Display needs { std.sys.Fs } {
+    let data = std.sys.Fs.read_regular_bounded_nofollow(slot.display_path(), 5) catch {
+        std.sys.IoError { .. } => return Display {}
+    }
+    let bytes = data.view_of()
+    if bytes.len() != 5 || bytes[0] != 1 || bytes[1].to_u64() >= SETS.len() { return Display {} }
+    for i in 2..5 { if bytes[i] > 1 { return Display {} } }
+    Display { set: SETS[bytes[1].to_u64()], coordinates: bytes[2] == 1, hints: bytes[3] == 1, animate: bytes[4] == 1 }
+}
+
+fn SaveSlot.store_display(slot: SaveSlot, prefs: Display) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data: [u8; 5] = [1, prefs.set.index().to_u8(), if prefs.coordinates { 1 } else { 0 },
+        if prefs.hints { 1 } else { 0 }, if prefs.animate { 1 } else { 0 }]
+    std.sys.Fs.make_dir_all(slot.directory)?
+    std.sys.Fs.write_atomic(slot.display_path(), data)?
+}
+
+@derive(Copy, Eq)
+enum Setting {
+    Open
+    Set { set: ChessSet }
+    Coordinates
+    Hints
+    Animate
+    Reset
+    Cancel
+    Done
+}
+
+const CONTROLS: [Setting; 9] = [
+    .Set { set: .Graphite }, .Set { set: .Prism }, .Set { set: .Atelier },
+    .Coordinates, .Hints, .Animate, .Reset, .Cancel, .Done
+]
+
+@derive(Copy)
+struct Editor {
+    draft: Display
+    focus: u64
+    board_focus: Option<u64>
+}
+
+fn Board.preview(b: Board) -> Display {
+    if b.editor is .Some(editor) { editor.draft } else { b.display }
+}
+
+fn Board.edit(mut b: Board, control: Setting) {
+    // Keep More open underneath the editor so the normal pause and timer rules apply.
+    if control == .Open && b.editor.is_none() {
+        if b.game.panel != .Closed && b.game.panel != .More && b.game.panel != .Options { return }
+        let selection = b.game.selected()
+        b.editor = .Some(Editor { draft: b.display, focus: b.display.set.index(), board_focus: b.game.focus })
+        b.game.open_panel(.More)
+        // Keep legal destinations visible in the preview, but release any drag.
+        if selection is .Some(square) { b.game.gesture = .Selected { square } }
+        return
+    }
+    let .Some(editor) = b.editor else { return }
+    match control {
+        .Open | .Cancel | .Done => {
+            if control == .Done { b.display = editor.draft }
+            b.editor = .None
+            let selection = b.game.gesture
+            b.game.command(.Cancel)
+            b.game.gesture = selection
+            b.game.focus = editor.board_focus
+            return
+        }
+        .Set { set } => editor.draft.set = set
+        .Coordinates => editor.draft.coordinates = !editor.draft.coordinates
+        .Hints => editor.draft.hints = !editor.draft.hints
+        .Animate => editor.draft.animate = !editor.draft.animate
+        .Reset => editor.draft = Display {}
+    }
+    for i in 0..CONTROLS.len() {
+        if CONTROLS[i] == control { editor.focus = i }
+    }
+    b.game.panel_focus += 1
+    b.editor = .Some(editor)
+}
+
+const SETTINGS_W: f64 = 320.0
+const SETTINGS_H: f64 = 328.0
+
+fn Board.settings_width(b: Board, w: f64) -> f64 {
+    if w >= 480.0 && b.game.position.ply == 0 { 92.0 } else { 34.0 }
+}
+
+fn Board.settings_origin(b: Board, grid: Grid) -> Point {
+    let center = grid.x + settings_right(grid.side) - b.settings_width(grid.side) / 2.0
+    Point { x: (center - SETTINGS_W / 2.0).clamp(grid.x + 12.0, grid.x + grid.side - SETTINGS_W - 12.0),
+        y: grid.y + grid.side - SETTINGS_H - 8.0 }
+}
+
+fn settings_right(w: f64) -> f64 {
+    if w < 406.0 { w - 105.0 } else { w - 209.0 }
+}
+
+fn Board.editor_input(mut b: Board, action: Action, grid: Grid, point: Point) {
+    let .Some(editor) = b.editor else { return }
+    let i = editor.focus
+    match action {
+        .Confirm => b.edit(CONTROLS[i])
+        .Cancel => b.edit(.Cancel)
+        .Down => {
+            let p = b.settings_origin(grid)
+            if point.x < p.x || point.x >= p.x + SETTINGS_W || point.y < p.y || point.y >= p.y + SETTINGS_H {
+                b.edit(.Cancel)
+            }
+        }
+        .Left | .Right | .UpArrow | .DownArrow | .Tab => {
+            if i < SETS.len() && (action == .Left || action == .Right) {
+                b.edit(CONTROLS[(i + (if action == .Left { 2 } else { 1 })) % SETS.len()])
+                return
+            }
+            let reverse = action == .Left || action == .UpArrow
+            let count = CONTROLS.len()
+            let next = (i + (if reverse { count - 1 } else { 1 })) % count
+            editor.focus = if i < SETS.len() { if reverse { count - 1 } else { SETS.len() } }
+                else if next < SETS.len() { editor.draft.set.index() } else { next }
+            b.game.panel_focus += 1
+            b.editor = .Some(editor)
+        }
+        .Drag | .Up => {}
+    }
+}
+
+fn settings_button(mut v: ui.View<Msg>, b: Board, w: f64) {
+    let palette = b.preview().set.palette()
+    let width = b.settings_width(w)
+    v.stack("settings", at(settings_right(w) - width, 7.0)) { mut v =>
+        let style = v.style(ui.Style {
+            bg: .Some(ui.Color.from_rgb(LABEL, if b.editor.is_some() { 0.12 } else { 0.0 })),
+            hover_bg: .Some(ui.Color.from_rgb(LABEL, 0.12)), radius: 6.0
+        })
+        v.button_box("open", "", .Fixed { pt: width.to_f32() }, .Fixed { pt: 34.0 }, style, .Settings { control: .Open })
+        v.describe_label("Settings")
+        for i in 0..4 {
+            let color = if i == 0 || i == 3 { palette.light } else { palette.dark }
+            block(mut v, "tile$i", 9.0 + (i % 2).to_f64() * 8.0, 9.0 + (i / 2).to_f64() * 8.0, 8.0, 8.0, solid(mut v, color))
+        }
+        if width > 34.0 {
+            label(mut v, "caption", 33.0, 8.0, "Settings", text_style(mut v, 13.0, ui.FACE_MEDIUM, LABEL))
+            v.decorative()
+        }
+    }
+}
+
+fn settings_panel(mut v: ui.View<Msg>, b: Board, grid: Grid, editor: Editor) {
+    let p = b.settings_origin(grid)
+    let draft = editor.draft
+    v.stack("preferences", at(p.x, p.y)) { mut v =>
+        block(mut v, "panel", 0.0, 0.0, SETTINGS_W, SETTINGS_H, panel_style(mut v))
+        let heading = text_style(mut v, 15.0, ui.FACE_SEMIBOLD, LABEL)
+        label(mut v, "heading", 16.0, 13.0, "Chess set", heading)
+        label(mut v, "play", 16.0, 130.0, "Play", heading)
+        let rule = solid(mut v, 0x3B3F44)
+        let prefs = [draft.coordinates, draft.hints, draft.animate]
+        let titles = ["Show coordinates", "Show legal moves", "Animate moves"]
+        for i in 0..CONTROLS.len() {
+            let focused = editor.focus == i
+            let control = CONTROLS[i]
+            let style = ui.Style {
+                bg: .Some(ui.Color.from_rgb(0x272A2E, 1.0)),
+                radius: 6.0, hover_bg: .Some(ui.Color.from_rgb(0x41464B, 1.0)),
+                border: if focused { .Some(ui.Color.from_rgb(ACCENT, 1.0)) } else { .None },
+                border_w: if focused { 1.5 } else { 0.0 }
+            }
+            let msg = Msg.Settings { control }
+            if control is .Set { set } {
+                let x = 12.0 + i.to_f64() * 100.0
+                let chosen = draft.set == set
+                let colors = set.palette()
+                v.stack("set$i", at(x, 39.0)) { mut v =>
+                    if chosen {
+                        style.border = .Some(ui.Color.from_rgb(ACCENT, 1.0))
+                        style.border_w = 2.0
+                    }
+                    v.button_box("choose", "", .Fixed { pt: 96.0 }, .Fixed { pt: 80.0 }, v.style(style), msg)
+                    v.describe_label(set.name())
+                    v.describe_radio(chosen)
+                    if focused { v.request_a11y_focus(b.game.panel_focus) }
+                    block(mut v, "light", 4.0, 4.0, 44.0, 48.0, solid(mut v, colors.light))
+                    block(mut v, "dark", 48.0, 4.0, 44.0, 48.0, solid(mut v, colors.dark))
+                    image(mut v, "knight", 4.0, 6.0, 44.0, b.images.image(Piece { side: .Black, kind: .Knight }, 44.0, set))
+                    image(mut v, "rook", 48.0, 6.0, 44.0, b.images.image(Piece { side: .White, kind: .Rook }, 44.0, set))
+                    let name = if chosen { "${set.name()}  ✓" } else { set.name() }
+                    label(mut v, "name", 8.0, 57.0, name, text_style(mut v, 12.0, ui.FACE_SEMIBOLD, if chosen { ACCENT } else { LABEL }))
+                    v.decorative()
+                }
+            } else if i < 6 {
+                let row = i - 3
+                let on = prefs[row]
+                let y = 154.0 + row.to_f64() * 38.0
+                v.stack("row$i", at(8.0, y)) { mut v =>
+                    v.button_box("toggle", "", .Fixed { pt: 304.0 }, .Fixed { pt: 38.0 }, v.style(style), msg)
+                    v.describe_label(titles[row])
+                    v.describe_switch(on)
+                    if focused { v.request_a11y_focus(b.game.panel_focus) }
+                    label(mut v, "label", 8.0, 10.0, titles[row], text_style(mut v, 13.0, ui.FACE_MEDIUM, LABEL))
+                    v.decorative()
+                    let transition = tool_transition(b)
+                    let track = v.style(ui.Style { transition, radius: 9.0, bg: .Some(ui.Color.from_rgb(if on { ACCENT } else { 0x68727C }, 1.0)) })
+                    let knob = v.style(ui.Style { transition, radius: 7.0, bg: .Some(ui.Color.from_rgb(if on { INK } else { LABEL }, 1.0)) })
+                    block(mut v, "track", 264.0, 10.0, 32.0, 18.0, track)
+                    block(mut v, "knob", if on { 280.0 } else { 266.0 }, 12.0, 14.0, 14.0, knob)
+                }
+                if row < 2 { block(mut v, "line$i", 16.0, y + 37.0, 288.0, 1.0, rule) }
+            } else {
+                let primary = control == .Done
+                let (x, width, text) = if control == .Reset { (4.0f64, 140.0f32, "Restore defaults") }
+                    else if primary { (238.0f64, 70.0f32, "Done") } else { (160.0f64, 70.0f32, "Cancel") }
+                if primary {
+                    style.bg = .Some(ui.Color.from_rgb(ACCENT, 1.0))
+                    style.hover_bg = .Some(ui.Color.from_rgb(0xFFC999, 1.0))
+                    if focused { style.border = .Some(ui.Color.from_rgb(INK, 1.0)) }
+                }
+                if control == .Cancel { style.bg = .Some(ui.Color.from_rgb(0x383C41, 1.0)) }
+                style.color = .Some(ui.Color.from_rgb(if primary { INK } else if control == .Reset { 0xB6BDC5 } else { LABEL }, 1.0))
+                style.font = ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)
+                v.stack("action$i", at(x, 282.0)) { mut v =>
+                    v.button_box("action", text, .Fixed { pt: width }, .Fixed { pt: 34.0 }, v.style(style), msg)
+                    if focused { v.request_a11y_focus(b.game.panel_focus) }
+                }
+            }
+        }
+        block(mut v, "divider", 0.0, 270.0, SETTINGS_W, 1.0, rule)
+    }
+}

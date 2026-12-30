@@ -1,0 +1,56 @@
+namespace rook.endgame_oracle
+
+// Consume independent reachability results without exposing a FEN loader in Rook.
+priv fn layout(cells: str, turn: str) -> rook.Layout fails { std.Malformed } {
+    if cells.len() != 64 || (turn != "w" && turn != "b") { fail std.Malformed { at: 0 } }
+    let p = rook.Layout { turn: if turn == "w" { .White } else { .Black } }
+    for square in 0..64 {
+        let byte = cells.byte(square)
+        if byte == 46 { continue }
+        let lower = std.text.ascii_lower(byte)
+        let kind: rook.Kind = match lower {
+            112 => .Pawn
+            110 => .Knight
+            98 => .Bishop
+            114 => .Rook
+            113 => .Queen
+            107 => .King
+            _ => fail std.Malformed { at: square }
+        }
+        p.cells[square] = .Some(rook.Piece { kind, side: if lower == byte { .Black } else { .White } })
+    }
+    p
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.SystemStdio } {
+        let input = std.sys.Stdio.read_all_bytes(4096)?.to_str()?
+        let count: u64 = 0
+        for line in input.lines() {
+            let fields = line.split(" ")
+            if fields.len() != 5 { fail std.Malformed { at: count } }
+            let p = layout(fields[1], fields[2])?
+            let impossible = match fields[3] {
+                "any" => p.dead()
+                "w" => p.cannot_mate(.White)
+                "b" => p.cannot_mate(.Black)
+                _ => fail std.Malformed { at: count }
+            }
+            let evidence = fields[4]
+            if !evidence.starts_with("exhausted:") && !evidence.starts_with("mate:") {
+                fail std.Malformed { at: count }
+            }
+            if impossible != evidence.starts_with("exhausted:") {
+                std.sys.Stdio.eprintln("${fields[0]}: Rook reports mate impossible=$impossible, oracle: $evidence")
+                return 1
+            }
+            std.sys.Stdio.write_out("${fields[0]}: $evidence\n")?
+            count += 1
+        }
+        if count != 7 {
+            std.sys.Stdio.eprintln("Incomplete endgame oracle: expected 7 fixtures, got $count")
+            return 1
+        }
+        0
+    }
+}

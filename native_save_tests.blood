@@ -1,0 +1,239 @@
+namespace rook
+
+priv fn autosave_click(mut b: Board, square: u64, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+    let grid = Grid.fit(576.0, 624.0, 1.0)
+    let point = grid.center(square)
+    b.update_native(.Input { action: .Down, point, grid }, mut cmds)
+    b.update_native(.Input { action: .Up, point, grid }, mut cmds)
+}
+
+priv fn seed_slot(slot: SaveSlot, game: Game) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let previous: Option<std.bytes.Bytes> = .None
+    slot.store(game, mut previous)?
+    assert previous.is_some()
+}
+
+test "settings preview pauses play, rolls back on cancel and persists separately from the game" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("rook-display")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let board = bot_board(true)
+        board.load_save(SaveSlot.in_directory(temp.path()))
+        let cmds = ui.Cmds.new<Msg>()
+        autosave_click(mut board, 52, mut cmds)
+        autosave_click(mut board, 36, mut cmds)
+        assert board.search.is_some()
+        let slot = SaveSlot.in_directory(temp.path())
+        let saved = std.sys.Fs.read(slot.path)?
+        for control in [Setting.Open, .Set { set: .Prism }, .Coordinates, .Hints, .Animate] {
+            board.update_native(.Settings { control }, mut cmds)
+        }
+        assert board.search.is_none()
+        let changed = Display { set: .Prism, coordinates: false, hints: false, animate: false }
+        assert board.preview() == changed
+        assert slot.load_display() == Display {}
+        board.update_native(.Settings { control: .Done }, mut cmds)
+        assert board.search.is_some()
+        assert board.display == changed
+        assert std.sys.Fs.read(slot.path)? == saved
+        let reopened = bot_board(false)
+        reopened.load_save(SaveSlot.in_directory(temp.path()))
+        assert reopened.display == changed
+        assert reopened.can_continue()
+        reopened.update_native(.Settings { control: .Open }, mut cmds)
+        reopened.update_native(.Settings { control: .Reset }, mut cmds)
+        assert reopened.preview() == Display {}
+        reopened.update_native(.Settings { control: .Cancel }, mut cmds)
+        assert reopened.preview() == changed
+        assert reopened.can_continue()
+        assert slot.load_display() == changed
+    }
+}
+
+test "native autosave replaces the pending game only after a move and clears on restart" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("rook-autosave")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let directory = temp.join("rook")?
+        let opening = Game.opening()
+        assert opening.position.play(52, 36)
+        let slot = SaveSlot.in_directory(directory)
+        seed_slot(slot, opening)?
+
+        let resumed = bot_board(true)
+        resumed.load_save(SaveSlot.in_directory(directory))
+        let cmds = ui.Cmds.new<Msg>()
+        resumed.update_native(.Choose { command: .More }, mut cmds)
+        resumed.update_native(.Choose { command: .Continue }, mut cmds)
+        assert !resumed.can_continue()
+        assert !resumed.game.resume_available
+        assert resumed.game.panel == .Closed
+        assert resumed.game.position.notation() == "1. e4"
+
+        let board = bot_board(true)
+        board.game.mode = .Local
+        board.load_save(SaveSlot.in_directory(directory))
+        assert board.can_continue()
+        assert board.game.position.ply == 0
+
+        autosave_click(mut board, 51, mut cmds)
+        assert board.can_continue()
+        let .Some(saved) = slot.load() else { std.test.fail_msg("opening move was lost"); return }
+        assert saved.position.notation() == "1. e4"
+        autosave_click(mut board, 35, mut cmds)
+        assert !board.can_continue()
+        assert !board.game.resume_available
+        let reopened = bot_board(true)
+        reopened.load_save(SaveSlot.in_directory(directory))
+        assert reopened.can_continue()
+        assert reopened.game.position.ply == 0
+        reopened.update_native(.Choose { command: .More }, mut cmds)
+        reopened.update_native(.Choose { command: .Continue }, mut cmds)
+        assert reopened.game.position.notation() == "1. d4"
+        autosave_click(mut board, 11, mut cmds)
+        autosave_click(mut board, 27, mut cmds)
+        assert board.game.position.ply == 2
+
+        let corrupt: [u8; 1] = [0]
+        std.sys.Fs.write_atomic(slot.path, corrupt)?
+        board.update_native(.Choose { command: .More }, mut cmds)
+        assert board.game.panel == .More
+        assert slot.load().is_none()
+        board.update_native(.Choose { command: .Offer }, mut cmds)
+        let .Some(offered) = slot.load() else { std.test.fail_msg("draw offer was not saved"); return }
+        assert offered.position.offered
+        board.update_native(.Choose { command: .More }, mut cmds)
+        board.update_native(.Choose { command: .Decline }, mut cmds)
+        let .Some(declined) = slot.load() else { std.test.fail_msg("draw decline was not saved"); return }
+        assert declined.position.declined
+
+        board.update_native(.Choose { command: .New }, mut cmds)
+        assert board.game.panel == .ConfirmNew
+        assert slot.load().is_some()
+        board.update_native(.Choose { command: .Restart }, mut cmds)
+        assert board.game.position.ply == 0
+        assert !(std.sys.Fs.exists(slot.path)?)
+    }
+}
+
+test "native restart preserves a different game or directory in the slot" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("rook-shared-save")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let slot = SaveSlot.in_directory(temp.path())
+        let board = bot_board(true)
+        board.game.mode = .Local
+        board.load_save(SaveSlot.in_directory(temp.path()))
+        let cmds = ui.Cmds.new<Msg>()
+        autosave_click(mut board, 52, mut cmds)
+        autosave_click(mut board, 36, mut cmds)
+        assert board.game.position.notation() == "1. e4"
+        assert slot.load().is_some()
+
+        let newer = Game.opening()
+        assert newer.position.play(51, 35)
+        seed_slot(slot, newer)?
+        board.update_native(.Choose { command: .New }, mut cmds)
+        board.update_native(.Choose { command: .Restart }, mut cmds)
+        assert board.game.position.ply == 0
+        let .Some(preserved) = slot.load() else { std.test.fail_msg("restart removed the other game's slot"); return }
+        assert preserved.position.notation() == "1. d4"
+
+        autosave_click(mut board, 52, mut cmds)
+        autosave_click(mut board, 36, mut cmds)
+        assert board.game.position.notation() == "1. e4"
+        std.sys.Fs.remove(slot.path)?
+        std.sys.Fs.create_dir(slot.path)?
+        board.update_native(.Choose { command: .New }, mut cmds)
+        board.update_native(.Choose { command: .Restart }, mut cmds)
+        let entry = std.sys.Fs.lstat(slot.path)?
+        assert entry.kind == .Dir
+    }
+}
+
+test "native autosave leaves play available when storage cannot be written" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("rook-no-save")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let blocked = temp.join("blocked")?
+        let sentinel: [u8; 1] = [1]
+        std.sys.Fs.write_atomic(blocked, sentinel)?
+
+        let board = bot_board(true)
+        board.game.mode = .Local
+        board.load_save(SaveSlot.in_directory(blocked))
+        assert !board.can_continue()
+        let cmds = ui.Cmds.new<Msg>()
+        autosave_click(mut board, 52, mut cmds)
+        autosave_click(mut board, 36, mut cmds)
+        assert board.game.position.notation() == "1. e4"
+        let original = std.sys.Fs.read(blocked)?
+        assert original.len() == 1
+        assert original[0] == 1
+    }
+}
+
+test "native Black-seat start and resume schedule one fresh computer reply" {
+    let fresh = bot_board(true)
+    let cmds = ui.Cmds.new<Msg>()
+    fresh.update(.Choose { command: .Options }, mut cmds, 0)
+    fresh.update(.Choose { command: .ChooseSide { side: .Black } }, mut cmds, 0)
+    assert fresh.game.human == .Black
+    assert fresh.game.bot_turn()
+    let .Some(.After { msg: opening_reply, .. }) = cmds.pop() else {
+        std.test.fail_msg("Black-seat opening did not schedule a White move")
+        return
+    }
+    assert opening_reply is .Think { ply: 0, .. }
+    assert cmds.is_empty()
+    fresh.update_with_search(opening_reply, mut cmds, 0) { mut _search, _now => true }
+    fresh.update(opening_reply, mut cmds, 0)
+    assert fresh.game.position.ply == 1
+    assert !fresh.game.bot_turn()
+    assert cmds.is_empty()
+
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("rook-resume")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let slot = SaveSlot.in_directory(temp.path())
+        let saved = Game.opening()
+        saved.mode = .Computer
+        saved.human = .Black
+        assert saved.position.play(52, 36)
+        assert saved.position.play(12, 28)
+        seed_slot(slot, saved)?
+
+        let board = bot_board(true)
+        board.load_save(move slot)
+        assert board.can_continue()
+        let old_frame = board.frame_generation
+        let old_search = board.generation
+        let grid = Grid.fit(576.0, 624.0, 1.0)
+        let point = Point { x: 0.0, y: 0.0 }
+        board.update(.Choose { command: .More }, mut cmds, 0)
+        board.update(.Input { action: .DownArrow, point, grid }, mut cmds, 0)
+        board.update(.Input { action: .Confirm, point, grid }, mut cmds, 0)
+        assert !board.can_continue()
+        assert board.game.human == .Black
+        assert board.game.position.ply == 2
+        assert board.game.bot_turn()
+        assert board.frame_generation > old_frame
+        let .Some(.After { msg: .Think { generation, ply: 2 }, .. }) = cmds.pop() else {
+            std.test.fail_msg("resumed game did not schedule a White reply")
+            return
+        }
+        assert generation > old_search
+        assert cmds.is_empty()
+        board.update(.Choose { command: .Continue }, mut cmds, 0)
+        board.update(.Frame { generation: old_frame, ply: 2 }, mut cmds, 0)
+        board.update(.Think { generation: old_search, ply: 2 }, mut cmds, 0)
+        assert cmds.is_empty()
+        assert board.game.position.ply == 2
+        let reply: Msg = .Think { generation, ply: 2 }
+        board.update_with_search(reply, mut cmds, 0) { mut _search, _now => true }
+        board.update(reply, mut cmds, 0)
+        assert board.game.position.ply == 3
+        assert !board.game.bot_turn()
+        assert cmds.is_empty()
+    }
+}

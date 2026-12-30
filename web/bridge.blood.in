@@ -1,9 +1,8 @@
 namespace rook
 
-// One opaque handle owns the game, its replay log and any unfinished reply.
+// One opaque handle owns the game and any unfinished reply.
 priv struct WebGame {
     game: Game
-    played: Vec<Move> = []
     search: Option<Search> = .None
     deadline_ms: f64 = 0.0
 }
@@ -32,6 +31,15 @@ priv fn Panel.web_name(panel: Panel) -> str {
     }
 }
 
+priv fn Game.undo_keep(g: Game) -> Option<u64> {
+    let ply = g.position.ply
+    let first: u64 = if g.mode == .Computer && g.human == .Black { 1 } else { 0 }
+    if ply <= first { return .None }
+    let keep = ply - 1
+    if g.mode == .Computer && keep % 2 != first { keep -= 1 }
+    .Some(keep)
+}
+
 priv fn Game.snapshot(g: Game) -> std.bytes.Bytes {
     let p = g.position
     let w = std.json.Writer.with_capacity(1024)
@@ -58,6 +66,8 @@ priv fn Game.snapshot(g: Game) -> std.bytes.Bytes {
     w.field_bool("over", p.outcome != .Playing)
     w.field_bool("bot", g.bot_turn())
     w.field_str("level", if g.mode == .Local { "Local" } else { g.level.label() })
+    w.field_str("human", if g.mode == .Computer && g.human == .Black { "black" } else { "white" })
+    w.field_bool("undo", g.undo_keep().is_some())
     w.field_array("legal") { mut legal =>
         if p.outcome == .Playing {
             for m in p.layout.moves() {
@@ -90,30 +100,49 @@ pub fn rook_state(handle: u64, mut out: [u8]) -> u32 {
     bytes.len().to_u32()
 }
 
-// Only a new game or a successful commit changes the log. Position.history
-// covers just the reversible portion and cannot reconstruct a whole game.
-priv fn WebGame.record(mut s: WebGame) {
-    let p = s.game.position
-    if p.ply == 0 { s.played.clear() }
-    else if p.ply > s.played.len() {
-        if p.last is .Some(m) { s.played.push(m) }
+@export("rook_save_limit")
+pub fn rook_save_limit() -> u32 {
+    RESUME_MAX_BYTES.to_u32()
+}
+
+// As with rook_state, an undersized buffer receives no partial data.
+@export("rook_save")
+pub fn rook_save(handle: u64, mut out: [u8]) -> u32 {
+    let saved = std.hot.with_box<WebGame, Option<std.bytes.Bytes>>(handle) { s => s.game.save() }
+    let .Some(bytes) = move saved else { return 0 }
+    if bytes.len() <= out.len() { let _ = std.slice.copy_from(mut out, bytes) }
+    bytes.len().to_u32()
+}
+
+@export("rook_validate_save")
+pub fn rook_validate_save(data: [u8]) -> bool {
+    Game.restore(data).is_some()
+}
+
+@export("rook_restore")
+pub fn rook_restore(handle: u64, data: [u8]) -> bool {
+    let loaded = Game.restore(data)
+    let .Some(game) = move loaded else { return false }
+    std.hot.with_box_mut<WebGame, bool>(handle) { mut s =>
+        s.game = move game
+        s.search = .None
+        s.deadline_ms = 0.0
+        true
     }
-    assert s.played.len() == p.ply
 }
 
 priv fn WebGame.command(mut s: WebGame, c: Command) {
     s.search = .None
     s.game.command(c)
-    s.record()
 }
 
 priv fn WebGame.place(mut s: WebGame, origin: u64, target: u64, letter: u32) -> bool {
     if s.game.panel != .Closed || s.game.bot_turn() || !s.game.position.owns(origin) { return false }
-    let promotion: Option<Kind> = .None
+    let promotion: Option<Promotion> = .None
     if letter != 0 {
         if !s.game.position.layout.promotes(origin, target) { return false }
-        for kind in PROMOTIONS {
-            if kind.letter().byte(0).to_u32() == letter { promotion = .Some(kind) }
+        for choice in PROMOTIONS {
+            if choice.kind().letter().byte(0).to_u32() == letter { promotion = .Some(choice) }
         }
         if promotion.is_none() { return false }
     }
@@ -123,9 +152,7 @@ priv fn WebGame.place(mut s: WebGame, origin: u64, target: u64, letter: u32) -> 
         if promotion is .Some(kind) { s.command(.Promote { kind }) }
         return true
     }
-    if s.game.position.ply == ply { return false }
-    s.record()
-    true
+    s.game.position.ply != ply
 }
 
 @export("rook_move")
@@ -165,13 +192,10 @@ pub fn rook_command(handle: u64, id: u32) -> bool {
 pub fn rook_undo(handle: u64) -> bool {
     std.hot.with_box_mut<WebGame, bool>(handle) { mut s =>
         s.command(.Cancel)
-        if s.played.is_empty() { return false }
-        let keep = s.played.len() - 1
-        // With the computer as Black, rewind to White even after a reply.
-        if s.game.mode == .Computer { keep -= keep % 2 }
-        s.played.truncate(keep)
+        let .Some(keep) = s.game.undo_keep() else { return false }
+        let prefix = s.game.position.played.slice(0, keep)
         s.game.position = Position.opening()
-        for m in s.played {
+        for m in prefix {
             let accepted = s.game.position.commit(m)
             assert accepted
         }
@@ -199,7 +223,6 @@ priv fn WebGame.step(mut s: WebGame, now_ms: f64) -> u32 {
     let .Some(reply) = best else { return 0 }
     let played = s.game.bot_move(reply, now_ms / 1000.0)
     assert played
-    s.record()
     2
 }
 

@@ -21,6 +21,7 @@ struct Position {
     quiet: u64 = 0
     history: Vec<Layout>
     scoresheet: Vec<str> = []
+    played: Vec<Move> = []
     check: bool = false
     outcome: Outcome = .Playing
     offered: bool = false
@@ -87,11 +88,12 @@ fn Layout.resets(p: Layout, m: Move) -> bool {
 }
 
 fn Position.play(mut p: Position, origin: u64, target: u64) -> bool {
-    p.commit(Move { origin, target })
+    let .Some(m) = Move.from_indices(origin, target, .None) else { return false }
+    p.commit(m)
 }
 
 fn Position.commit(mut p: Position, m: Move) -> bool
-    ensures { accepted => !accepted || (p.ply == p.scoresheet.len() &&
+    ensures { accepted => !accepted || (p.ply == p.scoresheet.len() && p.ply == p.played.len() &&
         p.history.len() >= 1 && p.history.len() <= 151 && p.quiet <= 150) } {
     if p.outcome != .Playing { return false }
     let .Some(next) = p.layout.after(m) else { return false }
@@ -111,6 +113,7 @@ fn Position.commit(mut p: Position, m: Move) -> bool
     }
     let dots = if piece.side == .White { "." } else { "..." }
     p.scoresheet.push("${(p.ply + 1) / 2}$dots $text")
+    p.played.push(m)
     true
 }
 

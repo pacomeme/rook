@@ -1,4 +1,4 @@
-.PHONY: app run verify harden test capture guard ci ci-native ci-web ci-static oracle differential web web-check web-serve package package-check
+.PHONY: app run verify harden test capture guard ci ci-native ci-web ci-static oracle differential endgame-differential web web-check web-serve package package-check
 
 app:
 	mkdir -p build/Rook.app/Contents/MacOS
@@ -19,7 +19,7 @@ web:
 	node web/build.mjs
 
 web-check: web oracle
-	node --test web/engine.test.mjs
+	node --test web/engine.test.mjs web/engine.fuzz.test.mjs
 
 web-serve: web
 	python3 -m http.server 8080 --bind 127.0.0.1 --directory build/site
@@ -59,5 +59,10 @@ oracle:
 	mkdir -p build
 	python3 verification/oracle.py > build/expected.txt
 
-differential: oracle
+differential: oracle endgame-differential
 	blood run rook.oracle.main --release < build/expected.txt
+
+endgame-differential:
+	mkdir -p build
+	python3 verification/endgame.py > build/endgame-expected.txt
+	blood run rook.endgame_oracle.main --release < build/endgame-expected.txt

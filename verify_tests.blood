@@ -12,12 +12,14 @@ test "generated games preserve kings, rights, counters and rejected state" (seed
             let moves = old.moves()
             if moves.is_empty() { return false }
             let m = moves[t.pick(moves.len())]
-            t.show("from", m.origin)
-            t.show("to", m.target)
+            let origin: u64 = m.origin
+            let target: u64 = m.target
+            t.show("from", origin)
+            t.show("to", target)
             let .Some(piece) = old.cells[m.origin] else { return false }
             let zero = piece.kind == .Pawn || old.cells[m.target].is_some()
             // Inject a wrong-turn move or an invalid square before each real move.
-            let bad = if t.bool() { m.target } else { t.uint_span(64, 255) }
+            let bad: u64 = if t.bool() { m.target } else { t.uint_span(64, 255) }
             if p.play(bad, m.origin) || p.layout != old || p.ply != ply || p.quiet != previous {
                 return false
             }
@@ -84,7 +86,8 @@ struct Actual { p: Position }
 impl verify.Sut<Cycle, Attempt> for Actual {
     fn reset(mut s: Actual) { s.p = Position.opening() }
     fn apply(mut s: Actual, a: Attempt) fails { verify.Refused } {
-        let cycle: [(u64, u64); 4] = [(62, 45), (6, 21), (45, 62), (21, 6)]
+        let cycle = [(Square(62), Square(45)), (Square(6), Square(21)),
+            (Square(45), Square(62)), (Square(21), Square(6))]
         let (origin, target) = cycle[s.p.ply % 4]
         match a {
             .Play => { let _ = s.p.play(origin, target) }

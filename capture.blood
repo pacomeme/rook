@@ -49,7 +49,7 @@ priv fn await_reply(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut bo
     needs { ui.WindowHost, std.sys.Stdio } {
     let before = board.game.position.layout.clone()
     let ply = board.game.position.ply
-    assert before.turn == .Black
+    assert before.turn != board.game.human
     let empty = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
     let events: [ui.engine.HostEvent; 32] = [empty; 32]
     let start = std.perf.now_ns()
@@ -61,7 +61,7 @@ priv fn await_reply(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut bo
         assert window.poll_inputs(50, mut events, mut scene, mut board, ui.OutlineText {})
     }
     assert board.game.position.ply == ply + 1
-    assert board.game.position.layout.turn == .White
+    assert board.game.position.layout.turn == board.game.human
     assert board.game.position.scoresheet.len() == ply + 1
     let .Some(reply) = board.game.position.last else { assert false }
     assert before.after(reply) == .Some(board.game.position.layout.clone())
@@ -87,6 +87,11 @@ priv fn computer_turns(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut
     let title = rook.title_height()
     snapshot(mut window, mut scene, board, "build/computer.png")
     click(mut scene, mut board, 324.0, 468.0)
+    scene.input(mut board, .Down { x: 324.0, y: 324.0 + title })
+    assert board.game.position.ply == 0
+    scene.input(mut board, .Up { x: 252.0, y: 324.0 + title })
+    assert board.game.position.ply == 0
+    assert board.game.selected() == .Some(52)
     click(mut scene, mut board, 324.0, 324.0)
     assert board.game.position.notation() == "1. e4"
     snapshot(mut window, mut scene, board, "build/thinking.png")
@@ -138,17 +143,81 @@ priv fn computer_finish(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mu
     assert board.game.mode == .Computer
 }
 
+priv fn computer_black(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: rook.Board)
+    needs { ui.WindowHost, std.sys.Stdio } {
+    let reduced = board.reduced
+    board.reduced = false
+    scene.input(mut board, .Key { key: .Char { ch: 'p' } })
+    assert board.game.panel == .Options
+    for key in [ui.KeyIn.Up, .Enter] {
+        scene.input(mut board, .Key { key })
+    }
+    assert board.game.level == .Easy
+    scene.input(mut board, .Key { key: .Char { ch: 'p' } })
+    for key in [ui.KeyIn.Up, .Up, .Enter] {
+        scene.input(mut board, .Key { key })
+    }
+    assert board.game.human == .Black
+    assert board.game.bot_turn()
+    await_reply(mut window, mut scene, mut board)
+    snapshot(mut window, mut scene, board, "build/play-as-black.png")
+    click(mut scene, mut board, 252.0, 468.0)
+    assert board.game.selected() == .Some(12)
+    for key in [ui.KeyIn.Tab, .Up, .Up, .Enter] {
+        scene.input(mut board, .Key { key })
+    }
+    assert board.game.position.notation() == "1... e5"
+    await_reply(mut window, mut scene, mut board)
+    board.game = rook.Game.opening()
+    board.game.mode = .Computer
+    board.reduced = reduced
+    scene.invalidate()
+}
+
 priv fn two_players(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: rook.Board)
     needs { ui.WindowHost, std.sys.Stdio } {
+    board.reduced = false
+    let _ = scene.step_host(board, mut window)
+    click(mut scene, mut board, 320.0, 600.0)
+    assert board.editor.is_some()
+    scene.input(mut board, .Key { key: .Right })
+    assert board.preview().set == .Prism
+    settle_tool(mut window, mut scene, mut board)
+    snapshot(mut window, mut scene, board, "build/settings.png")
+    click(mut scene, mut board, 421.0, 320.0)
+    assert board.preview().set == .Atelier
+    snapshot(mut window, mut scene, board, "build/atelier.png")
+    click(mut scene, mut board, 445.0, 413.0)
+    assert !board.preview().coordinates
+    settle_tool(mut window, mut scene, mut board)
+    click(mut scene, mut board, 445.0, 413.0)
+    click(mut scene, mut board, 434.0, 538.0)
+    assert board.display.set == .Atelier
+    board.reduced = true
+    snapshot(mut window, mut scene, board, "build/atelier-board.png")
+    scene.input(mut board, .Key { key: .Char { ch: ',' }, mods: ui.Mods { cmd: true } })
+    assert board.editor.is_some()
+    let _ = scene.step_host(board, mut window)
+    click(mut scene, mut board, 220.0, 538.0)
+    click(mut scene, mut board, 434.0, 538.0)
+    assert board.display == rook.Display {}
     let _ = scene.step_host(board, mut window)
     click(mut scene, mut board, 500.0, 600.0)
     snapshot(mut window, mut scene, board, "build/opponent.png")
     assert board.game.panel == .Options
-    click(mut scene, mut board, 456.0, 539.0)
+    scene.input(mut board, .Key { key: .Down })
+    scene.input(mut board, .Key { key: .Enter })
     assert board.game.level == .Hard
     assert board.game.panel == .Closed
     resize(mut window, mut scene, mut board, rook.MIN_WIDTH, rook.MIN_HEIGHT)
     snapshot(mut window, mut scene, board, "build/computer-minimum.png")
+    click(mut scene, mut board, 230.0, 376.0)
+    assert board.editor.is_some()
+    scene.input(mut board, .Key { key: .Right })
+    snapshot(mut window, mut scene, board, "build/settings-minimum.png")
+    scene.input(mut board, .Key { key: .Escape })
+    assert board.preview() == rook.Display {}
+    let _ = scene.step_host(board, mut window)
     click(mut scene, mut board, 198.0, 286.0)
     click(mut scene, mut board, 198.0, 198.0)
     assert board.game.position.notation() == "1. e4"
@@ -163,8 +232,8 @@ priv fn two_players(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut bo
     assert board.game.panel == .Options
     assert board.search.is_none()
     snapshot(mut window, mut scene, board, "build/options-minimum.png")
-    // Down wraps from Hard to Two players.
-    scene.input(mut board, .Key { key: .Down })
+    // Up passes Normal and Easy to reach Two players.
+    for _ in 0..3 { scene.input(mut board, .Key { key: .Up }) }
     scene.input(mut board, .Key { key: .Enter })
     assert board.game.panel is .ConfirmMode { mode: .Local, .. }
     snapshot(mut window, mut scene, board, "build/switch-minimum.png")
@@ -175,6 +244,23 @@ priv fn two_players(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut bo
     assert board.game.panel == .Closed
     resize(mut window, mut scene, mut board, rook.WIDTH, rook.HEIGHT)
     board.reduced = false
+}
+
+// Drive the reveal and switch through real display ticks; neither should keep
+// the scene rendering after the tool has settled.
+priv fn settle_tool(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: rook.Board) needs { ui.WindowHost } {
+    let empty = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
+    let events: [ui.engine.HostEvent; 32] = [empty; 32]
+    for i in 0..60 {
+        let frame = scene.step_host(board, mut window)
+        let _ = window.present(mut scene, frame, scene.wants_frame())
+        if !scene.wants_frame() {
+            assert i > 0
+            return
+        }
+        assert window.poll_inputs(50, mut events, mut scene, mut board, ui.OutlineText {})
+    }
+    assert false
 }
 
 priv fn rules(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: rook.Board) needs { ui.WindowHost } {
@@ -232,6 +318,25 @@ priv fn rules(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: r
     snapshot(mut window, mut scene, board, "build/claimed.png")
 }
 
+priv fn continue_game(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: rook.Board)
+    needs { ui.WindowHost } {
+    let saved = rook.Game.opening()
+    assert saved.position.play(52, 36)
+    board.game = rook.Game.opening()
+    board.game.mode = .Computer
+    board.pending_resume = .Some(move saved)
+    scene.invalidate()
+    let _ = scene.step_host(board, mut window)
+    click(mut scene, mut board, 392.0, 600.0)
+    assert board.game.panel == .More
+    assert board.game.resume_available
+    snapshot(mut window, mut scene, board, "build/continue.png")
+    click(mut scene, mut board, 392.0, 463.0)
+    assert board.game.panel == .Closed
+    assert board.game.mode == .Local
+    assert board.game.position.notation() == "1. e4"
+}
+
 pub fn main() -> u8 {
     provide { ui.WindowHost, std.sys.SystemStdio } {
         let title = rook.title_height()
@@ -242,6 +347,7 @@ pub fn main() -> u8 {
         let scene = ui.Scene.open<rook.Msg>(rook.CAPACITY, rook.WIDTH, rook.HEIGHT + title)
         computer_turns(mut window, mut scene, mut board)
         computer_finish(mut window, mut scene, mut board)
+        computer_black(mut window, mut scene, mut board)
         two_players(mut window, mut scene, mut board)
         snapshot(mut window, mut scene, board, "build/opening.png")
         click(mut scene, mut board, 324.0, 468.0)
@@ -286,6 +392,7 @@ pub fn main() -> u8 {
         assert board.game.position.notation() == "2. Nc3"
         snapshot(mut window, mut scene, board, "build/knight.png")
         rules(mut window, mut scene, mut board)
+        continue_game(mut window, mut scene, mut board)
         0
     }
 }

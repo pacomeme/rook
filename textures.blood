@@ -19,12 +19,14 @@ fn Pieces.load(mut window: ui.Window, scale: f64) -> Option<Pieces> needs { ui.W
     // Blood UI's Metal images have no mipmaps. Sample at 2× the default
     // physical piece size to retain diagonal edges on both 1× and 2× screens.
     let density: u64 = if scale > 1.0 { 2 } else { 1 }
-    let pieces: Vec<(ui.ImageId, ui.ImageId)> = Vec.with_capacity(12)
-    for side in [Side.White, .Black] {
-        for kind in KINDS {
-            let .Some(regular) = texture(mut window, graphite(kind, side, false), 128 * density) else { return .None }
-            let .Some(compact) = texture(mut window, graphite(kind, side, true), 78 * density) else { return .None }
-            pieces.push((regular, compact))
+    let pieces: Vec<(ui.ImageId, ui.ImageId)> = Vec.with_capacity(SETS.len() * 12)
+    for set in SETS {
+        for side in [Side.White, .Black] {
+            for kind in KINDS {
+                let .Some(regular) = texture(mut window, set.art(kind, side, false), 128 * density) else { return .None }
+                let .Some(compact) = texture(mut window, set.art(kind, side, true), 78 * density) else { return .None }
+                pieces.push((regular, compact))
+            }
         }
     }
     let .Some(white) = texture(mut window, seat(true), 48) else { return .None }
@@ -33,7 +35,7 @@ fn Pieces.load(mut window: ui.Window, scale: f64) -> Option<Pieces> needs { ui.W
     .Some(Pieces { pieces: move pieces, white, black, vacant })
 }
 
-fn Pieces.image(images: Pieces, piece: Piece, size: f64) -> ui.ImageId {
+fn Pieces.image(images: Pieces, piece: Piece, size: f64, set: ChessSet) -> ui.ImageId {
     let base: u64 = if piece.side == .White { 0 } else { 6 }
     let index: u64 = match piece.kind {
         .Pawn => 0
@@ -43,6 +45,6 @@ fn Pieces.image(images: Pieces, piece: Piece, size: f64) -> ui.ImageId {
         .Queen => 4
         .King => 5
     }
-    let pair = images.pieces[base + index]
+    let pair = images.pieces[12 * set.index() + base + index]
     if size < 44.0 { pair.1 } else { pair.0 }
 }

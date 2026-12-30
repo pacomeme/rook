@@ -42,6 +42,6 @@ fn Layout.algebraic(p: Layout, m: Move, piece: Piece) -> str {
     }
     if capture { s.push("x") }
     s.push("${file_name(b)}${8 - b / 8}")
-    if m.promotion is .Some(kind) { s.push("=${kind.letter()}") }
+    if m.promotion is .Some(promotion) { s.push("=${promotion.kind().letter()}") }
     s
 }

@@ -135,14 +135,13 @@ test "promotion requires exactly one legal choice and commits atomically" {
     let p = diagram("1r2k3/P7/8/8/8/8/7p/4K3", .White)
     let g = Position.start(p)
     assert !g.play(8, 1)
-    for k in [Kind.King, .Pawn] {
-        assert !g.commit(Move { origin: 8, target: 1, promotion: .Some(k) })
-    }
+    let opening = Position.opening()
+    assert !opening.commit(Move { origin: 52, target: 36, promotion: .Some(.Queen) })
     assert g.layout == p
     for k in PROMOTIONS {
         let q = Position.start(p)
         assert q.commit(Move { origin: 8, target: 1, promotion: .Some(k) })
-        assert q.layout.cells[1] == .Some(Piece { side: .White, kind: k })
+        assert q.layout.cells[1] == .Some(Piece { side: .White, kind: k.kind() })
         if k == .Rook { assert q.notation() == "1. axb8=R+" }
     }
     assert g.commit(Move { origin: 8, target: 0, promotion: .Some(.Knight) })

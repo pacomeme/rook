@@ -4,10 +4,12 @@ test "draw and hit edges agree at minimum, default and fractional cell sizes" {
     for grid in [Grid.fit(352.0, 400.0, 1.0), Grid.fit(576.0, 624.0, 2.0),
                  Grid.fit(697.0, 501.0, 2.0), Grid.fit(481.0, 731.0, 1.0)] {
         for i in 0..64 {
-            assert grid.hit(grid.center(i)) == .Some(i)
             let x = grid.x + grid.edge(i % 8)
             let y = grid.y + grid.edge(i / 8)
-            assert grid.hit(Point { x, y }) == .Some(i)
+            for point in [grid.center(i), Point { x, y }] {
+                let .Some(hit) = grid.hit(point) else { assert false; return }
+                assert hit == i
+            }
         }
         assert grid.hit(Point { x: grid.x - 0.1, y: grid.y }).is_none()
         assert grid.hit(Point { x: grid.x, y: grid.y + grid.side }).is_none()
@@ -17,12 +19,16 @@ test "draw and hit edges agree at minimum, default and fractional cell sizes" {
 test "click e4, interrupt the glide and drag e5" {
     let g = Game.opening()
     let grid = Grid.fit(576.0, 624.0, 2.0)
-    let clicks: [u64; 2] = [52, 36]
-    for i in clicks {
-        g.input(.Down, grid, grid.center(i), 1.0)
-        g.input(.Up, grid, grid.center(i), 1.0)
-    }
+    g.input(.Down, grid, grid.center(52), 0.5)
+    assert g.selected() == .Some(52)
+    g.input(.Up, grid, grid.center(52), 0.6)
+    g.input(.Down, grid, grid.center(36), 0.7)
+    assert g.selected() == .Some(52)
+    assert g.position.ply == 0
+    assert g.glide.is_none()
+    g.input(.Up, grid, grid.center(36), 1.0)
     assert g.position.notation() == "1. e4"
+    assert g.glide == .Some(1.0)
     assert g.progress(1.055, false) > 0.7
     g.input(.Down, grid, grid.center(12), 1.06)
     assert g.glide.is_none()
@@ -31,6 +37,26 @@ test "click e4, interrupt the glide and drag e5" {
     assert g.position.notation() == "1... e5"
     assert g.selected().is_none()
     assert g.glide.is_none()
+}
+
+test "releasing a click elsewhere cancels the destination and keeps the piece selected" {
+    let grid = Grid.fit(576.0, 624.0, 2.0)
+    let g = Game.opening()
+    g.input(.Down, grid, grid.center(52), 0.0)
+    g.input(.Up, grid, grid.center(52), 0.0)
+    let target = grid.center(36)
+    for point in [grid.center(44), Point { x: 324.0, y: 600.0 }] {
+        g.input(.Down, grid, target, 0.0)
+        g.input(.Drag, grid, point, 0.0)
+        g.input(.Up, grid, point, 0.0)
+        g.input(.Up, grid, target, 0.0)
+        assert g.position.ply == 0
+        assert g.selected() == .Some(52)
+        assert g.glide.is_none()
+    }
+    g.input(.Down, grid, target, 0.0)
+    g.input(.Up, grid, target, 0.0)
+    assert g.position.notation() == "1. e4"
 }
 
 test "illegal and outside drops retain targets, Escape cancels even on late release" {
@@ -47,7 +73,10 @@ test "illegal and outside drops retain targets, Escape cancels even on late rele
     for action in [Action.Drag, .Cancel, .Up] {
         g.input(action, grid, grid.center(36), 0.0)
     }
+    g.place(64, 36, .Some(0.0))
+    g.place(52, std.u64.MAX, .Some(0.0))
     assert g.selected().is_none()
+    assert g.panel == .Closed
     assert g.position.ply == 0
 }
 
@@ -74,6 +103,83 @@ test "square descriptions track selection and available targets" {
     assert square_description(g, 28) == "e5, empty"
     g.input(.Cancel, grid, grid.center(52), 0.0)
     assert square_description(g, 36) == "e4, empty"
+}
+
+test "only the checked king is described as in check or checkmated" {
+    let g = Game { position: Position.start(diagram("4k3/8/8/8/8/8/8/K3R3", .Black)) }
+    assert square_description(g, 4) == "e8, Black king, in check"
+    assert square_description(g, 56) == "a1, White king"
+    assert square_description(g, 60) == "e1, White rook"
+    assert g.position.play(4, 3)
+    assert square_description(g, 3) == "d8, Black king"
+
+    g.position = Position.opening()
+    for pair in [(53u64, 45u64), (12, 28), (54, 38), (3, 39)] {
+        assert g.position.play(pair.0, pair.1)
+    }
+    assert g.position.outcome == .Won { side: .Black, reason: .Mate }
+    assert square_description(g, 60) == "e1, White king, checkmated"
+    assert square_description(g, 4) == "e8, Black king"
+}
+
+test "settings preserve the selected square and keyboard cursor while changing hints" {
+    let board = bot_board(false)
+    let cmds = ui.Cmds.new<Msg>()
+    let grid = Grid.fit(576.0, 624.0, 1.0)
+    let point = grid.center(52)
+    for action in [Action.Tab, .Confirm, .UpArrow] {
+        board.update(.Input { action, grid, point }, mut cmds, 0)
+    }
+    assert board.game.selected() == .Some(52)
+    assert board.game.focus == .Some(44)
+    board.update(.Settings { control: .Open }, mut cmds, 0)
+    assert board.game.selected() == .Some(52)
+    assert board.game.focus.is_none()
+    for control in [Setting.Hints, .Animate, .Done] {
+        board.update(.Settings { control }, mut cmds, 0)
+    }
+    assert board.game.focus == .Some(44)
+    assert board.game.selected() == .Some(52)
+    assert !board.display.hints
+    board.update(.Input { action: .Confirm, grid, point }, mut cmds, 0)
+    assert board.game.position.notation() == "1. e3"
+    assert board.game.glide.is_none()
+}
+
+test "native click promotion waits for release and survives focus entering its choices" {
+    let game = Game { position: Position.start(diagram("4k3/P7/8/8/8/8/8/4K3", .White)) }
+    let none = ui.ImageId.none()
+    let board = Board {
+        game: move game,
+        images: Pieces { pieces: Vec.filled(12, (none, none)), white: none, black: none, vacant: none },
+        scale: 1.0,
+        reduced: true
+    }
+    let title = title_height()
+    let scene = ui.Scene.open<Msg>(CAPACITY, WIDTH, HEIGHT + title)
+    let window = ui.Window.headless(.Dark)
+    let _ = scene.step_outline(board, mut window, ui.OutlineText {})
+    let interrupts: [Option<ui.Input>; 3] = [.Some(.Cancel), .Some(.Key { key: .Escape }), .None]
+    for interrupt in interrupts {
+        scene.input(mut board, .Down { x: 36.0, y: 108.0 + title })
+        scene.input(mut board, .Up { x: 36.0, y: 108.0 + title })
+        scene.input(mut board, .Down { x: 36.0, y: 36.0 + title })
+        assert board.game.panel == .Closed
+        assert board.game.selected() == .Some(8)
+        let _ = scene.step_outline(board, mut window, ui.OutlineText {})
+        if interrupt is .Some(event) { scene.input(mut board, event) }
+        scene.input(mut board, .Up { x: 36.0, y: 36.0 + title })
+        let expected: Panel = if interrupt.is_some() { .Closed } else { .Promotion { origin: 8, target: 0 } }
+        assert board.game.panel == expected
+        assert board.game.selected().is_none()
+        assert board.game.position.ply == 0
+        let _ = scene.step_outline(board, mut window, ui.OutlineText {})
+    }
+    scene.input(mut board, .Down { x: 120.0, y: 243.0 + title })
+    assert board.game.panel == .Promotion { origin: 8, target: 0 }
+    scene.input(mut board, .Up { x: 120.0, y: 243.0 + title })
+    assert board.game.position.notation() == "1. a8=N"
+    assert board.game.panel == .Closed
 }
 
 test "keyboard underpromotion can be cancelled and chosen without a partial move" {
@@ -175,7 +281,7 @@ test "play options work by keyboard and mode changes confirm over active play" {
     assert g.panel == .Options
     g.input(.Left, grid, point, 0.0)
     g.input(.Confirm, grid, point, 0.0)
-    assert g.panel == .ConfirmMode { mode: .Computer, level: .Hard }
+    assert g.panel == .ConfirmMode { mode: .Computer, level: .Hard, human: .White }
     g.input(.Cancel, grid, point, 0.0)
     g.command(.ConfirmMode)
     assert g.mode == .Local

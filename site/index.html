@@ -62,8 +62,8 @@
       </button>
     </form>
     <h2 id="help-title">How to play</h2>
-    <p>You play White. Drag a piece or select it and then its destination. Try moving the pawn on e2 to e4.</p>
-    <p>Choose <strong>CPU · Normal</strong> to change difficulty or select <strong>Two players</strong> to share this board. Open <strong>More (…)</strong> to undo a move, flip the board or review the game.</p>
+    <p>You start as White. Drag a piece or select it and then its destination. Try moving the pawn on e2 to e4.</p>
+    <p>Choose <strong>CPU · Normal</strong> to change difficulty, play as Black or select <strong>Two players</strong>. Open <strong>More (…)</strong> to undo a move, flip the board or review the game.</p>
     <h3>Keyboard</h3>
     <dl>
       <dt>Focus the board</dt><dd><kbd>Tab</kbd></dd>
@@ -71,10 +71,25 @@
       <dt>Select or move</dt><dd><kbd>Space</kbd> or <kbd>Enter</kbd></dd>
       <dt>Cancel</dt><dd><kbd>Esc</kbd></dd>
       <dt>Play options</dt><dd><kbd>P</kbd></dd>
+      <dt>Settings</dt><dd><kbd>,</kbd></dd>
       <dt>More</dt><dd><kbd>M</kbd></dd>
     </dl>
-    <p>Rook’s chess engine runs on this device. Each time you open the page, you start a fresh game.</p>
+    <p>Rook’s chess engine runs on this device. Open More to continue a saved browser game. Use Save game and Open game to keep a portable <code>.rook</code> file, including when you play offline.</p>
     <a href="https://blood-lang.org/" target="_blank" rel="noopener noreferrer">Written in Blood ↗</a>
+  </dialog>
+  <dialog id="open-game" aria-labelledby="open-game-title" aria-describedby="open-game-note">
+    <form method="dialog">
+      <button class="tool" aria-label="Cancel" autofocus>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+    </form>
+    <h2 id="open-game-title">Open game</h2>
+    <p id="open-game-note"></p>
+    <label id="game-file-label">Rook game file
+      <input id="game-file" type="file" accept=".rook">
+    </label>
+    <p id="game-file-error" role="alert"></p>
+    <button class="tool" id="load-game" type="button">Open game</button>
   </dialog>
   <dialog id="downloads" aria-labelledby="download-title">
     <form method="dialog">
