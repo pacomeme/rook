@@ -1,0 +1,242 @@
+"""Package the Linux desktop build with the matching wgpu-native library."""
+
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import urllib.request
+import zipfile
+from pathlib import Path
+
+from common import (
+    NOTICE,
+    PACKAGING,
+    ROOT,
+    build_executable,
+    check_payload,
+    require,
+    run,
+    tool,
+)
+
+
+def fetch_tools(directory):
+    pins = json.loads((PACKAGING / "linux-tools.json").read_bytes())
+    directory.mkdir()
+    for name, (url, digest) in pins.items():
+        print(f"Fetching {name}", flush=True)
+        limit = 32 * 1024 * 1024
+        with urllib.request.urlopen(url, timeout=90) as response:
+            contents = response.read(limit + 1)
+        require(len(contents) <= limit, f"{name} exceeds the download size limit")
+        require(
+            hashlib.sha256(contents).hexdigest() == digest,
+            f"SHA-256 mismatch: {name} ({url})",
+        )
+        (directory / name).write_bytes(contents)
+
+
+def toolchain(directory, clang, env):
+    with zipfile.ZipFile(directory / "wgpu.zip") as archive:
+        # Rook uses the headers and the shared library, not the static archive.
+        for name in (
+            "include/webgpu/webgpu.h",
+            "include/webgpu/wgpu.h",
+            "lib/libwgpu_native.so",
+        ):
+            archive.extract(name, directory)
+    wrapper = directory / "bin" / "rook-clang"
+    wrapper.parent.mkdir()
+    flags = [
+        "-DUI_LINUX_HAS_WGPU=1",
+        "-DUI_LINUX_HAS_SHELL=1",
+        "-DUI_LINUX_HAS_TEXT=1",
+        "-DUI_LINUX_HAS_XRANDR=1",
+        f"-I{directory / 'include'}",
+        f"-L{directory / 'lib'}",
+    ]
+    flags.extend(
+        shlex.split(run("pkg-config", "--cflags", "gio-2.0", env=env, capture=True))
+    )
+    # Blood clears CPATH and C_INCLUDE_PATH when compiling native packages.
+    wrapper.write_text(
+        f'#!/bin/sh\nexec {shlex.join([str(clang), *flags])} "$@"\n', encoding="utf-8"
+    )
+    wrapper.chmod(0o755)
+    return {**env, "BLOOD_CC": str(wrapper)}
+
+
+def validate_runtime(executable, library, env):
+    for path in (executable, library):
+        with path.open("rb") as stream:
+            header = stream.read(20)
+        require(
+            header[:6] == b"\x7fELF\x02\x01" and header[18:20] == b"\x3e\x00",
+            f"expected an x64 ELF binary: {path}",
+        )
+    rpath = "$ORIGIN/../lib/rook"
+    run("patchelf", "--set-rpath", rpath, executable)
+    require(
+        run("patchelf", "--print-rpath", executable, capture=True).strip() == rpath,
+        "wrong Linux runtime search path",
+    )
+    dependencies = run(
+        "patchelf", "--print-needed", executable, capture=True
+    ).splitlines()
+    required = {
+        library.name,
+        "libwayland-client.so.0",
+        "libxcb.so.1",
+        "libxcb-randr.so.0",
+        "libxkbcommon.so.0",
+        "libharfbuzz.so.0",
+        "libfontconfig.so.1",
+        "libfreetype.so.6",
+        "libgio-2.0.so.0",
+        "libgobject-2.0.so.0",
+    }
+    missing = sorted(required.difference(dependencies))
+    require(
+        not missing,
+        f"Rook's desktop or GPU dependencies are missing from ELF: {', '.join(missing)}",
+    )
+    loader_env = {key: value for key, value in env.items() if not key.startswith("LD_")}
+    linked = run("ldd", executable, env=loader_env, capture=True)
+    resolved = re.search(r"(?m)^\s*libwgpu_native\.so => (.+) \(0x[0-9a-f]+\)$", linked)
+    require(
+        "not found" not in linked
+        and resolved
+        and Path(resolved[1]).resolve() == library.resolve(),
+        f"Linux runtime could not load the bundled GPU library and its dependencies:\n{linked}",
+    )
+
+
+def debian_dependencies(stage, executable, library):
+    debian = stage / "debian"
+    debian.mkdir()
+    (debian / "control").write_text(
+        "Source: rook\n\nPackage: rook\nArchitecture: amd64\n", encoding="ascii"
+    )
+    result = run(
+        "dpkg-shlibdeps",
+        "-O",
+        f"-l{library.parent}",
+        executable,
+        library,
+        cwd=stage,
+        capture=True,
+    ).strip()
+    prefix = "shlibs:Depends="
+    require(
+        result.startswith(prefix) and "libc6" in result,
+        f"unexpected dpkg-shlibdeps output: {result}",
+    )
+    return result.removeprefix(prefix)
+
+
+def build_deb(stage, appdir, artifact, version, depends):
+    control = appdir / "DEBIAN" / "control"
+    control.parent.mkdir()
+    control.write_text(
+        f"Package: rook\nVersion: {version}\nArchitecture: amd64\n"
+        "Maintainer: Rook contributors\nSection: games\nPriority: optional\n"
+        f"Depends: {depends}, libvulkan1\nRecommends: mesa-vulkan-drivers\n"
+        "Suggests: gsettings-desktop-schemas\n"
+        "Description: Rook desktop chessboard\n Play a local game or play against the computer.\n",
+        encoding="ascii",
+    )
+    run("dpkg-deb", "--root-owner-group", "--build", appdir, artifact)
+    fields = run(
+        "dpkg-deb",
+        "--field",
+        artifact,
+        "Package",
+        "Architecture",
+        "Version",
+        capture=True,
+    )
+    require(
+        set(fields.splitlines())
+        == {"Package: rook", "Architecture: amd64", f"Version: {version}"},
+        f"unexpected Debian package metadata:\n{fields}",
+    )
+    extracted = stage / "extracted-deb"
+    run("dpkg-deb", "--extract", artifact, extracted)
+    check_payload(appdir / "usr", extracted / "usr")
+    shutil.rmtree(control.parent)
+
+
+def build_appimage(stage, appdir, tools, artifact, version, env):
+    apprun = appdir / "AppRun"
+    shutil.copyfile(PACKAGING / apprun.name, apprun)
+    apprun.chmod(0o755)
+    (appdir / "rook.desktop").symlink_to("usr/share/applications/rook.desktop")
+    (appdir / "rook.svg").symlink_to("usr/share/icons/hicolor/scalable/apps/rook.svg")
+    shutil.copyfile(
+        tools / "appimage-runtime.LICENSE",
+        appdir / "usr/share/doc/rook/appimage-runtime.LICENSE",
+    )
+
+    appimagetool = tools / "appimagetool.AppImage"
+    appimagetool.chmod(0o755)
+    image_env = {
+        **env,
+        "ARCH": "x86_64",
+        "VERSION": version,
+        "APPIMAGE_EXTRACT_AND_RUN": "1",
+    }
+    run(
+        appimagetool,
+        "--no-appstream",
+        "--runtime-file",
+        tools / "appimage-runtime",
+        appdir,
+        artifact,
+        env=image_env,
+    )
+    require(os.access(artifact, os.X_OK), "AppImage is not executable")
+    run(artifact, "--appimage-extract", cwd=stage, capture=True)
+    check_payload(appdir, stage / "squashfs-root")
+
+
+def linux(stage, output, names, version, env):
+    for name in (
+        "patchelf",
+        "dpkg-deb",
+        "dpkg-shlibdeps",
+        "ldd",
+        "desktop-file-validate",
+        "pkg-config",
+    ):
+        tool(name)
+    clang = tool(env.get("BLOOD_CC") or "clang")
+    tools = stage / "tools"
+    fetch_tools(tools)
+    appdir = stage / "Rook.AppDir"
+    executable = appdir / "usr/bin/rook"
+    build_executable(executable, toolchain(tools, clang, env))
+
+    library = appdir / "usr/lib/rook/libwgpu_native.so"
+    library.parent.mkdir(parents=True)
+    shutil.copyfile(tools / "lib" / library.name, library)
+    validate_runtime(executable, library, env)
+
+    docs = appdir / "usr/share/doc/rook"
+    docs.mkdir(parents=True)
+    shutil.copyfile(ROOT / NOTICE, docs / NOTICE)
+    for name in ("wgpu-native.LICENSE.APACHE", "wgpu-native.LICENSE.MIT"):
+        shutil.copyfile(tools / name, docs / name)
+    (docs / "VERSION").write_text(f"{version}\n", encoding="ascii")
+    desktop_file = appdir / "usr/share/applications/rook.desktop"
+    icon = appdir / "usr/share/icons/hicolor/scalable/apps/rook.svg"
+    for path in (desktop_file, icon):
+        path.parent.mkdir(parents=True)
+        shutil.copyfile(PACKAGING / path.name, path)
+    run("desktop-file-validate", desktop_file)
+
+    appimage, deb = (output / name for name in names)
+    depends = debian_dependencies(stage, executable, library)
+    build_deb(stage, appdir, deb, version, depends)
+    build_appimage(stage, appdir, tools, appimage, version, env)

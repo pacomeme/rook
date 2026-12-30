@@ -1,4 +1,4 @@
-.PHONY: app run verify harden oracle differential web web-check web-serve
+.PHONY: app run verify harden oracle differential web web-check web-serve package package-check
 
 app:
 	mkdir -p build/Rook.app/Contents/MacOS
@@ -8,6 +8,12 @@ app:
 
 run: app
 	open build/Rook.app
+
+package:
+	python3 packaging/build.py
+
+package-check:
+	python3 -B -m unittest discover -s packaging
 
 web:
 	node web/build.mjs

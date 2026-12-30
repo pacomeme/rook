@@ -1,0 +1,94 @@
+"""Exercise the host, version and output contracts without native toolchains."""
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+from common import PackageError, check_payload
+
+from build import ARTIFACTS, deliver, host_target, package_version, pe_header
+
+
+class PackageTests(unittest.TestCase):
+    def test_supported_hosts_are_native(self):
+        self.assertEqual(host_target("Darwin", "arm64"), "macOS")
+        self.assertEqual(host_target("Windows", "AMD64"), "Windows")
+        self.assertEqual(host_target("Linux", "x86_64"), "Linux")
+        for system, architecture in (
+            ("Darwin", "x86_64"),
+            ("Windows", "ARM64"),
+            ("Linux", "aarch64"),
+        ):
+            with (
+                self.subTest(system=system, architecture=architecture),
+                self.assertRaises(PackageError),
+            ):
+                host_target(system, architecture)
+
+    def test_version_must_be_present_once_and_usable_by_all_packagers(self):
+        self.assertEqual(package_version('Package {\n  version: "1.2.3"\n}'), "1.2.3")
+        for manifest in (
+            "",
+            'version: "01.2.3"',
+            'version: "1.2.3-dev"',
+            'version: "1.2.3"\nversion: "4.5.6"',
+        ):
+            with self.subTest(manifest=manifest), self.assertRaises(PackageError):
+                package_version(manifest)
+
+    def test_delivery_leaves_only_current_host_artifacts(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            stage, dist = Path(scratch) / "staged", Path(scratch) / "dist"
+            stage.mkdir()
+            dist.mkdir()
+            for name in ARTIFACTS["Windows"]:
+                (stage / name).write_bytes(b"new package")
+            (dist / ARTIFACTS["macOS"][0]).write_bytes(b"previous host")
+            deliver(stage, dist, ARTIFACTS["Windows"])
+            self.assertCountEqual(
+                [path.name for path in dist.iterdir()], ARTIFACTS["Windows"]
+            )
+            self.assertTrue(
+                all(path.read_bytes() == b"new package" for path in dist.iterdir())
+            )
+
+    def test_delivery_refuses_empty_artifacts_and_preserves_previous_output(self):
+        name = ARTIFACTS["macOS"][0]
+        with tempfile.TemporaryDirectory() as scratch:
+            stage, dist = Path(scratch) / "staged", Path(scratch) / "dist"
+            stage.mkdir()
+            dist.mkdir()
+            (stage / name).touch()
+            (dist / name).write_bytes(b"previous build")
+            with self.assertRaisesRegex(PackageError, "missing or empty"):
+                deliver(stage, dist, (name,))
+            self.assertEqual((dist / name).read_bytes(), b"previous build")
+
+    def test_payload_verification_checks_bytes_and_permissions(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            source, extracted = Path(scratch) / "source", Path(scratch) / "extracted"
+            source.mkdir()
+            extracted.mkdir()
+            (source / "rook").write_bytes(b"binary")
+            (extracted / "rook").write_bytes(b"binary")
+            check_payload(source, extracted)
+            if os.name != "nt":
+                (source / "rook").chmod(0o755)
+                with self.assertRaisesRegex(PackageError, "lost executable bit"):
+                    check_payload(source, extracted)
+            (extracted / "rook").write_bytes(b"broken")
+            with self.assertRaisesRegex(PackageError, "missing or changed file"):
+                check_payload(source, extracted)
+
+    def test_windows_validation_uses_pe_machine_and_subsystem(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            executable = Path(scratch) / "Rook.exe"
+            dos = b"MZ" + bytes(58) + b"\x40\x00\x00\x00"
+            pe = b"PE\0\0\x64\x86" + bytes(18)
+            optional = bytes(68) + b"\x02\x00"
+            executable.write_bytes(dos + pe + optional)
+            self.assertEqual(pe_header(executable), (0x8664, 2))
+            executable.write_bytes(dos + pe)
+            with self.assertRaisesRegex(PackageError, "invalid Windows PE header"):
+                pe_header(executable)

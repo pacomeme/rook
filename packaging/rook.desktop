@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Rook
+Comment=Play chess
+Exec=rook
+Icon=rook
+Terminal=false
+StartupWMClass=Rook
+Categories=Game;BoardGame;
