@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createEngine } from '../site/engine.mjs';
+import { packages } from './downloads.mjs';
 
 const bytes = readFileSync('build/rook.wasm');
 
@@ -22,6 +23,21 @@ test('the page contains the tested engine and needs no Wasm imports', () => {
   assert.ok(page.includes(readFileSync('LICENSE', 'utf8').trim()));
   assert.equal(page, readFileSync('build/Rook.html', 'utf8'));
   assert.doesNotMatch(page, /<script[^>]*\bsrc=|rel="stylesheet"/i);
+});
+
+test('Pages links directly to every latest desktop package, even without JavaScript', () => {
+  const home = readFileSync('build/site/index.html', 'utf8').split('<script>')[0];
+  const prefix = 'https://github.com/pacomeme/rook/releases/latest/download/';
+  const links = [...home.matchAll(/href="([^"]+)"/g)].map(match => match[1]);
+  assert.deepEqual(links.filter(url => url.startsWith(prefix)).sort(),
+    [...Object.keys(packages), 'manifest.json'].map(name => prefix + name).sort());
+  for (const [platform, file] of Object.entries({
+    macos: 'Rook-macos-arm64.dmg', windows: 'Rook-windows-x64.exe', linux: 'Rook-linux-x64.AppImage',
+  })) {
+    const row = home.split(`data-platform="${platform}"`)[1]?.split('</div>')[0];
+    assert.equal(row?.match(/href="([^"]+)"/)?.[1], prefix + file);
+  }
+  assert.ok(!readFileSync('build/Rook.html', 'utf8').includes(prefix));
 });
 
 test('Pages offers browser play and desktop builds without an HTML download', () => {

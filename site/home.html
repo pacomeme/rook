@@ -6,7 +6,7 @@
         <path fill="#101113" d="M10 25H54L51 28H13ZM12 49H52L56 52H8Z"/>
       </svg>Rook
     </a>
-    <a href="#desktop">Desktop</a>
+    <a href="#desktop">Downloads</a>
     <a href="https://github.com/pacomeme/rook" target="_blank" rel="noopener">GitHub ↗</a>
   </nav>
   <div class="intro">
@@ -14,11 +14,15 @@
     <h1>Chess without the cloud<span>.</span></h1>
     <p>A native chess app for macOS, Windows and Linux. Play the computer or share the board with a friend.</p>
     <div class="actions">
-      <a class="play" href="#play">Play in browser
+      <a id="get-rook" href="#desktop">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
+        <span>Desktop downloads</span>
+      </a>
+      <a class="primary" href="#play">Play in browser
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h17m-7-7 7 7-7 7"/></svg>
       </a>
-      <div>Free · No account needed<br><a href="#desktop">Build for desktop</a></div>
     </div>
+    <div class="download-info"><span>Free · No account needed</span><a href="#desktop" hidden>All downloads &amp; install help</a></div>
   </div>
   <div id="play">
     <a class="back" href="#rook">← Back to Rook</a>
@@ -53,14 +57,32 @@
     </div>
   </section>
   <section id="desktop">
-    <h2>Rook for desktop</h2>
-    <p id="build-note">Build from source or check <a href="https://github.com/pacomeme/rook/releases">GitHub Releases</a> for published downloads.</p>
+    <h2>Download Rook<span>.</span></h2>
+    <p id="build-note">Choose a package from the <a href="https://github.com/pacomeme/rook/releases/latest" target="_blank" rel="noopener">latest release ↗</a>. Play offline for free.</p>
     <dl>
-      <div><dt>macOS</dt><dd>macOS 15+ · Apple silicon</dd><dd>Disk image (.dmg)</dd></div>
-      <div><dt>Windows</dt><dd>Windows 10 or 11 · x64</dd><dd>Installer or portable ZIP</dd></div>
-      <div><dt>Linux</dt><dd>Debian or Ubuntu · x64</dd><dd>AppImage or .deb</dd></div>
+      <div data-platform="macos">
+        <dt>macOS</dt><dd>macOS 15+ · Apple silicon</dd>
+        <dd><a href="https://github.com/pacomeme/rook/releases/latest/download/Rook-macos-arm64.dmg">Disk image (.dmg)</a></dd>
+        <dd>Open the DMG and drag Rook to Applications. The app is unnotarized, so macOS may block it.
+          <a href="https://support.apple.com/en-us/102445" target="_blank" rel="noopener">Apple’s security guide ↗</a></dd>
+      </div>
+      <div data-platform="windows">
+        <dt>Windows</dt><dd>Windows 10 or 11 · x64</dd>
+        <dd><a href="https://github.com/pacomeme/rook/releases/latest/download/Rook-windows-x64.exe">Installer (.exe)</a>
+          <a href="https://github.com/pacomeme/rook/releases/latest/download/Rook-windows-x64.zip">Portable ZIP</a></dd>
+        <dd>Run the installer or extract the ZIP and open Rook.exe. Both are unsigned, so Windows may show a warning.</dd>
+      </div>
+      <div data-platform="linux">
+        <dt>Linux</dt><dd>Linux · x64</dd>
+        <dd><a href="https://github.com/pacomeme/rook/releases/latest/download/Rook-linux-x64.AppImage">AppImage</a>
+          <a href="https://github.com/pacomeme/rook/releases/latest/download/Rook-linux-x64.deb">Debian (.deb)</a></dd>
+        <dd>Mark the AppImage as executable before opening it, or install the .deb on Debian or Ubuntu.</dd>
+      </div>
     </dl>
-    <a href="https://github.com/pacomeme/rook/blob/main/packaging/README.md" target="_blank" rel="noopener">Build instructions ↗</a>
+    <div class="resources">
+      <a href="https://github.com/pacomeme/rook/releases/latest/download/manifest.json">SHA-256 checksums</a>
+      <a href="https://github.com/pacomeme/rook/blob/main/packaging/README.md" target="_blank" rel="noopener">Build from source ↗</a>
+    </div>
   </section>
   <div class="credits">
     <a href="https://blood-lang.org/" target="_blank" rel="noopener">Written in Blood ↗</a>
