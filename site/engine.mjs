@@ -20,26 +20,62 @@ export async function createEngine(bytes) {
   let capacity = 2048
   let buffer = allocate(capacity)
   let handle = wasm.rook_create()
+  const maxSaveBytes = wasm.rook_save_limit() >>> 0
 
   function game() {
     if (handle === null) throw new Error('Rook engine has been disposed')
     return handle
   }
 
+  function reserve(size) {
+    if (size <= capacity) return
+    const next = Math.max(capacity * 2, size)
+    const replacement = allocate(next)
+    wasm.blood_free(buffer, capacity)
+    buffer = replacement
+    capacity = next
+  }
+
+  function read(method, limit) {
+    const current = game()
+    let size = method(current, buffer, capacity) >>> 0
+    if (size > limit) throw new Error(`Rook returned ${size} bytes for a ${limit}-byte result`)
+    if (size > capacity) {
+      reserve(size)
+      const written = method(current, buffer, capacity) >>> 0
+      if (written !== size) throw new Error(`Rook result changed size from ${size} to ${written}`)
+    }
+    // Any Wasm allocation can replace the underlying ArrayBuffer.
+    return new Uint8Array(wasm.memory.buffer, buffer, size)
+  }
+
+  function copySave(data) {
+    if (!(data instanceof Uint8Array) || !data.length || data.length > maxSaveBytes) return false
+    reserve(data.length)
+    new Uint8Array(wasm.memory.buffer, buffer, data.length).set(data)
+    return true
+  }
+
   return {
+    maxSaveBytes,
+
     state() {
-      let size = wasm.rook_state(game(), buffer, capacity) >>> 0
-      if (size > capacity) {
-        const next = Math.max(capacity * 2, size)
-        const replacement = allocate(next)
-        wasm.blood_free(buffer, capacity)
-        buffer = replacement
-        capacity = next
-        size = wasm.rook_state(game(), buffer, capacity) >>> 0
-      }
-      // Any Wasm allocation can replace the underlying ArrayBuffer.
-      const snapshot = new Uint8Array(wasm.memory.buffer, buffer, size)
-      return JSON.parse(decoder.decode(snapshot))
+      return JSON.parse(decoder.decode(read(wasm.rook_state, 0xffffffff)))
+    },
+
+    save() {
+      const bytes = read(wasm.rook_save, maxSaveBytes)
+      return bytes.length ? bytes.slice() : null
+    },
+
+    canRestore(data) {
+      game()
+      return copySave(data) && Boolean(wasm.rook_validate_save(buffer, data.length))
+    },
+
+    restore(data) {
+      const current = game()
+      return copySave(data) && Boolean(wasm.rook_restore(current, buffer, data.length))
     },
 
     move(from, to, promotion = '') {

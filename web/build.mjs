@@ -25,7 +25,7 @@ if (!license) throw Error('LICENSE must not be empty.');
 // Keep the Mac UI and its native FFI out of the freestanding Wasm package.
 const stage = mkdtempSync(join(tmpdir(), 'rook-web-'));
 try {
-  const sources = ['position', 'game', 'notation', 'endgame', 'evaluation', 'engine', 'input', 'grid', 'commands'];
+  const sources = ['position', 'game', 'notation', 'endgame', 'evaluation', 'engine', 'input', 'grid', 'commands', 'resume'];
   for (const name of sources) copyFileSync(`${name}.blood`, join(stage, `${name}.blood`));
   copyFileSync('web/bridge.blood.in', join(stage, 'bridge.blood'));
   writeFileSync(join(stage, 'package.blood'), `Package {

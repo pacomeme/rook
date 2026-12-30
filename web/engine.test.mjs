@@ -25,12 +25,12 @@ test('the page contains the tested engine and needs no Wasm imports', () => {
   assert.doesNotMatch(page, /<script[^>]*\bsrc=|rel="stylesheet"/i);
 });
 
-test('Pages links directly to every latest desktop package, even without JavaScript', () => {
+test('Pages links directly to every latest download, even without JavaScript', () => {
   const home = readFileSync('build/site/index.html', 'utf8').split('<script>')[0];
   const prefix = 'https://github.com/pacomeme/rook/releases/latest/download/';
   const links = [...home.matchAll(/href="([^"]+)"/g)].map(match => match[1]);
   assert.deepEqual(links.filter(url => url.startsWith(prefix)).sort(),
-    [...Object.keys(packages), 'manifest.json'].map(name => prefix + name).sort());
+    [...Object.keys(packages), 'Rook.html', 'manifest.json'].map(name => prefix + name).sort());
   for (const [platform, file] of Object.entries({
     macos: 'Rook-macos-arm64.dmg', windows: 'Rook-windows-x64.exe', linux: 'Rook-linux-x64.AppImage',
   })) {
@@ -40,13 +40,11 @@ test('Pages links directly to every latest desktop package, even without JavaScr
   assert.ok(!readFileSync('build/Rook.html', 'utf8').includes(prefix));
 });
 
-test('Pages offers browser play and desktop builds without an HTML download', () => {
+test('Pages offers browser play, desktop builds and a standalone download', () => {
   const home = readFileSync('build/site/index.html', 'utf8');
   assert.ok(home.includes('href="#play"'));
   assert.ok(home.includes('href="#desktop"'));
-  for (const file of ['index.html', 'play.html']) {
-    assert.ok(!readFileSync(`build/site/${file}`, 'utf8').includes('download="Rook.html"'));
-  }
+  assert.ok(home.includes('href="https://github.com/pacomeme/rook/releases/latest/download/Rook.html"'));
   assert.ok(home.includes(bytes.toString('base64')));
   assert.match(home, /id="board"/);
   assert.doesNotMatch(home, /\{\{\w+\}\}/);
@@ -99,19 +97,89 @@ for (const level of ['Easy', 'Normal', 'Hard']) {
     const before = game.state();
     assert.equal(before.level, level);
     assert.ok(game.move(52, 36));
-    const black = game.state();
-    assert.ok(black.bot);
-    let committed = false;
-    for (let i = 0; i < 1024 && !committed; i++) committed = game.step();
-    assert.ok(committed);
-    assert.equal(game.step(), false);
-    const after = game.state();
-    assert.ok(black.legal.some(([a, b]) => after.last.from === a && after.last.to === b));
-    assert.equal(after.moves.length, 2);
+    reply(game);
     assert.ok(game.undo());
     assert.deepEqual(game.state(), before);
   });
 }
+
+function reply(game) {
+  const before = game.state();
+  assert.ok(before.bot);
+  let committed = false;
+  for (let i = 0; i < 1024 && !committed; i++) committed = game.step();
+  assert.ok(committed);
+  const after = game.state();
+  assert.equal(after.moves.length, before.moves.length + 1);
+  assert.ok(before.legal.some(([from, to]) => from === after.last.from && to === after.last.to));
+  assert.equal(game.step(), false);
+  return after;
+}
+
+test('a Black seat starts with a computer move and undo returns to the Black turn', async t => {
+  const game = await opening(t);
+  assert.ok(game.command('Options'));
+  assert.ok(game.choose(game.state().choices.indexOf('Play as Black…')));
+  const start = game.state();
+  assert.equal(start.human, 'black');
+  assert.equal(start.turn, 'white');
+  assert.equal(start.panel, 'Closed');
+  assert.ok(start.bot);
+  assert.equal(start.undo, false);
+  assert.equal(game.move(52, 36), false);
+
+  const before = reply(game);
+  assert.equal(before.turn, 'black');
+  assert.equal(before.undo, false);
+  assert.equal(game.undo(), false, 'Cannot undo the computer’s opening move');
+  const [from, to] = before.legal[0];
+  assert.ok(game.move(from, to));
+  assert.equal(game.state().undo, true);
+  const saved = game.save();
+  const loaded = await opening(t);
+  assert.equal(loaded.restore(saved), true);
+  assert.deepEqual(loaded.state(), game.state());
+  const after = reply(loaded);
+  assert.equal(after.turn, 'black');
+  assert.equal(after.undo, true);
+  assert.ok(loaded.undo());
+  assert.deepEqual(loaded.state(), before);
+});
+
+test('versioned save and restore keep difficulty and restart a pending computer reply', async t => {
+  const game = await opening(t);
+  assert.equal(game.save(), null);
+  assert.ok(game.move(52, 36));
+  assert.ok(game.command('Options'));
+  assert.ok(game.choose(game.state().choices.indexOf('Computer · Hard')));
+  const target = game.state();
+  const saved = game.save();
+  assert.ok(saved instanceof Uint8Array && saved.length <= game.maxSaveBytes);
+  assert.deepEqual([...saved.slice(0, 5)], [82, 79, 79, 75, 1]);
+  assert.ok(game.command('More'));
+  assert.deepEqual(game.save(), saved, 'Menus do not change the save');
+
+  const loaded = await opening(t);
+  assert.ok(loaded.move(51, 35));
+  loaded.step();
+  const before = loaded.state();
+  assert.ok(loaded.canRestore(saved));
+  assert.deepEqual(loaded.state(), before, 'Probing a save does not replace the board');
+  const corrupt = saved.slice();
+  corrupt[5] ^= 1;
+  for (const bad of [null, saved.subarray(0, -1), corrupt, new Uint8Array(loaded.maxSaveBytes + 1)]) {
+    assert.equal(loaded.canRestore(bad), false);
+    assert.equal(loaded.restore(bad), false);
+    assert.deepEqual(loaded.state(), before, 'Invalid input does not replace the board');
+  }
+  assert.ok(loaded.restore(saved));
+  assert.deepEqual(loaded.state(), target);
+  assert.deepEqual(loaded.save(), saved);
+  reply(loaded);
+  assert.ok(loaded.undo());
+  assert.equal(loaded.state().level, 'Hard');
+  assert.equal(loaded.save(), null);
+});
 
 test('a cancelled promotion preserves the board; a knight promotion survives replay', async t => {
   const game = await opening(t, 'Two players');
@@ -119,14 +187,19 @@ test('a cancelled promotion preserves the board; a knight promotion survives rep
     assert.ok(game.move(...move));
   }
   const before = game.state();
+  const prePromotion = game.save();
   assert.ok(game.move(9, 0));
   assert.equal(game.state().promotion, 0);
   assert.deepEqual(game.state().cells, before.cells);
+  assert.deepEqual(game.save(), prePromotion);
   assert.ok(game.command('Cancel'));
   assert.deepEqual(game.state(), before);
   assert.ok(game.move(9, 0));
   assert.ok(game.choose(game.state().choices.indexOf('Knight')));
   assert.equal(game.state().moves.at(-1), '5. bxa8=N');
+  const loaded = await opening(t);
+  assert.ok(loaded.restore(game.save()));
+  assert.deepEqual(loaded.state(), game.state());
   assert.ok(game.move(54, 63, 'r'));
   assert.ok(game.undo());
   assert.equal(game.state().cells[0], 'N');
@@ -139,6 +212,14 @@ test('both players see the draw offer; acceptance ends play', async t => {
   assert.ok(game.command('More'));
   assert.ok(game.choose(game.state().choices.indexOf('Offer draw as Black')));
   assert.ok(game.state().offered);
+  const loaded = await opening(t);
+  assert.ok(loaded.restore(game.save()));
+  assert.deepEqual(loaded.state(), game.state());
+  assert.ok(loaded.command('More'));
+  assert.ok(loaded.choose(loaded.state().choices.indexOf('Decline draw')));
+  assert.ok(loaded.restore(loaded.save()));
+  assert.ok(loaded.command('More'));
+  assert.ok(!loaded.state().choices.includes('Offer draw as Black'));
   assert.ok(game.command('More'));
   assert.ok(game.choose(game.state().choices.indexOf('Accept draw')));
   const result = game.state();
@@ -146,6 +227,7 @@ test('both players see the draw offer; acceptance ends play', async t => {
   assert.equal(result.offered, false);
   assert.equal(result.status, 'Draw · Agreement');
   assert.deepEqual(result.legal, []);
+  assert.equal(game.save(), null);
 });
 
 function oracleBlocks() {

@@ -2,10 +2,16 @@ namespace rook
 
 // A press selects immediately. Only a drag lifts the piece off its square.
 @derive(Copy)
+priv enum Press {
+    Piece { start: Point, toggle: bool }
+    Destination { target: Square }
+}
+
+@derive(Copy)
 enum Gesture {
     Idle
     Selected { square: u64 }
-    Pressed { square: u64, start: Point, toggle: bool }
+    Pressed { square: u64, press: Press }
     Dragging { square: u64, point: Point }
 }
 
@@ -19,6 +25,8 @@ struct Game {
     position: Position
     mode: Mode = .Local
     level: Level = .Normal
+    human: Side = .White
+    resume_available: bool = false
     gesture: Gesture = .Idle
     focus: Option<u64> = .None
     glide: Option<f64> = .None
@@ -32,7 +40,7 @@ fn Game.opening() -> Game {
 }
 
 fn Game.bot_turn(g: Game) -> bool {
-    g.mode == .Computer && g.position.outcome == .Playing && g.position.layout.turn == .Black
+    g.mode == .Computer && g.position.outcome == .Playing && g.position.layout.turn != g.human
 }
 
 fn Game.bot_move(mut g: Game, m: Move, now: f64) -> bool {
@@ -67,22 +75,25 @@ fn Game.place(mut g: Game, origin: u64, target: u64, glide: Option<f64>) {
     }
 }
 
-fn Game.press(mut g: Game, hit: Option<Square>, point: Point, now: f64) {
+fn Game.press(mut g: Game, hit: Option<Square>, point: Point) {
     g.focus = .None
     let .Some(square) = hit else {
         g.gesture = .Idle
         return
     }
     if g.position.owns(square) {
-        g.gesture = .Pressed { square, start: point, toggle: g.selected() == .Some(square) }
-    } else if g.selected() is .Some(origin) {
-        g.place(origin, square, .Some(now))
+        let toggle = g.selected() == .Some(square)
+        g.gesture = .Pressed { square, press: .Piece { start: point, toggle } }
+        return
+    }
+    if g.selected() is .Some(origin) && g.position.allows(origin, square) {
+        g.gesture = .Pressed { square: origin, press: .Destination { target: square } }
     }
 }
 
 fn Game.drag(mut g: Game, point: Point) {
     match g.gesture {
-        .Pressed { square, start, .. } => {
+        .Pressed { square, press: .Piece { start, .. } } => {
             let dx = point.x - start.x
             let dy = point.y - start.y
             if dx * dx + dy * dy >= 9.0 {
@@ -90,14 +101,21 @@ fn Game.drag(mut g: Game, point: Point) {
             }
         }
         .Dragging { square, .. } => g.gesture = .Dragging { square, point }
-        .Idle | .Selected { .. } => {}
+        .Idle | .Selected { .. } | .Pressed { press: .Destination { .. }, .. } => {}
     }
 }
 
-fn Game.release(mut g: Game, hit: Option<Square>) {
+fn Game.release(mut g: Game, hit: Option<Square>, now: f64) {
     match g.gesture {
-        .Pressed { square, toggle, .. } => {
+        .Pressed { square, press: .Piece { toggle, .. } } => {
             g.gesture = if toggle { .Idle } else { .Selected { square } }
+        }
+        .Pressed { square, press: .Destination { target } } => {
+            if hit is .Some(released) && released == target {
+                g.place(square, target, .Some(now))
+            } else {
+                g.gesture = .Selected { square }
+            }
         }
         .Dragging { square, .. } => {
             let target: u64 = if hit is .Some(index) { index } else { square }
@@ -113,9 +131,9 @@ fn Game.input(mut g: Game, action: Action, grid: Grid, point: Point, now: f64) {
         return
     }
     if g.position.outcome != .Playing || g.bot_turn() { return }
-    // Mouse-up belongs to the same click that started the glide.
+    // An unmatched mouse-up must not interrupt a glide.
     if action == .Up {
-        g.release(grid.hit(point))
+        g.release(grid.hit(point), now)
         return
     }
     if action == .Drag {
@@ -125,17 +143,18 @@ fn Game.input(mut g: Game, action: Action, grid: Grid, point: Point, now: f64) {
     g.glide = .None
     let home: u64 = if g.position.layout.turn == .White { 52 } else { 12 }
     let current = g.focus ?? (g.selected() ?? home)
+    let screen = grid.orient(current)
     match action {
-        .Down => g.press(grid.hit(point), point, now)
+        .Down => g.press(grid.hit(point), point)
         .Cancel => {
             g.gesture = .Idle
             g.focus = .None
         }
         .Tab => g.focus = .Some(current)
-        .Left => if current % 8 > 0 { g.focus = .Some(current - 1) }
-        .Right => if current % 8 < 7 { g.focus = .Some(current + 1) }
-        .UpArrow => if current >= 8 { g.focus = .Some(current - 8) }
-        .DownArrow => if current < 56 { g.focus = .Some(current + 8) }
+        .Left => if screen % 8 > 0 { g.focus = .Some(grid.orient(screen - 1)) }
+        .Right => if screen % 8 < 7 { g.focus = .Some(grid.orient(screen + 1)) }
+        .UpArrow => if screen >= 8 { g.focus = .Some(grid.orient(screen - 8)) }
+        .DownArrow => if screen < 56 { g.focus = .Some(grid.orient(screen + 8)) }
         .Confirm => {
             if g.selected() == .Some(current) {
                 g.gesture = .Idle

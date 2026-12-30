@@ -1,6 +1,6 @@
 # Play and verify an offline game
 
-Open Rook and move a white piece. Rook plays Black and replies automatically. Both the computer opponent and two-player games run entirely on your device. Games are untimed, with White at the bottom initially.
+Open Rook and move a white piece. Rook plays Black by default and replies automatically. Both the computer opponent and two-player games are untimed and run entirely on your device.
 
 Rook uses the [FIDE Laws of Chess effective 1 January 2023](https://handbook.fide.com/chapter/E012023) for standard chess. See [Rule coverage](#rule-coverage) for the limits of automatic adjudication.
 
@@ -8,7 +8,7 @@ Rook uses the [FIDE Laws of Chess effective 1 January 2023](https://handbook.fid
 
 Click **CPU · Normal** below the board or press **P** to open **Play options**. Choose **Easy**, **Normal** or **Hard**, or select **Two players** to share the board. Use the arrow keys and Return to choose, or Escape to cancel.
 
-Changing difficulty keeps your position. Switching opponents starts a fresh game, with confirmation if the current game is unfinished. **New game** keeps the selected opponent and difficulty. Relaunching starts a new game against Rook on Normal.
+Changing difficulty keeps your position. To change color, choose **Play as Black…** or **Play as White…**. Changing opponents or color starts a fresh game, with confirmation if the current game is unfinished. Rook makes the opening move when you play Black. **New game** keeps your opponent, color and difficulty.
 
 The [search](engine.blood) looks ahead up to 2, 3 or 5 half-moves respectively, with extra search for captures, promotions and escapes from check. It yields between short bursts of work so you can still use the menus. Opening a menu interrupts the search; closing it resumes play. The levels have no assigned Elo ratings.
 
@@ -16,9 +16,11 @@ The [search](engine.blood) looks ahead up to 2, 3 or 5 half-moves respectively, 
 
 Click the piece and its destination, drag it, or use Tab, the arrow keys and Space or Return. For castling, move the king two squares. For en passant, move to the empty square behind the pawn. To promote, choose Queen, Rook, Bishop or Knight. Escape cancels a selection or pending promotion. The board changes only after a complete legal move.
 
-Use **More** (the three dots, or **M**) to claim a draw, resign or start over. Choose **New game** above the board in the browser or press **⌘N** in the Mac app. Confirm before replacing an unfinished game.
+Use **More** (the three dots, or **M**) to claim a draw, resign or start over. Choose **New game** above the board in the browser or press **⌘N** in the Mac app. Confirm before replacing an unfinished game. After reopening, choose **Continue game** in **More** to return to the locally saved board.
 
 In the browser, **More** also opens the move list, flips the board and lets you undo a move (**⌘Z** or **Ctrl+Z**). Undo against the computer takes you back to your previous turn. Open **Settings** to preview coordinates, move hints and animation. **Done** keeps those choices in this browser when storage is available.
+
+To keep an unfinished game from a downloaded `Rook.html`, use **More → Save game**. Use **More → Open game…** to resume from that file, even in a browser that blocks storage for local pages.
 
 In two-player games, the player who just moved can offer a draw after both players have moved. The other player can accept, decline or play a move to decline. Resignation applies to the player whose turn it is.
 
@@ -59,7 +61,13 @@ To build and test the page, use the development shell described below:
 make web-check
 ```
 
-`make web` builds the page alone. `make web-check` also runs the WebAssembly tests, including the same 50 reference games as `make differential`. `make web-serve` builds the page and previews it at <http://127.0.0.1:8080/> on this machine. Stop the preview with Ctrl+C.
+`make web` builds the page alone. `make web-check` also runs the WebAssembly tests, including the same 50 reference games and six draw scenarios as `make differential`. It runs eight seeded action sequences against the browser API. A failure prints its actions and a replay command. After building the page, replay seed 42 with:
+
+```sh
+ROOK_FUZZ_SEED=42 ROOK_FUZZ_STEPS=160 node --test web/engine.fuzz.test.mjs
+```
+
+Set `ROOK_FUZZ_TRACE=1` to print the actions on success too. `make web-serve` builds the page and previews it at <http://127.0.0.1:8080/>. Stop the preview with Ctrl+C.
 
 ## Build and verify
 
@@ -73,6 +81,10 @@ make differential
 
 `make run` builds and opens `build/Rook.app`. The first build needs network access to cache the Blood dependencies pinned in `package.lock`.
 
-`make harden` runs checking, lint, tests, native interactions, guarded release tests and 64 seeds of generated games. The native checks open a window and write screenshots to `build/`. [rules_tests.blood](rules_tests.blood) counts legal move trees, including 197,281 leaves at depth four from the start and 97,862 at depth three from Kiwipete. [verify_tests.blood](verify_tests.blood) checks a 26-state, 78-transition repetition model against the engine. Exhaustiveness applies to that model only.
+`make harden` runs checking, lint, tests, native interactions, guarded release tests and 64 seeds of generated games. The native checks open a window and write screenshots to `build/`. [rules_tests.blood](rules_tests.blood) counts legal move trees, including 197,281 leaves at depth four from the start and 97,862 at depth three from Kiwipete. [verify_tests.blood](verify_tests.blood) checks a 26-state, 78-transition repetition model using a fixed four-ply cycle.
 
-`make differential` compares every legal move, the played move's notation, and the resulting board state and automatic outcome against Python's `chess` 1.11.2 at 9,801 plies in 50 deterministic games. The board check includes the side to move, castling rights, en passant target, and halfmove clock. The reference detects insufficient material but does not cover Rook's other dead-position rules. Python is used only for generating test data. The app runs offline.
+[timer_tests.blood](timer_tests.blood) checks 1,040 states and 8,017 transitions against the native board's timer handling. The model allows old and duplicate callbacks in any order and bounds each trace to one restart, one menu visit, one partial search slice, and one intermediate frame per glide. It supplies deterministic search-slice results; the native capture checks exercise the real search and window on macOS.
+
+`make differential` compares every legal move, the played move's notation, and the resulting board state and automatic outcome against Python's `chess` 1.11.2 at 9,801 plies in 50 deterministic games. The board check includes the side to move, castling rights, en passant target, and halfmove clock. Six additional scenarios cover intended threefold, automatic fivefold, claims at 99 and 100 halfmoves, and the automatic draw at 150 halfmoves with checkmate precedence. Claims leave the board and scoresheet unchanged. Python generates test data; the app runs offline.
+
+`make endgame-differential` checks seven positions separately. It compares Rook's dead-position and one-sided mating decisions with a search of legal continuations in python-chess. For three fixtures the search exhausts the reachable layout graph; for the other four it finds a cooperative mate in one or two plies. This check ignores repetition and halfmove counters and applies only to the listed positions. It fails if a search reaches its 20,000-layout limit without a result.

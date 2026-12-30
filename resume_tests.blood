@@ -1,0 +1,176 @@
+namespace rook
+
+test "resume round-trips castling, repetition, and opponent settings" {
+    let g = Game.opening()
+    g.mode = .Computer
+    g.level = .Hard
+    g.human = .Black
+    let castles: [(u64, u64); 8] = [(62, 45), (6, 21), (52, 36), (12, 28),
+        (61, 34), (5, 26), (60, 62), (4, 6)]
+    for (origin, target) in castles {
+        assert g.position.play(origin, target)
+    }
+    let repeat: [(u64, u64); 4] = [(57, 42), (1, 18), (42, 57), (18, 1)]
+    for _ in 0..2 {
+        for (origin, target) in repeat {
+            assert g.position.play(origin, target)
+        }
+    }
+    assert g.position.scoresheet[6] == "4. O-O"
+    assert g.position.claimable(.None) == .Some(.Threefold)
+    assert !g.position.play(52, 36)
+    assert g.position.played.len() == 16
+    g.open_panel(.More)
+    g.focus = .Some(62)
+    g.gesture = .Selected { square: 62 }
+    g.glide = .Some(10.0)
+    let .Some(saved) = g.save() else { assert false }
+    let .Some(restored) = Game.restore(saved.view_of()) else { assert false }
+    assert restored.mode == .Computer
+    assert restored.level == .Hard
+    assert restored.human == .Black
+    assert restored.bot_turn()
+    assert restored.position.layout == g.position.layout
+    assert restored.position.layout.rights == [false; 4]
+    assert restored.position.scoresheet == g.position.scoresheet
+    assert restored.position.played == g.position.played
+    assert restored.position.history == g.position.history
+    assert restored.position.ply == g.position.ply
+    assert restored.position.last == g.position.last
+    assert restored.position.quiet == g.position.quiet
+    assert restored.position.claimable(.None) == .Some(.Threefold)
+    assert restored.panel == .Closed
+    assert restored.selected().is_none()
+    assert restored.focus.is_none()
+    assert restored.glide.is_none()
+    let .Some(again) = restored.save() else { assert false }
+    assert std.bytes.eq(again.view_of(), saved.view_of())
+    assert restored.bot_move(Move { origin: 57, target: 42 }, 0.0)
+    let .Some(after_reply) = restored.save() else { assert false }
+    let .Some(human_turn) = Game.restore(after_reply.view_of()) else { assert false }
+    assert human_turn.position.ply == 17
+    assert human_turn.human == .Black
+    assert !human_turn.bot_turn()
+}
+
+test "resume replays en passant and underpromotions without losing SAN" {
+    let g = Game.opening()
+    let en_passant: [(u64, u64); 4] = [(52, 36), (15, 31), (36, 28), (11, 27)]
+    for (origin, target) in en_passant {
+        assert g.position.play(origin, target)
+    }
+    let .Some(before_capture) = g.save() else { assert false }
+    let .Some(resumed) = Game.restore(before_capture.view_of()) else { assert false }
+    assert resumed.position.play(28, 19)
+    assert resumed.position.layout.cells[27].is_none()
+    assert resumed.position.notation() == "3. exd6"
+    let advance: [(u64, u64); 9] = [(31, 39), (48, 32), (39, 47), (32, 24), (47, 54), (24, 16),
+        (6, 21), (16, 9), (21, 6)]
+    for (origin, target) in advance {
+        assert resumed.position.play(origin, target)
+    }
+    let knight = Move { origin: 9, target: 0, promotion: .Some(.Knight) }
+    let rook = Move { origin: 54, target: 63, promotion: .Some(.Rook) }
+    assert resumed.position.commit(knight)
+    assert resumed.position.commit(rook)
+    let .Some(saved) = resumed.save() else { assert false }
+    let .Some(restored) = Game.restore(saved.view_of()) else { assert false }
+    assert restored.position.layout == resumed.position.layout
+    assert restored.position.scoresheet == resumed.position.scoresheet
+    assert restored.position.played[14] == knight
+    assert restored.position.last == .Some(rook)
+    assert restored.position.notation() == "8... gxh1=R"
+}
+
+test "resume restores active and declined offers through the draw rules" {
+    let g = Game.opening()
+    assert g.position.play(52, 36)
+    assert g.position.play(12, 28)
+    assert g.position.offer()
+    let .Some(saved) = g.save() else { assert false }
+    g.mode = .Computer
+    assert g.save().is_none()
+    assert Game.restore(resume_replace_byte(saved, 5, 1).view_of()).is_none()
+    let .Some(offered) = Game.restore(saved.view_of()) else { assert false }
+    assert offered.position.offered && !offered.position.declined
+    assert offered.position.reply(false)
+    let .Some(saved_decline) = offered.save() else { assert false }
+    assert Game.restore(resume_replace_byte(saved_decline, 5, 1).view_of()).is_none()
+    let .Some(declined) = Game.restore(saved_decline.view_of()) else { assert false }
+    assert declined.mode == .Local
+    assert !declined.position.offered && declined.position.declined
+    assert !declined.position.offer()
+    assert declined.position.play(62, 45)
+    assert declined.position.offer()
+}
+
+test "resume skips opening and completed games" {
+    let g = Game.opening()
+    assert g.save().is_none()
+    assert g.position.play(52, 36)
+    g.human = .Black
+    assert g.save().is_none()
+    g.human = .White
+    assert g.position.concede(.Black, .Resignation)
+    assert g.save().is_none()
+    assert !g.position.play(12, 28)
+    assert g.position.played.len() == 1
+}
+
+priv fn resume_fixture(plies: u16, moves: [u8]) -> std.bytes.Bytes {
+    let data = std.bytes.Bytes.new()
+    data.push_str("ROOK")
+    data.push_bytes([1, 0, 1, 0, 0])
+    data.push_u16_le(plies)
+    data.push_bytes(moves)
+    let checksum = std.hash.crc32(data.view_of())
+    data.push_u32_le(checksum)
+    data
+}
+
+priv fn resume_replace_byte(data: std.bytes.Bytes, at: u64, value: u8) -> std.bytes.Bytes {
+    let changed = data.clone()
+    changed.set(at, value)
+    let end = changed.len() - 4
+    let checksum = std.hash.crc32(changed.view_range(0, end))
+    changed.put_u32_le(end, checksum)
+    changed
+}
+
+test "resume rejects malformed, truncated, oversize, and corrupted records" {
+    let data = resume_fixture(1, [52, 36, 0])
+    assert Game.restore(data.view_of()).is_some()
+    for len in 0..data.len() {
+        assert Game.restore(data.view_range(0, len)).is_none()
+    }
+    for i in 0..data.len() {
+        let changed = data.clone()
+        changed.set(i, changed.byte(i) ^ 1)
+        assert Game.restore(changed.view_of()).is_none()
+    }
+    let trailing = data.clone()
+    trailing.push_byte(0)
+    assert Game.restore(trailing.view_of()).is_none()
+    let huge = std.bytes.Bytes.zeroed(RESUME_MAX_BYTES + 1)
+    assert Game.restore(huge.view_of()).is_none()
+    assert Game.restore(resume_fixture(0, []).view_of()).is_none()
+    assert Game.restore(resume_fixture(65535, []).view_of()).is_none()
+    let invalid_fields: [(u64, u8); 8] = [(4, 2), (5, 2), (6, 3), (7, 1), (7, 2), (8, 3), (8, 1), (8, 2)]
+    for (at, value) in invalid_fields {
+        assert Game.restore(resume_replace_byte(data, at, value).view_of()).is_none()
+    }
+}
+
+test "resume rejects illegal moves and terminal replays even with a valid checksum" {
+    let illegal: [[u8; 3]; 6] = [[64, 36, 0], [52, 64, 0], [52, 36, 5], [52, 36, 4], [12, 28, 0], [52, 28, 0]]
+    for bad in illegal {
+        assert Game.restore(resume_fixture(1, bad).view_of()).is_none()
+    }
+    let mate: [u8; 12] = [53, 45, 0, 12, 28, 0, 54, 38, 0, 3, 39, 0]
+    assert Game.restore(resume_fixture(3, mate[..9]).view_of()).is_some()
+    assert Game.restore(resume_fixture(4, mate).view_of()).is_none()
+    let after_mate = std.bytes.Bytes.new()
+    after_mate.push_bytes(mate)
+    after_mate.push_bytes([48, 40, 0])
+    assert Game.restore(resume_fixture(5, after_mate.view_of()).view_of()).is_none()
+}

@@ -8,7 +8,7 @@ enum Panel {
     More
     Options
     ConfirmNew
-    ConfirmMode { mode: Mode, level: Level }
+    ConfirmMode { mode: Mode, level: Level, human: Side }
     ConfirmResign
     Promotion { origin: Square, target: Square }
 }
@@ -16,9 +16,11 @@ enum Panel {
 @derive(Copy, Eq)
 enum Command {
     More
+    Continue
     Options
     ChooseLocal
     ChooseComputer { level: Level }
+    ChooseSide { side: Side }
     ConfirmMode
     New
     Restart
@@ -87,9 +89,11 @@ fn Game.mode_label(g: Game) -> str {
 fn Command.title(c: Command, p: Position) -> str {
     match c {
         .More => "More"
+        .Continue => "Continue game"
         .Options => "Play options…"
         .ChooseLocal => "Two players"
         .ChooseComputer { level } => "Computer · ${level.label()}"
+        .ChooseSide { side } => "Play as ${side.name()}…"
         .ConfirmMode => "Switch and start over"
         .Cancel => "Cancel"
         .New | .Restart => "New game"
@@ -137,10 +141,12 @@ fn Game.choices(g: Game) -> Vec<Command> {
             for level in [Level.Easy, .Normal, .Hard] {
                 choices.push(.ChooseComputer { level })
             }
+            if g.mode == .Computer { choices.push(.ChooseSide { side: g.human.other() }) }
         }
         .More => {
             // Prepend the entry so existing actions keep their order and anchor.
             choices.push(.Options)
+            if g.resume_available { choices.push(.Continue) }
             let playing = g.position.outcome == .Playing
             let shared = playing && g.mode == .Local
             let human_turn = playing && !g.bot_turn()
@@ -187,6 +193,7 @@ fn Game.command(mut g: Game, c: Command) {
     match c {
         .Cancel => {}
         .More => g.open_panel(.More)
+        .Continue => {} // The native window owns the saved slot and handles this choice.
         .Options => {
             g.open_panel(.Options)
             if g.mode == .Computer {
@@ -199,12 +206,20 @@ fn Game.command(mut g: Game, c: Command) {
         }
         .ChooseLocal => {
             let level = g.level
-            g.choose_mode(.Local, level)
+            g.choose_mode(.Local, level, .White)
         }
-        .ChooseComputer { level } => g.choose_mode(.Computer, level)
-        .ConfirmMode => if pending is .ConfirmMode { mode, level } {
+        .ChooseComputer { level } => {
+            let human = g.human
+            g.choose_mode(.Computer, level, human)
+        }
+        .ChooseSide { side } => {
+            let level = g.level
+            g.choose_mode(.Computer, level, side)
+        }
+        .ConfirmMode => if pending is .ConfirmMode { mode, level, human } {
             g.mode = mode
             g.level = level
+            g.human = human
             g.position = Position.opening()
         }
         .New => {
@@ -226,14 +241,15 @@ fn Game.command(mut g: Game, c: Command) {
     }
 }
 
-fn Game.choose_mode(mut g: Game, mode: Mode, level: Level) {
-    if mode == g.mode {
+fn Game.choose_mode(mut g: Game, mode: Mode, level: Level, human: Side) {
+    if mode == g.mode && human == g.human {
         g.level = level
     } else if g.position.outcome == .Playing && g.position.ply > 0 {
-        g.open_panel(.ConfirmMode { mode, level })
+        g.open_panel(.ConfirmMode { mode, level, human })
     } else {
         g.mode = mode
         g.level = level
+        g.human = human
         g.position = Position.opening()
     }
 }

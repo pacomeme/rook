@@ -124,7 +124,7 @@
 #board .dot > span::before {
   width: 16.667%;
   background-color: currentColor;
-  opacity: 0.5;
+  opacity: 0.75;
 }
 
 #board .ring > span::before {

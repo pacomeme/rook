@@ -81,6 +81,15 @@ export function createStrip(root, action, preview) {
   const restart = button('New game', () => action('command', 'New'), 'primary')
   bar.append(turn, message, last, swatch, more, options, restart)
 
+  const continueGame = button('Continue game', event => action('continue-game', event.currentTarget))
+  continueGame.hidden = true
+  const saveGame = button('Save game', event => action('save-game', event.currentTarget))
+  const openGame = button('Open game…', event => action('open-game', event.currentTarget), 'next')
+  openGame.setAttribute('aria-haspopup', 'dialog')
+  const saveMessage = element('p', 'empty')
+  saveMessage.setAttribute('role', 'status')
+  saveMessage.hidden = true
+
   const panel = element('div', 'panel')
   panel.hidden = true
   panel.id = 'game-panel'
@@ -123,7 +132,7 @@ export function createStrip(root, action, preview) {
   }
 
   function undo() {
-    if (!game.moves.length) return
+    if (!game.undo) return
     if (view !== 'Closed') cancel()
     action('undo')
   }
@@ -132,7 +141,7 @@ export function createStrip(root, action, preview) {
     const moves = button('Moves', () => navigate('Moves'), 'next')
     const flip = button('Flip board', () => action('flip'))
     const takeBack = button('Undo move', undo)
-    takeBack.disabled = !game.moves.length
+    takeBack.disabled = !game.undo
     takeBack.setAttribute('aria-keyshortcuts', 'Meta+Z Control+Z')
     const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘Z' : 'Ctrl+Z'
     const hint = element('span', 'shortcut', shortcut)
@@ -141,10 +150,11 @@ export function createStrip(root, action, preview) {
     const preferences = button('Settings', () => navigate('Settings'), 'next')
     moves.dataset.link = 'Moves'
     preferences.dataset.link = 'Settings'
-    items.append(moves, flip, takeBack, preferences)
+    items.append(moves, flip, takeBack, preferences, saveGame, openGame, saveMessage)
   }
 
   function choices() {
+    if (view === 'More') items.append(continueGame)
     for (const [index, text] of game.choices.entries()) {
       const item = button(text, () => action('choose', index))
       if (view === 'Options') {
@@ -259,7 +269,8 @@ export function createStrip(root, action, preview) {
     positionPanel()
     items.scrollTop = 0
     const link = returnTo && items.querySelector(`[data-link="${returnTo}"]`)
-    const focus = link || items.querySelector('button[aria-current]') || items.querySelector('button, ol') || close
+    const focus = link || items.querySelector('button[aria-current]') ||
+      items.querySelector('button:enabled:not([hidden]), ol') || close
     focus.focus({ preventScroll: true })
     if (focus.tagName === 'OL') focus.scrollTop = focus.scrollHeight
     else focus.scrollIntoView({ block: 'nearest' })
@@ -278,7 +289,7 @@ export function createStrip(root, action, preview) {
     if (rook.src !== seats[game.turn]) rook.src = seats[game.turn]
     last.textContent = game.moves.at(-1) || ''
     const local = game.level === 'Local'
-    const seatImage = local ? seats.vacant : seats.black
+    const seatImage = local ? seats.vacant : seats[game.human === 'white' ? 'black' : 'white']
     if (seat.src !== seatImage) seat.src = seatImage
     mode.textContent = local ? 'Two players' : `CPU · ${game.level}`
     const label = `Play options: ${mode.textContent}`
@@ -288,6 +299,15 @@ export function createStrip(root, action, preview) {
 
     const next = game.panel === 'More' && subview ? subview : game.panel
     if (view !== next) showPanel(next)
+  }
+
+  function renderGameSave({ canContinue, canSave, message }) {
+    continueGame.hidden = !canContinue
+    saveGame.disabled = !canSave
+    if (saveMessage.textContent !== message) saveMessage.textContent = message
+    saveMessage.hidden = !message
+    if ((!canContinue && document.activeElement === continueGame) ||
+        (!canSave && document.activeElement === saveGame)) openGame.focus({ preventScroll: true })
   }
 
   function panelKey(event) {
@@ -327,10 +347,11 @@ export function createStrip(root, action, preview) {
   })
 
   document.addEventListener('click', event => {
-    if (view === 'Closed' || panel.contains(event.target) || tools.some(node => node.contains(event.target))) return
+    if (view === 'Closed' || event.target.closest?.('dialog[open]') ||
+        panel.contains(event.target) || tools.some(node => node.contains(event.target))) return
     cancel()
   }, true)
   const resize = new ResizeObserver(positionPanel)
   for (const node of [root, ...tools]) resize.observe(node)
-  return { render }
+  return { render, renderGameSave }
 }

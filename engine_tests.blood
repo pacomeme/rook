@@ -29,6 +29,29 @@ test "engine finds immediate mate and leaves the real position intact" {
     assert p.outcome == .Won { side: .Black, reason: .Mate }
 }
 
+test "engine on Easy defends against Scholar's mate" {
+    let p = Position.opening()
+    // 1. e4 e5 2. Bc4 Nc6 3. Qh5 threatens Qxf7#.
+    for pair in [(52u64, 36u64), (12, 28), (61, 34), (1, 18), (59, 31)] {
+        assert p.play(pair.0, pair.1)
+    }
+    let unguarded = p.clone()
+    assert unguarded.play(6, 21)
+    assert unguarded.play(31, 13)
+    assert unguarded.outcome == .Won { side: .White, reason: .Mate }
+
+    let s = Search.start(p, .Easy, std.u64.MAX)
+    engine_finish(mut s, 128)
+    let .Some(defense) = s.best() else { assert s.best().is_some(); return }
+    assert p.commit(defense)
+    assert p.outcome == .Playing
+    for attack in p.layout.moves() {
+        let reply = p.clone()
+        assert reply.commit(attack)
+        assert reply.outcome != .Won { side: .White, reason: .Mate }
+    }
+}
+
 test "engine quiescence sees a rook recapture beyond one full ply" {
     let p = Position.start(diagram("3r2k1/8/8/3p4/3Q4/8/8/6K1", .White))
     let bait = Move { origin: 35, target: 27 }

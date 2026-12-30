@@ -1,0 +1,100 @@
+namespace rook
+
+// V1: "ROOK", version, mode, level, human side, draw offer status, ply count
+// (u16 LE), then one origin/target/promotion byte triple per ply, and CRC-32
+// (u32 LE) over all preceding bytes.
+priv const RESUME_MAGIC: [u8; 4] = [82, 79, 79, 75]
+priv const RESUME_VERSION: u8 = 1
+priv const RESUME_HEADER_BYTES: u64 = 11
+priv const RESUME_MOVE_BYTES: u64 = 3
+priv const RESUME_CHECKSUM_BYTES: u64 = 4
+// At most 96 pawn moves and 30 captures can reset the 150-ply draw clock.
+priv const RESUME_MAX_PLIES: u64 = 20000
+const RESUME_MAX_BYTES: u64 = RESUME_HEADER_BYTES + RESUME_MOVE_BYTES * RESUME_MAX_PLIES + RESUME_CHECKSUM_BYTES
+
+fn Game.save(g: Game) -> Option<std.bytes.Bytes> {
+    let p = g.position
+    if p.outcome != .Playing || p.ply == 0 || p.ply > RESUME_MAX_PLIES { return .None }
+    if g.mode == .Local && g.human != .White { return .None }
+    if g.mode == .Computer && (p.offered || p.declined) { return .None }
+    let out = std.bytes.Bytes.with_capacity(RESUME_HEADER_BYTES + RESUME_MOVE_BYTES * p.ply + RESUME_CHECKSUM_BYTES)
+    out.push_bytes(RESUME_MAGIC)
+    out.push_byte(RESUME_VERSION)
+    out.push_byte(match g.mode {
+        .Local => 0
+        .Computer => 1
+    })
+    out.push_byte(match g.level {
+        .Easy => 0
+        .Normal => 1
+        .Hard => 2
+    })
+    out.push_byte(match g.human {
+        .White => 0
+        .Black => 1
+    })
+    out.push_byte(if p.offered { 1 } else if p.declined { 2 } else { 0 })
+    out.push_u16_le(p.ply.to_u16())
+    for m in p.played {
+        out.push_byte(m.origin.to_u8())
+        out.push_byte(m.target.to_u8())
+        out.push_byte(match m.promotion {
+            .None => 0
+            .Some(.Queen) => 1
+            .Some(.Rook) => 2
+            .Some(.Bishop) => 3
+            .Some(.Knight) => 4
+        })
+    }
+    let checksum = std.hash.crc32(out.view_of())
+    out.push_u32_le(checksum)
+    .Some(out)
+}
+
+fn Game.restore(data: [u8]) -> Option<Game> {
+    if data.len() < RESUME_HEADER_BYTES + RESUME_CHECKSUM_BYTES || data.len() > RESUME_MAX_BYTES { return .None }
+    if !std.bytes.starts_with(data, RESUME_MAGIC) || data[4] != RESUME_VERSION { return .None }
+    let plies = std.bytes.load_u16_le(data, 9).to_u64()
+    let end = RESUME_HEADER_BYTES + RESUME_MOVE_BYTES * plies
+    if plies == 0 || plies > RESUME_MAX_PLIES || data.len() != end + RESUME_CHECKSUM_BYTES { return .None }
+    if std.hash.crc32(data[..end]) != std.bytes.load_u32_le(data, end) { return .None }
+    let mode: Mode = match data[5] {
+        0 => .Local
+        1 => .Computer
+        _ => return .None
+    }
+    let level: Level = match data[6] {
+        0 => .Easy
+        1 => .Normal
+        2 => .Hard
+        _ => return .None
+    }
+    let human: Side = match data[7] {
+        0 => .White
+        1 => .Black
+        _ => return .None
+    }
+    let offer = data[8]
+    if offer > 2 || (mode == .Local && human != .White) || (mode == .Computer && offer != 0) { return .None }
+    let g = Game.opening()
+    g.mode = mode
+    g.level = level
+    g.human = human
+    for i in 0..plies {
+        let at = RESUME_HEADER_BYTES + RESUME_MOVE_BYTES * i
+        let promotion: Option<Promotion> = match data[at + 2] {
+            0 => .None
+            1 => .Some(.Queen)
+            2 => .Some(.Rook)
+            3 => .Some(.Bishop)
+            4 => .Some(.Knight)
+            _ => return .None
+        }
+        let .Some(m) = Move.from_indices(data[at].to_u64(), data[at + 1].to_u64(), promotion) else { return .None }
+        if !g.position.commit(m) { return .None }
+    }
+    if g.position.outcome != .Playing { return .None }
+    if offer != 0 && !g.position.offer() { return .None }
+    if offer == 2 && !g.position.reply(false) { return .None }
+    .Some(g)
+}
