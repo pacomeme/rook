@@ -29,15 +29,6 @@ priv fn Panel.web_name(panel: Panel) -> str {
     }
 }
 
-priv fn Game.undo_keep(g: Game) -> Option<u64> {
-    let ply = g.position.ply
-    let first: u64 = if g.mode == .Computer && g.human == .Black { 1 } else { 0 }
-    if ply <= first { return .None }
-    let keep = ply - 1
-    if g.mode == .Computer && keep % 2 != first { keep -= 1 }
-    .Some(keep)
-}
-
 priv fn Game.snapshot(g: Game) -> std.bytes.Bytes {
     let p = g.position
     let w = std.json.Writer.with_capacity(1024)
@@ -65,7 +56,7 @@ priv fn Game.snapshot(g: Game) -> std.bytes.Bytes {
     w.field_bool("bot", g.bot_turn())
     w.field_str("level", if g.mode == .Local { "Local" } else { g.level.label() })
     w.field_str("human", if g.mode == .Computer && g.human == .Black { "black" } else { "white" })
-    w.field_bool("undo", g.undo_keep().is_some())
+    w.field_bool("undo", g.can_undo())
     w.field_array("legal") { mut legal =>
         if p.outcome == .Playing {
             for m in p.layout.moves() {
@@ -129,6 +120,79 @@ pub fn rook_restore(handle: u64, data: [u8]) -> bool {
     }
 }
 
+priv const WEB_TEXT_LIMIT: u64 = 1048576
+
+priv fn WebGame.text(s: WebGame, kind: u32) -> str {
+    if kind == 0 { return s.game.record() }
+    if kind == 1 { return s.game.position.pgn() }
+    s.game.position.fen()
+}
+
+@export("rook_text")
+pub fn rook_text(handle: u64, kind: u32, mut out: [u8]) -> u32 {
+    let text = std.hot.with_box<WebGame, str>(handle) { s => s.text(kind) }
+    let bytes = std.bytes.of_str(text)
+    if bytes.len() <= out.len() { let _ = std.slice.copy_from(mut out, bytes) }
+    bytes.len().to_u32()
+}
+
+@export("rook_import")
+pub fn rook_import(handle: u64, kind: u32, data: [u8]) -> bool {
+    if data.is_empty() || data.len() > WEB_TEXT_LIMIT { return false }
+    let text = std.text.from_utf8_slice(data) catch { std.Malformed { .. } => return false }
+    let loaded: Option<Game> = .None
+    if kind == 0 {
+        loaded = Game.load_record(text)
+    } else {
+        let position = if kind == 1 { Position.from_pgn(text) } else if kind == 2 {
+            Position.from_fen(text)
+        } else { return false }
+        if position is .Some(p) { loaded = .Some(Game { position: p }) }
+    }
+    let .Some(game) = move loaded else { return false }
+    std.hot.with_box_mut<WebGame, bool>(handle) { mut s =>
+        s.game = move game
+        s.search = .None
+        s.deadline_ms = 0.0
+        true
+    }
+}
+
+@export("rook_advice")
+pub fn rook_advice(handle: u64, turning: bool, mut out: [u8]) -> u32 {
+    let bytes = std.hot.with_box<WebGame, std.bytes.Bytes>(handle) { s =>
+        let advice = if turning { s.game.position.turning_point() } else { s.game.position.hint() }
+        let .Some(a) = move advice else {
+            let bytes = std.bytes.Bytes.new()
+            bytes.push_str("null")
+            return bytes
+        }
+        let w = std.json.Writer.with_capacity(256)
+        w.begin_object()
+        w.field_u64("ply", a.ply)
+        w.field_str("title", a.title)
+        w.field_str("detail", a.detail)
+        w.end_object()
+        w.finish_bytes()
+    }
+    if bytes.len() <= out.len() { let _ = std.slice.copy_from(mut out, bytes) }
+    bytes.len().to_u32()
+}
+
+@export("rook_action")
+pub fn rook_action(handle: u64, kind: u32, ply: u32) -> bool {
+    std.hot.with_box_mut<WebGame, bool>(handle) { mut s =>
+        let ok = if kind == 0 { s.game.seek(ply.to_u64()) } else if kind == 1 {
+            s.game.practice()
+        } else if kind == 2 { s.game.rematch() } else { false }
+        if ok {
+            s.search = .None
+            s.deadline_ms = 0.0
+        }
+        ok
+    }
+}
+
 priv fn WebGame.command(mut s: WebGame, c: Command) {
     s.search = .None
     s.game.command(c)
@@ -189,15 +253,9 @@ pub fn rook_command(handle: u64, id: u32) -> bool {
 @export("rook_undo")
 pub fn rook_undo(handle: u64) -> bool {
     std.hot.with_box_mut<WebGame, bool>(handle) { mut s =>
-        s.command(.Cancel)
-        let .Some(keep) = s.game.undo_keep() else { return false }
-        let prefix = s.game.position.played.slice(0, keep)
-        s.game.position = Position.opening()
-        for m in prefix {
-            let accepted = s.game.position.commit(m)
-            assert accepted
-        }
-        true
+        let ok = s.game.undo()
+        if ok { s.search = .None }
+        ok
     }
 }
 
@@ -208,7 +266,7 @@ priv fn WebGame.step(mut s: WebGame, now_ms: f64) -> u32 {
     if s.search.is_none() {
         let (_, duration) = s.game.level.limits()
         s.deadline_ms = now_ms + duration.to_f64() / 1000000.0
-        s.search = .Some(Search.start(s.game.position, s.game.level, std.perf.now_ns()))
+        s.search = .Some(Search.start_varied(s.game.position, s.game.level, std.perf.now_ns(), (now_ms * 1000.0).to_u64()))
     }
     let pending = s.search.take()
     let .Some(search) = move pending else { return 0 }

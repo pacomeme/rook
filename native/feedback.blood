@@ -1,0 +1,112 @@
+namespace rook
+
+// The platform owns asynchronous playback; it must copy the borrowed WAV.
+extern service Feedback {
+    fn play(wav: [u8], human: bool) = "rook_feedback"
+}
+
+@derive(Copy, Eq)
+priv enum Contact { Move, Capture, Castle, Check }
+
+priv fn contact(before: Layout, m: Move, check: bool) -> Contact {
+    if check { return .Check }
+    if before.capture(m.origin, m.target) { return .Capture }
+    if before.cells[m.origin] is .Some(Piece { kind: .King, .. }) &&
+        (m.origin + 2 == m.target || m.target + 2 == m.origin) { return .Castle }
+    .Move
+}
+
+// A short, rough impact excites three differently damped wood resonances.
+priv fn knock(t: f64, speed: f64, grain: f64) -> f64 {
+    let x = t * speed
+    let attack = std.num.min(t * 4000.0, 1.0)
+    attack * (6500.0 * (1850.0 * x).sin() * (-85.0 * x).exp() +
+        5100.0 * (4980.0 * x).sin() * (-155.0 * x).exp() +
+        3400.0 * (13200.0 * x).sin() * (-310.0 * x).exp() +
+        6000.0 * grain * (-620.0 * t).exp())
+}
+
+priv fn Contact.wav(effect: Contact) -> std.bytes.Bytes {
+    // Mono signed 16-bit PCM, 24 kHz. Leave room for the second piece.
+    let count: u64 = if effect == .Castle { 4320 } else { 2880 }
+    let bytes = (count * 2).to_u32()
+    let out = std.bytes.Bytes.with_capacity(44 + count * 2)
+    out.push_str("RIFF")
+    out.push_u32_le(36 + bytes)
+    out.push_str("WAVEfmt ")
+    out.push_u32_le(16)
+    out.push_u16_le(1)
+    out.push_u16_le(1)
+    out.push_u32_le(24000)
+    out.push_u32_le(48000)
+    out.push_u16_le(2)
+    out.push_u16_le(16)
+    out.push_str("data")
+    out.push_u32_le(bytes)
+    let seed: u64 = 37
+    for i in 0..count {
+        seed = (seed * 48271) % 2147483647
+        let grain = seed.to_f64() / 1073741824.0 - 1.0
+        let t = i.to_f64() / 24000.0
+        let sample = match effect {
+            .Move => knock(t, 1.0, grain)
+            .Capture => 0.75 * knock(t, 1.76, grain) +
+                (if t >= 0.021 { knock(t - 0.021, 0.79, grain) } else { 0.0 })
+            .Castle => knock(t, 0.87, grain) +
+                (if t >= 0.078 { knock(t - 0.078, 1.13, grain) } else { 0.0 })
+            .Check => 1.18 * knock(t, 1.48, grain) +
+                (if t >= 0.009 { 0.45 * knock(t - 0.009, 1.19, grain) } else { 0.0 })
+        }
+        out.push_u16_le(((sample.to_i64() + 65536) % 65536).to_u16())
+    }
+    out
+}
+
+@derive(Copy)
+struct Landing {
+    effect: Contact
+    human: bool
+}
+
+fn Board.feedback(mut b: Board, before: Layout, previous_ply: u64, msg: Msg) needs { Feedback } {
+    if !b.display.sounds { b.landing = .None; return }
+    if b.landing is .Some(pending) {
+        if msg is .Frame { .. } && b.progress >= 0.72 {
+            let wav = pending.effect.wav()
+            Feedback.play(wav.view_of(), pending.human)
+            b.landing = .None
+        } else if b.game.glide.is_none() { b.landing = .None }
+    }
+    if b.game.position.ply != previous_ply + 1 { return }
+    // A restore, review step or return to live play can also advance one ply.
+    let human = match msg {
+        .Input { .. } | .Choose { command: .Promote { .. } } => true
+        .Think { .. } => false
+        .Choose { .. } | .Continue | .Tool { .. } | .Frame { .. } | .Settings { .. } => return
+    }
+    let .Some(m) = b.game.position.last else { return }
+    let effect = contact(before, m, b.game.position.check)
+    if b.game.glide.is_some() {
+        b.landing = .Some(Landing { effect, human })
+        return
+    }
+    let wav = effect.wav()
+    Feedback.play(wav.view_of(), human)
+}
+
+test "wooden contacts distinguish check, castling and en passant" {
+    let before = Layout.opening()
+    let pawn = Move { origin: 52, target: 36 }
+    assert contact(before, pawn, false) == .Move
+    assert contact(before, pawn, true) == .Check
+    before.cells[62] = .None
+    assert contact(before, Move { origin: 60, target: 62 }, false) == .Castle
+    before.cells[28] = before.cells[52]
+    before.ep = .Some(19)
+    assert contact(before, Move { origin: 28, target: 19 }, false) == .Capture
+    for effect in [Contact.Move, Contact.Capture, Contact.Castle, Contact.Check] {
+        let wav = effect.wav()
+        assert wav.len() <= 44 + 4320 * 2
+        assert std.bytes.load_u32_le(wav.view_of(), 40).to_u64() == wav.len() - 44
+    }
+}

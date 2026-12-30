@@ -1,0 +1,276 @@
+namespace rook
+
+// The board owns one live game. A study borrows its position and keeps the
+// original game intact until Return, including any draw offer and the opponent.
+@derive(Copy, Eq)
+enum Shelf { Closed, Moves, History, Tools, Advice }
+
+@derive(Copy, Eq)
+enum Tool {
+    Moves
+    History
+    Tools
+    Hint
+    Analyze
+    Undo
+    Flip
+    Review
+    Return
+    Practice
+    MainLine
+    Rematch
+    CopyFen
+    PasteFen
+    ImportPgn
+    ExportPgn
+    Window
+    Seek { ply: u64 }
+    Open { index: u64 }
+    Focus { index: u64 }
+    Quick { index: u64 }
+    Dismiss
+}
+
+const QUICK: [Tool; 3] = [.Moves, .History, .Tools]
+const STUDY_TOOLS: [Tool; 8] = [.Undo, .Flip, .Hint, .Analyze, .ImportPgn, .ExportPgn, .CopyFen, .PasteFen]
+
+fn Tool.caption(tool: Tool) -> str {
+    match tool {
+        .Moves => "Moves"
+        .History => "Games"
+        .Tools => "Tools"
+        .Undo => "Undo move"
+        .Flip => "Flip board"
+        .Hint => "Show hint"
+        .Analyze => "Turning point"
+        .CopyFen => "Copy FEN"
+        .PasteFen => "Paste FEN"
+        .ImportPgn => "Open PGN…"
+        .ExportPgn => "Export PGN…"
+        .Window => "New window"
+        .Review => "Review"
+        .Return => "Return"
+        .Practice => "Play Rook"
+        .MainLine => "Main line"
+        .Rematch => "Rematch"
+        .Dismiss => "Close"
+        .Seek { .. } | .Open { .. } | .Focus { .. } | .Quick { .. } => ""
+    }
+}
+
+fn Board.flipped(b: Board) -> bool {
+    b.rotated != (b.game.mode == .Computer && b.game.human == .Black)
+}
+
+fn Board.source(b: Board) -> view Game {
+    if b.review is .Some(original) { return original }
+    b.game
+}
+
+fn Board.line(b: Board) -> view Game {
+    if b.variation is .Some(trial) { return trial }
+    b.source()
+}
+
+fn Board.close_shelf(mut b: Board) {
+    b.quick = .None
+    b.shelf = .Closed
+    b.advice = .None
+    b.tool_cursor = 0
+}
+
+fn Board.dismiss(mut b: Board) {
+    b.close_shelf()
+    b.game.open_panel(.Closed)
+}
+
+priv fn Board.show_shelf(mut b: Board, shelf: Shelf, index: u64) {
+    b.game.open_panel(.More)
+    b.quick = .None
+    b.shelf = shelf
+    b.tool_cursor = index
+}
+
+fn Board.leave_review(mut b: Board) {
+    let original = b.review.take()
+    let .Some(game) = move original else { return }
+    // A pending practice search can have the same ply as the live game.
+    b.search = .None
+    b.generation += 1
+    b.frame_generation += 1
+    b.rotated = b.review_rotated
+    b.variation = .None
+    b.game = move game
+    b.dismiss()
+}
+
+priv fn Board.seek_review(mut b: Board, ply: u64) {
+    if ply > b.line().position.ply { return }
+    let flipped = b.flipped()
+    let trial = b.line().to_owned()
+    if !trial.seek(ply) { return }
+    b.dismiss()
+    if b.review.is_none() {
+        b.review_rotated = b.rotated
+        b.review = .Some(std.mem.replace(mut b.game, move trial))
+    } else {
+        b.game = move trial
+    }
+    b.rotated = flipped
+}
+
+fn Board.study_count(b: Board) -> u64 {
+    match b.shelf {
+        .Moves => b.line().position.ply + 1
+        .History => b.recent.len()
+        .Tools => STUDY_TOOLS.len()
+        .Advice => 1
+        .Closed => 0
+    }
+}
+
+fn Board.study_key(b: Board, action: Action) -> Option<Tool> {
+    let left = action == .Left || action == .UpArrow
+    let right = action == .Right || action == .DownArrow || action == .Tab
+    if b.game.panel == .Closed && b.review.is_some() && b.game.focus.is_none() && b.game.selected().is_none() {
+        let ply = b.game.position.ply
+        let end = b.line().position.ply
+        if action == .Cancel { return .Some(.Return) }
+        if action == .Left { return .Some(.Seek { ply: std.num.min(ply.saturating_sub(1), end) }) }
+        if action == .Right { return .Some(.Seek { ply: std.num.min(ply + 1, end) }) }
+        if action == .UpArrow { return .Some(.Seek { ply: 0 }) }
+        if action == .DownArrow { return .Some(.Seek { ply: end }) }
+    }
+    if b.game.panel != .More { return .None }
+    if b.shelf == .Closed {
+        if b.quick is .Some(i) {
+            if action == .Confirm { return .Some(QUICK[i]) }
+            if left { return .Some(.Quick { index: (i + 2) % 3 }) }
+            if right { return .Some(.Quick { index: i + 1 }) }
+        } else if left && b.game.cursor == 0 {
+            return .Some(.Quick { index: 2 })
+        } else if right && b.game.cursor + 1 == b.game.choices().len() {
+            return .Some(.Quick { index: 0 })
+        }
+        return .None
+    }
+    if action == .Cancel { return .Some(.Dismiss) }
+    let n = b.study_count()
+    if n == 0 { return if action == .Confirm { .Some(.Dismiss) } else { .None } }
+    let i = b.tool_cursor
+    if action == .Confirm {
+        return .Some(match b.shelf {
+            .Moves => if i == 0 && b.variation.is_some() { .MainLine } else { .Seek { ply: i } }
+            .History => .Open { index: i }
+            .Tools => STUDY_TOOLS[i]
+            .Advice => if b.analyzing && b.advice is .Some(a) && a.ply < b.line().position.ply { .Seek { ply: a.ply } } else { .Dismiss }
+            .Closed => .Dismiss
+        })
+    }
+    if left || right {
+        let step: u64 = if b.shelf == .Moves && (action == .UpArrow || action == .DownArrow) { 2 } else { 1 }
+        return .Some(.Focus { index: if left { (i + n - step % n) % n } else { (i + step) % n } })
+    }
+    .None
+}
+
+fn Board.study(mut b: Board, tool: Tool) {
+    if b.editor.is_some() || b.game.panel is .Promotion { .. } { return }
+    match tool {
+        .Focus { index } => if index < b.study_count() {
+            b.tool_cursor = index
+            b.game.panel_focus += 1
+        }
+        .Quick { index } => {
+            b.quick = if index < QUICK.len() { .Some(index) } else { .None }
+            b.game.cursor = 0
+            b.game.panel_focus += 1
+        }
+        .Moves => {
+            let index = std.num.min(b.game.position.ply, b.line().position.ply)
+            b.show_shelf(.Moves, index)
+        }
+        .History => b.show_shelf(.History, 0)
+        .Tools => b.show_shelf(.Tools, 0)
+        .Dismiss => b.dismiss()
+        .Flip => {
+            b.rotated = !b.rotated
+            if b.game.panel != .Closed { b.dismiss() }
+        }
+        .Undo => {
+            b.dismiss()
+            let finished = b.game.position.outcome != .Playing
+            if !b.game.undo() { b.notice = "No move to undo." }
+            else if finished && b.review.is_none() { b.game_id = 0 }
+        }
+        .Review => {
+            let ply = b.source().position.ply
+            b.seek_review(ply)
+        }
+        .Seek { ply } => b.seek_review(ply)
+        .Return => b.leave_review()
+        .MainLine => {
+            let ply = std.num.min(b.game.position.ply, b.source().position.ply)
+            b.variation = .None
+            b.seek_review(ply)
+        }
+        .Practice => {
+            if b.game.position.outcome != .Playing {
+                b.dismiss()
+                b.notice = "Step back to a playable position."
+                return
+            }
+            if b.review.is_none() { b.seek_review(b.game.position.ply) }
+            b.dismiss()
+            if b.game.practice() { b.rotated = false }
+        }
+        .Rematch => {
+            if b.review.is_none() && b.game.rematch() {
+                b.game_id = 0
+                b.rotated = false
+                b.dismiss()
+            }
+        }
+        .Open { index } => {
+            if index >= b.recent.len() { return }
+            b.generation += 1
+            b.frame_generation += 1
+            b.search = .None
+            b.review = .None
+            b.variation = .None
+            b.game_id = b.recent[index].id
+            b.game = b.recent[index].game.clone()
+            b.revision = b.game.record()
+            b.rotated = false
+            b.pending_resume = .None
+            b.dirty_document = true
+            b.dismiss()
+        }
+        .Hint | .Analyze => {
+            b.analyzing = tool == .Analyze
+            b.advice = if tool == .Analyze { b.line().position.turning_point() } else { b.game.position.hint() }
+            b.show_shelf(.Advice, 0)
+        }
+        // Platform actions are performed by the window callback.
+        .ImportPgn | .ExportPgn | .CopyFen | .PasteFen | .Window => b.dismiss()
+    }
+}
+
+fn Board.load_document(mut b: Board, text: str, fen: bool) -> bool {
+    let parsed = if fen { Position.from_fen(std.text.trim_view(text)) } else { Position.from_pgn(text) }
+    let .Some(position) = move parsed else { return false }
+    b.search = .None
+    b.generation += 1
+    b.frame_generation += 1
+    b.editor = .None
+    b.review = .None
+    b.variation = .None
+    b.rotated = false
+    b.pending_resume = .None
+    b.game = Game { position: move position }
+    b.game_id = 0
+    b.progress = 1.0
+    b.dirty_document = true
+    b.dismiss()
+    true
+}

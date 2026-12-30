@@ -18,10 +18,12 @@ Rook is a native chess app for macOS, Windows and Linux, written in [Blood](http
 
 ## What’s inside
 
-- **Play Rook.** Move a white piece to start, or press **P** to play as Black. Change difficulty without losing your position.
+- **Play Rook.** Move a white piece to start, or choose **Rook · Normal** (or press **P**) to play as Black or change difficulty.
 - **Share the board.** Choose **Two players** to play a friend. Click, drag or use the arrow keys and Return.
-- **Try an opening.** In the browser, pick `1. e4`, `1. d4` or `1. Nf3` and watch Rook reply. Press **M** to review moves, undo a turn or flip the board.
-- **Continue a game.** Your moves stay on your device. Choose **More → Continue game** to pick up an unfinished game on desktop or in a browser with local storage.
+- **Review and practice.** Select a move to review it, try a variation or play Rook from there; return to the original game when you’re done. Undo a move, ask for a hint or flip the board from **More**.
+- **Continue a game.** Rook resumes an unfinished game on launch when local storage is available. Open **Games** to revisit saved games; export PGN to keep a portable copy.
+
+See [play and review](RULES.md) for shortcuts, storage details and import limits.
 
 ## Build the browser game
 

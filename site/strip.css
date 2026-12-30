@@ -52,22 +52,29 @@
 }
 
 #strip .bar {
+  --edge: 12px;
+  --seat-inset: 8px;
   display: flex;
   align-items: center;
   gap: 8px;
   min-height: 48px;
-  padding: 6px 12px;
+  padding: 6px var(--edge);
   font-weight: 600;
   user-select: none;
 }
 
-#strip .turn { position: relative; }
-#strip .turn::after {
-  content: "";
+#strip .turn-marker {
   position: absolute;
-  inset: auto 3px -5px;
+  left: calc(var(--edge) + 3px);
+  top: calc(50% + 15px);
+  width: 18px;
   height: 2px;
+  border-radius: 1px;
+  pointer-events: none;
   background: var(--accent);
+}
+#strip .turn-marker.right {
+  transform: translateX(calc(100cqi - 2 * var(--edge) - var(--seat-inset) - 24px));
 }
 
 #strip .message { margin-right: auto; }
@@ -77,7 +84,6 @@
   font-size: .875em;
 }
 #strip .check, #strip .danger { color: var(--alert); }
-#strip .over .turn { display: none; }
 
 #strip .notation, #strip .scoresheet {
   font: 400 1em/1.385 ui-monospace, Menlo, monospace;
@@ -117,7 +123,7 @@
   justify-content: space-between;
   min-width: 138px;
   background: #fffcf40e;
-  padding-inline: 10px 8px;
+  padding-inline: 10px var(--seat-inset);
 }
 #strip .bar .primary { padding-inline: 12px; }
 #strip .bar [aria-expanded="true"] {
@@ -382,17 +388,14 @@
   padding: 4px;
   max-height: 22em;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14ch), 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   overflow-y: auto;
   scrollbar-width: thin;
   border-radius: 6px;
   background: var(--surface);
 }
-#strip .scoresheet li {
-  padding: 4px;
-  border-radius: 4px;
-  white-space: pre-wrap;
-}
+#strip .scoresheet button { padding: 4px; white-space: pre-wrap; font-weight: 400; }
+#strip .scoresheet [aria-current] { color: var(--accent); }
 
 @media (hover: hover) {
   #strip .bar button:hover { background: var(--panel); }
@@ -405,6 +408,7 @@
   #strip.animate .panel { animation: rook-reveal 80ms ease-out; }
   #strip.animate [role="switch"]::after { transition: background-position 80ms ease-out, background-color 80ms ease-out; }
   #strip.animate button { transition: background-color 80ms ease-out; }
+  #strip.animate .turn-marker { transition: transform 110ms ease-out; }
 }
 @keyframes rook-reveal { from { opacity: 0; } }
 
@@ -418,22 +422,22 @@
 
 /* Give the turn and play options priority. The full scoresheet and settings
    stay in More, including when the user's preferred text size increases. */
-@container strip (width < 42em) {
-  #strip .over .notation { display: none; }
-}
 @container strip (width < 37em) {
   #strip .settings .caption { display: none; }
   #strip .started .mode { min-width: 0; }
-  #strip .over .mode { min-width: 34px; padding-inline: 7px; }
+  #strip .over { --seat-inset: 7px; }
+  #strip .over .mode { min-width: 34px; padding-inline: var(--seat-inset); }
   #strip .over .mode .caption { display: none; }
 }
-@container strip (width < 33em) {
-  #strip .notation { display: none; }
+@container strip (width < 35em) {
+  #strip .bar { --edge: 8px; gap: 4px; }
+  #strip .notation { padding-inline: 3px; white-space: normal; }
+  #strip .started .settings { display: none; }
 }
-@container strip (width < 30em) {
-  #strip .over .mode { display: none; }
-  #strip .mode { min-width: 34px; padding-inline: 7px; }
-  #strip .mode .caption { display: none; }
+@container strip (width < 29em) {
+  #strip .bar { --seat-inset: 7px; }
+  #strip .mode { min-width: 34px; padding-inline: var(--seat-inset); }
+  #strip .started .mode .caption { display: none; }
 }
 @container strip (width < 26em) {
   #strip .save-settings { gap: 4px; }
@@ -452,6 +456,7 @@
 }
 @container strip (width < 22em) {
   #strip .settings { display: none; }
+  #strip .mode .caption { display: none; }
   #strip .levels { flex-direction: column; }
 }
 @container settings (width < 20em) {
@@ -462,8 +467,6 @@
   #strip .save-settings button:first-child { flex-basis: 100%; justify-content: flex-start; }
 }
 @container strip (width < 20em) {
-  #strip .bar { flex-wrap: wrap; }
-  #strip .message { width: calc(100% - 32px); }
-  #strip .over .message { width: 100%; }
-  #strip .more { margin-left: auto; }
+  #strip .notation { display: none; }
+  #strip .message { overflow-wrap: anywhere; }
 }

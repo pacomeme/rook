@@ -110,3 +110,26 @@ test "evaluation priority favors promotion and includes the captured piece" {
     assert p.priority(queen) > p.priority(knight)
     assert p.priority(knight) > p.priority(Move { origin: 60, target: 59 })
 }
+
+test "evaluation rewards passed pawns and penalizes isolated doubled pawns" {
+    let passed = diagram("4k3/8/8/3P4/8/8/8/4K3", .White)
+    let blocked = passed.clone()
+    blocked.cells[10] = .Some(Piece { side: .Black, kind: .Pawn })
+    let advanced = blocked.clone()
+    advanced.cells[10] = .None
+    advanced.cells[13] = .Some(Piece { side: .Black, kind: .Pawn })
+    // The enemy pawn remains on the same rank and equally central.
+    assert advanced.evaluate() > blocked.evaluate()
+    let connected = diagram("4k3/8/8/8/8/2PP4/8/4K3", .White)
+    let doubled = diagram("4k3/8/8/8/3P4/3P4/8/4K3", .White)
+    assert connected.evaluate() > doubled.evaluate()
+}
+
+test "evaluation rewards a bishop pair and rooks on open files" {
+    let pair = diagram("4k3/8/8/8/8/8/8/2B1KB2", .White)
+    let knights = diagram("4k3/8/8/8/8/8/8/2N1KN2", .White)
+    assert pair.evaluate() > knights.evaluate()
+    let open = diagram("4k3/8/8/8/8/8/3P4/R3K3", .White)
+    let closed = diagram("4k3/8/8/8/8/8/P7/R3K3", .White)
+    assert open.evaluate() > closed.evaluate()
+}

@@ -1,0 +1,92 @@
+namespace rook
+
+// The native host owns panels and process creation. Blood owns all game data.
+extern service Platform {
+    fn prepare() = "rook_prepare"
+    fn light() -> bool = "rook_light"
+    fn install_menu(host: u64) = "rook_install_menu"
+    fn window() -> bool = "rook_window"
+    fn path(mode: u32, mut out: [u8]) -> i64 = "rook_path"
+}
+
+priv const LAUNCH_FILE: u32 = 0
+priv const OPEN_FILE: u32 = 1
+priv const SAVE_FILE: u32 = 2
+priv const PATH_BYTES: u64 = 131072
+
+// A zero-length result means cancellation or no pending Finder document.
+priv fn document_path(mode: u32) -> Option<str> needs { Platform } {
+    let bytes: Vec<u8> = Vec.filled(PATH_BYTES, 0)
+    let n = Platform.path(mode, mut bytes.items.slice_mut(0, PATH_BYTES))
+    if n == 0 { return .Some("") }
+    if n < 0 || n.to_u64() > bytes.len() { return .None }
+    let path = std.text.from_utf8_slice(bytes.view_of()[0..n.to_u64()]) catch {
+        std.Malformed { .. } => return .None
+    }
+    .Some(move path)
+}
+
+priv fn Board.import_file(mut b: Board, path: str) -> str needs { std.sys.Fs } {
+    let data = std.sys.Fs.read_regular_bounded_nofollow(path, 262144) catch {
+        std.sys.IoError { .. } => return "Can’t read PGN. Choose a regular file up to 256 KB."
+    }
+    let text = std.text.from_utf8_slice(data.view_of()) catch {
+        std.Malformed { .. } => return "PGN must be UTF-8."
+    }
+    if !b.load_document(text, false) { return "Invalid or unsupported PGN." }
+    "PGN opened."
+}
+
+fn Board.launch(mut b: Board, args: Vec<str>) needs { Platform, std.sys.Fs, std.sys.Clock } {
+    let .Some(finder) = document_path(LAUNCH_FILE) else {
+        b.notice = "Can’t open Finder document."
+        return
+    }
+    let path = finder
+    if path.is_empty() && !args.is_empty() {
+        if args[0] == "--new-window" {
+            b.pending_resume = .None
+            b.game.resume_available = false
+            return
+        }
+        if !args[0].starts_with("-") { path = args[0].clone() }
+    }
+    if path.is_empty() {
+        b.resume_latest()
+        return
+    }
+    let notice = b.import_file(path)
+    if b.dirty_document {
+        let cmds = ui.Cmds.new<Msg>()
+        b.update_native(.Tool { tool: .ImportPgn }, mut cmds)
+        if !b.notice.is_empty() { return }
+    }
+    b.notice = notice
+}
+
+fn Board.platform_action(mut b: Board, event: Msg, host: u64) -> str
+    needs { Platform, ui.WindowHost, std.sys.Fs } {
+    let .Tool { tool } = event else { return "" }
+    if tool == .Window {
+        if !Platform.window() { return "Couldn’t open a new window." }
+    } else if tool == .CopyFen {
+        if !ui.engine.host_clipboard_write(host, b.game.position.fen()) { return "Can’t copy FEN." }
+        return "FEN copied."
+    } else if tool == .PasteFen {
+        let .Some(text) = ui.engine.host_clipboard_read(host) else { return "Clipboard has no text." }
+        if !b.load_document(text, true) { return "Clipboard has no valid FEN." }
+        return "Position pasted."
+    } else if tool == .ImportPgn || tool == .ExportPgn {
+        let .Some(path) = document_path(if tool == .ImportPgn { OPEN_FILE } else { SAVE_FILE }) else {
+            if std.os.target() is .Linux { return "Can’t open dialog. Check Zenity or KDialog." }
+            return "Can’t open file dialog."
+        }
+        if path.is_empty() { return "" }
+        if tool == .ImportPgn { return b.import_file(path) }
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(b.game.position.pgn())) catch {
+            std.sys.IoError { .. } => return "Can’t save PGN in this location."
+        }
+        return "PGN exported."
+    }
+    ""
+}

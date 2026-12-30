@@ -1,0 +1,129 @@
+namespace rook
+
+test "review variations, practice and keyboard navigation leave live play untouched" {
+    let b = bot_board(true)
+    b.rotated = true
+    assert b.game.position.play(52, 36)
+    assert b.game.position.play(12, 28)
+    let saved = b.game.record()
+    let cmds = ui.Cmds.new<Msg>()
+    b.update(.Tool { tool: .Seek { ply: 1 } }, mut cmds, 0)
+    assert b.game.mode == .Local && b.flipped()
+    let grid = Grid.fit(576.0, 624.0, 1.0)
+    grid.flipped = true
+    for i in [10u64, 26] {
+        let point = grid.center(i)
+        b.update(.Input { action: .Down, point, grid }, mut cmds, 0)
+        b.update(.Input { action: .Up, point, grid }, mut cmds, 0)
+    }
+    assert b.game.position.notation() == "1... c5"
+    assert b.variation.is_some()
+    for action in [Action.Left, .Right] {
+        b.update(.Input { action, point: grid.center(0), grid }, mut cmds, 0)
+    }
+    assert b.game.position.notation() == "1... c5"
+    b.update(.Tool { tool: .MainLine }, mut cmds, 0)
+    assert b.game.position.notation() == "1... e5"
+    b.update(.Tool { tool: .Practice }, mut cmds, 0)
+    assert b.game.mode == .Computer && !b.flipped()
+    b.update(.Input { action: .Cancel, point: grid.center(0), grid }, mut cmds, 0)
+    assert b.game.record() == saved && b.review.is_none() && b.flipped()
+}
+
+test "return during practice discards even a same ply search" {
+    let b = bot_board(true)
+    assert b.game.position.play(52, 36)
+    let cmds = ui.Cmds.new<Msg>()
+    b.update(.Tool { tool: .Seek { ply: 0 } }, mut cmds, 0)
+    b.update(.Tool { tool: .Practice }, mut cmds, 0)
+    let grid = Grid.fit(576.0, 624.0, 1.0)
+    for i in [51u64, 35] {
+        let point = grid.center(i)
+        b.update(.Input { action: .Down, point, grid }, mut cmds, 0)
+        b.update(.Input { action: .Up, point, grid }, mut cmds, 0)
+    }
+    let .Some(.After { msg: stale, .. }) = cmds.pop() else { assert false }
+    assert b.search.is_some() && b.game.position.notation() == "1. d4"
+    b.update(.Tool { tool: .Return }, mut cmds, 0)
+    b.update_with_search(stale, mut cmds, 0) { mut _search, _now => true }
+    assert b.game.position.notation() == "1. e4" && b.search.is_some()
+    let .Some(.After { msg: fresh, .. }) = cmds.pop() else { assert false }
+    b.update_with_search(fresh, mut cmds, 0) { mut _search, _now => true }
+    assert b.game.position.ply == 2 && !b.game.bot_turn()
+}
+
+test "history opens without replacing a newer revision and keeps divergent moves" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let first = bot_board(true)
+        let second = bot_board(true)
+        first.load_save(SaveSlot.in_directory("/rook"))
+        second.load_save(SaveSlot.in_directory("/rook"))
+        let cmds = ui.Cmds.new<Msg>()
+        assert first.load_document("1. e4 *", false)
+        first.update_native(.Tool { tool: .ImportPgn }, mut cmds)
+        second.update_native(.Tool { tool: .History }, mut cmds)
+        autosave_click(mut first, 12, mut cmds)
+        autosave_click(mut first, 28, mut cmds)
+        second.update_native(.Tool { tool: .Open { index: 0 } }, mut cmds)
+        let slot = SaveSlot.in_directory("/rook")
+        assert slot.recent()[0].game.position.notation() == "1... e5"
+        autosave_click(mut second, 10, mut cmds)
+        autosave_click(mut second, 26, mut cmds)
+        let games = slot.recent()
+        assert games.len() == 2
+        assert games[0].game.position.notation() == "1... c5"
+        assert games[1].game.position.notation() == "1... e5"
+        let restored = bot_board(true)
+        restored.load_save(move slot)
+        restored.resume_latest()
+        assert restored.game.record() == second.game.record()
+    }
+}
+
+test "review never saves over a result and undo starts another game" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let slot = SaveSlot.in_directory("/rook")
+        let b = bot_board(true)
+        b.load_save(SaveSlot.in_directory("/rook"))
+        let cmds = ui.Cmds.new<Msg>()
+        assert b.load_document("1. f3 e5 2. g4 Qh4# 0-1", false)
+        b.update_native(.Tool { tool: .ImportPgn }, mut cmds)
+        let finished = b.game.record()
+        b.update_native(.Tool { tool: .Seek { ply: 2 } }, mut cmds)
+        autosave_click(mut b, 52, mut cmds)
+        autosave_click(mut b, 36, mut cmds)
+        assert b.game.position.notation() == "2. e4"
+        b.update_native(.Tool { tool: .Return }, mut cmds)
+        assert b.game.record() == finished
+        assert slot.recent().len() == 1
+        b.update_native(.Tool { tool: .Undo }, mut cmds)
+        let games = slot.recent()
+        assert games.len() == 2
+        assert games[0].game.position.ply == 3
+        assert games[1].game.record() == finished
+    }
+}
+
+test "a fresh board after a FEN import preserves the zero move position" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let b = bot_board(true)
+        b.load_save(SaveSlot.in_directory("/rook"))
+        let cmds = ui.Cmds.new<Msg>()
+        let fen = "4k3/8/8/8/8/8/4q3/4R1K1 w - - 0 1"
+        assert b.load_document("  $fen\r\n", true)
+        b.update_native(.Tool { tool: .PasteFen }, mut cmds)
+        assert !b.load_document("bad game", false)
+        assert b.game.position.fen() == fen
+        b.update_native(.Choose { command: .New }, mut cmds)
+        assert b.game_id == 0
+        let reopened = bot_board(true)
+        reopened.load_save(SaveSlot.in_directory("/rook"))
+        reopened.resume_latest()
+        assert reopened.game.position.layout == Layout.opening()
+        autosave_click(mut b, 52, mut cmds)
+        autosave_click(mut b, 36, mut cmds)
+        let games = SaveSlot.in_directory("/rook").recent()
+        assert games.len() == 2
+        assert games[1].game.position.fen() == fen
+    }
+}

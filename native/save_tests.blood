@@ -1,6 +1,6 @@
 namespace rook
 
-priv fn autosave_click(mut b: Board, square: u64, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+fn autosave_click(mut b: Board, square: u64, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Clock } {
     let grid = Grid.fit(576.0, 624.0, 1.0)
     let point = grid.center(square)
     b.update_native(.Input { action: .Down, point, grid }, mut cmds)
@@ -14,7 +14,7 @@ priv fn seed_slot(slot: SaveSlot, game: Game) needs { std.sys.Fs } fails { std.s
 }
 
 test "settings preview pauses play, rolls back on cancel and persists separately from the game" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
         let temp = std.test.TempDir.with_prefix("rook-display")?
         defer std.test.TempDir.close_quiet(move temp)
         let board = bot_board(true)
@@ -51,7 +51,7 @@ test "settings preview pauses play, rolls back on cancel and persists separately
 }
 
 test "native autosave replaces the pending game only after a move and clears on restart" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
         let temp = std.test.TempDir.with_prefix("rook-autosave")?
         defer std.test.TempDir.close_quiet(move temp)
         let directory = temp.join("rook")?
@@ -117,7 +117,7 @@ test "native autosave replaces the pending game only after a move and clears on 
 }
 
 test "native restart preserves a different game or directory in the slot" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
         let temp = std.test.TempDir.with_prefix("rook-shared-save")?
         defer std.test.TempDir.close_quiet(move temp)
         let slot = SaveSlot.in_directory(temp.path())
@@ -152,7 +152,7 @@ test "native restart preserves a different game or directory in the slot" {
 }
 
 test "native autosave leaves play available when storage cannot be written" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
         let temp = std.test.TempDir.with_prefix("rook-no-save")?
         defer std.test.TempDir.close_quiet(move temp)
         let blocked = temp.join("blocked")?

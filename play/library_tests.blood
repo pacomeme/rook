@@ -1,0 +1,109 @@
+namespace rook
+
+test "archive records round trip and reject noncanonical data" {
+    let g = Game.computer_opening()
+    assert g.position.play(52, 36)
+    assert g.position.play(12, 28)
+    let text = g.record()
+    let .Some(restored) = Game.load_record(text) else { assert false; return }
+    assert restored.record() == text
+    assert Game.load_record("$text;").is_none()
+    assert Game.load_record("R3|||||||").is_none()
+    assert Game.load_record(Game.opening().record()).is_some()
+}
+
+test "undo returns to human turn and seek enters local analysis" {
+    let g = Game.computer_opening()
+    assert g.position.play(52, 36)
+    assert g.position.play(12, 28)
+    assert g.undo()
+    assert g.position.ply == 0
+    assert g.mode == .Computer
+    assert !g.can_undo()
+    assert g.position.play(52, 36)
+    assert g.seek(0)
+    assert g.mode == .Local
+    assert g.practice()
+    assert g.human == .White
+}
+
+test "seek to end replays a playable game from a FEN root" {
+    let .Some(p) = Position.from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 7 12") else { assert false; return }
+    let g = Game { position: move p }
+    assert g.position.play(12, 28)
+    assert g.position.play(52, 36)
+    let fen = g.position.fen()
+    assert g.seek(2)
+    assert g.position.fen() == fen
+    assert g.position.outcome == .Playing
+    assert g.position.play(6, 21)
+    assert g.seek(0)
+    assert g.position.fullmove == 12
+    assert g.position.quiet == 7
+    assert g.position.layout.turn == .Black
+}
+
+test "resigning after declining a draw still saves a restorable result" {
+    let g = Game.opening()
+    assert g.position.play(52, 36)
+    assert g.position.play(12, 28)
+    assert g.position.offer() && g.position.reply(false)
+    assert g.position.concede(.White, .Resignation)
+    let .Some(restored) = Game.load_record(g.record()) else { assert false }
+    assert restored.position.outcome == g.position.outcome
+}
+
+test "PGN declared results survive archive replay" {
+    let texts: [str; 4] = ["1. e4 1/2-1/2", "1. e4 1-0", "1. e4 0-1", "1/2-1/2"]
+    for text in texts {
+        let .Some(p) = Position.from_pgn(text) else { assert false; return }
+        let g = Game { position: move p }
+        let record = g.record()
+        let .Some(restored) = Game.load_record(record) else { assert false; return }
+        assert restored.position.outcome == g.position.outcome
+        assert restored.position.fen() == g.position.fen()
+        assert restored.position.played == g.position.played
+        assert restored.record() == record
+    }
+    // PGN does not encode why a winner was declared; concede() would instead
+    // adjudicate this particular position as a no-mate draw.
+    let pgn = "[SetUp \"1\"]\n[FEN \"4k2r/8/8/8/8/8/8/4K3 w - - 0 1\"]\n\n1-0"
+    let .Some(p) = Position.from_pgn(pgn) else { assert false; return }
+    let g = Game { position: move p }
+    let .Some(restored) = Game.load_record(g.record()) else { assert false; return }
+    assert restored.position.outcome == .Won { side: .White, reason: .Resignation }
+    assert restored.position.pgn() == g.position.pgn()
+}
+
+test "archive preserves forced outcomes and rejects inconsistent results" {
+    let .Some(p) = Position.from_pgn("1. f3 e5 2. g4 Qh4# 0-1") else { assert false; return }
+    let g = Game { position: move p }
+    let .Some(restored) = Game.load_record(g.record()) else { assert false; return }
+    assert restored.position.outcome == .Won { side: .Black, reason: .Mate }
+    assert Game.load_record(g.record().replace("|BM|", "|DA|")).is_none()
+    assert Game.load_record(g.record().replace("|BM|", "|WR|")).is_none()
+    let opening = Game.opening().record()
+    assert Game.load_record(opening.replace("|P|", "|WM|")).is_none()
+    let .Some(dead) = Position.from_pgn("[SetUp \"1\"]\n[FEN \"4k3/8/8/8/8/8/8/4K3 w - - 0 1\"]\n\n1/2-1/2") else {
+        assert false
+        return
+    }
+    let dead_game = Game { position: move dead }
+    let .Some(dead_restored) = Game.load_record(dead_game.record()) else { assert false; return }
+    assert dead_restored.position.outcome == .Drawn { reason: .Dead }
+    assert Game.load_record(dead_game.record().replace("|DD|", "|DA|")).is_none()
+}
+
+test "legacy resume rejects custom root even when opening moves replay" {
+    let fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 9 23"
+    let .Some(p) = Position.from_fen(fen) else { assert false; return }
+    let g = Game { position: move p }
+    assert g.position.play(52, 36)
+    assert g.save().is_none()
+    let .Some(saved) = Game.load_record(g.record()) else { assert false; return }
+    assert saved.position.fen() == g.position.fen()
+    assert saved.save().is_none()
+    let opening = Game.opening()
+    assert opening.position.play(52, 36)
+    assert opening.save().is_some()
+}

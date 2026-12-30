@@ -22,6 +22,7 @@ body {
     #101316;
 }
 main {
+  container: game-window / inline-size;
   width: min(100vw, 576px, max(352px, 100svh - 176px));
   padding-block: 8px;
 }
@@ -69,6 +70,39 @@ h1 svg { width: 24px; height: 26px; }
 .tool:disabled { color: #b6bdc5; cursor: default; }
 #game { position: relative; }
 #strip { min-height: 48px; }
+.rail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  background: var(--strip);
+  border-top: 1px solid #ffffff1f;
+  padding: 6px 10px;
+}
+.rail .tool { min-height: 34px; }
+.rail .tool:enabled:hover { background: #ffffff14; }
+.rail .primary { margin-left: auto; }
+.tool.primary { background: #ffb577; color: #101316; }
+.tool.primary:enabled:hover { background: #ffca9d; }
+.rail strong { color: #ffb577; padding-inline: 4px; font-weight: 600; }
+.steps { display: flex; align-items: center; gap: 4px; }
+.steps .tool, [data-action="dismiss"], dialog form button:only-child { font-size: 18px; }
+#progress { color: #b6bdc5; font-variant-numeric: tabular-nums; }
+#advice { padding-block: 10px; }
+#advice div { flex: 1 1 160px; padding-inline: 4px; line-height: 1.5; }
+#advice strong { display: block; padding: 0; }
+#advice span { color: #d1d7db; }
+@container game-window (width < 460px) {
+  #games span { display: none; }
+  .rail { padding-inline: 6px; gap: 2px; }
+  .rail .tool { padding-inline: 6px; }
+}
+@container game-window (width < 310px) {
+  header .tool, footer .tool { padding-inline: 4px; }
+  header #new svg, footer #help svg { display: none; }
+  header h1 { font-size: 18px; }
+  header h1 svg { width: 18px; }
+}
 footer {
   color: #b6bdc5;
   height: 52px;
@@ -108,6 +142,48 @@ dialog h2 { margin: 0; font-size: 18px; line-height: 22px; letter-spacing: -.02e
 dialog h3 { margin: 20px 0 0; font-size: 14px; }
 dialog p, dialog a { color: #b6bdc5; }
 dialog strong { color: #fffcf4; font-weight: 600; }
+dialog label { display: block; margin: 16px 0; font-weight: 600; }
+dialog textarea, dialog input {
+  display: block;
+  margin-top: 6px;
+  padding: 8px;
+  font: 1rem/1.45 ui-monospace, Menlo, monospace;
+  background: #191b1e;
+  border: 1px solid #ffffff29;
+  border-radius: 6px;
+  width: 100%;
+  resize: vertical;
+}
+dialog :is(textarea, input):focus-visible { outline-color: #ffb577; }
+#game-file-error { color: #ff9792; }
+#library { width: min(420px, 100vw - 24px); }
+#library p { margin: 6px 0 14px; }
+#records { max-height: min(56svh, 480px); overflow-y: auto; overscroll-behavior: contain; }
+#library-import { margin-top: 12px; background: #191b1e; }
+#library-import:hover { background: #41464b; }
+.record {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  padding: 10px;
+  gap: 2px 14px;
+  width: 100%;
+  color: #b6bdc5;
+  font-weight: 400;
+  text-align: left;
+}
+.record:hover { background: #41464b; }
+.record:focus-visible { outline-offset: -2px; }
+.record[aria-current] strong { color: #ffb577; }
+.record time { font-size: .94em; }
+.miniature {
+  grid-row: 1 / 4;
+  display: grid;
+  grid-template: repeat(8, 1fr) / repeat(8, 1fr);
+  width: clamp(64px, 20vw, 88px);
+  aspect-ratio: 1;
+  background: conic-gradient(var(--dark) 25%, var(--light) 0 50%, var(--dark) 0 75%, var(--light) 0) 0 0 / 25% 25%;
+}
+.miniature img { width: 100%; height: 100%; min-width: 0; min-height: 0; }
 dialog dl { display: grid; grid-template-columns: auto 1fr; gap: 8px; }
 dialog dd { margin: 0; text-align: right; color: #b6bdc5; }
 #downloads { overscroll-behavior: contain; overflow-wrap: anywhere; }
@@ -154,4 +230,26 @@ kbd { font: 12px ui-monospace, Menlo, monospace; color: #fffcf4; }
   header { height: 32px; }
   h1 { font-size: 18px; }
   h1 svg { width: 18px; height: 20px; }
+}
+@media (display-mode: fullscreen), (max-height: 560px) {
+  body > main:has(:is(#review, #finish):not([hidden])) { width: min(100vw, max(260px, 100svh - 182px)); }
+}
+@media (max-height: 560px) and (min-width: 560px) and (orientation: landscape) {
+  body > main:has(:is(#review, #finish):not([hidden])) { width: min(100vw, 100svh + 50px); }
+  :is(body > main, #play:target) #game:has(:is(#review, #finish):not([hidden])) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 146px;
+  }
+  #board, #strip { grid-column: 1; }
+  :is(#finish, #review) {
+    grid-area: 1 / 2 / 3;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    justify-content: center;
+    gap: 8px;
+    border-top: none;
+    border-left: 1px solid #ffffff1f;
+  }
+  .rail .primary { margin-left: 0; }
+  #advice { grid-column: 1 / -1; }
 }

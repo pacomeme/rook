@@ -1,0 +1,235 @@
+// Exercise browser history and review against the same Wasm records used in play.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { createEngine } from '../site/engine.mjs';
+import { createHistory, createStudy } from '../site/study.mjs';
+
+const bytes = readFileSync('build/rook.wasm');
+const mate = '1. f3 e5 2. g4 Qh4# 0-1';
+
+async function tab(t) {
+  const game = await createEngine(bytes);
+  t.after(() => game.dispose());
+  return { game, history: createHistory(game), study: createStudy(game) };
+}
+
+function storage(t) {
+  const data = new Map();
+  const store = {
+    writable: true,
+    get length() { return data.size; },
+    key(i) { return [...data.keys()][i] ?? null; },
+    getItem(key) { return data.get(key) ?? null; },
+    setItem(key, value) {
+      if (!this.writable) throw new DOMException('Storage full', 'QuotaExceededError');
+      data.set(key, String(value));
+    },
+    removeItem(key) { data.delete(key); },
+  };
+  // Node versions differ in whether the browser storage global already exists.
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: store });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
+    else delete globalThis.localStorage;
+  });
+  return store;
+}
+
+test('two tabs can advance the same saved position without losing either continuation', async t => {
+  storage(t);
+  const a = await tab(t);
+  const b = await tab(t);
+  assert.ok(a.game.importPgn('1. e4 *'));
+  a.history.save(a.game.state());
+  assert.ok(b.history.resume());
+  assert.equal(b.game.record(), a.game.record());
+  assert.ok(a.game.move(12, 28)); // e5
+  a.history.save(a.game.state());
+  assert.ok(b.game.move(10, 26)); // c5
+  b.history.save(b.game.state());
+  assert.ok(a.game.move(62, 45)); // Nf3
+  a.history.save(a.game.state());
+
+  const reader = await tab(t);
+  const entries = reader.history.entries();
+  assert.equal(entries.length, 2);
+  for (const entry of entries) {
+    assert.ok(reader.history.load(entry));
+    assert.equal(reader.game.record(), entry.ply === 3 ? a.game.record() : b.game.record());
+  }
+  assert.deepEqual(entries.map(entry => entry.ply).sort(), [2, 3]);
+});
+
+test('a failed write keeps the last durable game and a playable in-tab continuation', async t => {
+  const store = storage(t);
+  const { game, history } = await tab(t);
+  assert.ok(game.importPgn('1. e4 *'));
+  history.save(game.state());
+  const durable = game.record();
+  store.writable = false;
+  assert.ok(game.move(12, 28));
+  history.save(game.state());
+  assert.match(history.message, /PGN/);
+  const reader = await tab(t);
+  assert.ok(reader.history.resume());
+  assert.equal(reader.game.record(), durable);
+  const pending = history.entries().find(entry => entry.record === game.record());
+  assert.ok(pending);
+  assert.ok(history.load(pending));
+  store.writable = true;
+  assert.ok(game.move(62, 45));
+  history.save(game.state());
+  assert.equal(history.message, '');
+  assert.ok(reader.history.entries().some(entry => entry.record === game.record()));
+  assert.ok(!history.entries().some(entry => entry.key === pending.key));
+});
+
+test('a recovered store saves pending results before clearing the warning', async t => {
+  const store = storage(t);
+  const { game, history } = await tab(t);
+  assert.ok(game.importPgn('1. f3 e5 2. g4 *'));
+  history.save(game.state());
+  store.writable = false;
+  assert.ok(game.move(3, 39));
+  history.save(game.state());
+  const result = game.record();
+  assert.match(history.message, /PGN/);
+  store.writable = true;
+  history.reset();
+  assert.ok(game.importPgn('1. d4 *'));
+  history.save(game.state());
+  assert.equal(history.message, '');
+  const reader = await tab(t);
+  const entries = reader.history.entries();
+  assert.equal(entries.length, 2);
+  assert.ok(entries.some(entry => entry.over && entry.record === result));
+});
+
+test('pasted text accepts bare PGN results and FEN with a trailing newline', async t => {
+  const { game } = await tab(t);
+  const fen = game.fen();
+  assert.ok(game.importGame('1/2-1/2'));
+  assert.ok(game.state().over);
+  assert.ok(game.importGame(`  ${fen}\r\n`));
+  assert.equal(game.fen(), fen);
+  assert.equal(game.state().over, false);
+});
+
+test('practice leaves the original draw offer for the other player', async t => {
+  const { game, study } = await tab(t);
+  assert.ok(game.importPgn('1. e4 e5 *'));
+  assert.ok(game.command('More'));
+  assert.ok(game.choose(game.state().choices.findIndex(title => title.startsWith('Offer draw'))));
+  assert.ok(game.state().offered);
+  assert.ok(study.play());
+  assert.equal(game.state().offered, false);
+  assert.ok(study.leave());
+  assert.ok(game.state().offered);
+});
+
+test('early declared draws survive study and relaunch from history', async t => {
+  storage(t);
+  const { game, history, study } = await tab(t);
+  assert.ok(game.importPgn('1. e4 1/2-1/2'));
+  history.save(game.state());
+  const result = game.record();
+  assert.ok(study.seek(0));
+  assert.ok(study.leave());
+  assert.equal(game.record(), result);
+  const reader = await tab(t);
+  assert.ok(reader.history.load(reader.history.entries()[0]));
+  assert.equal(reader.game.record(), result);
+});
+
+test('launch migrates a legacy save once and skips damaged and completed games', async t => {
+  const store = storage(t);
+  const { game } = await tab(t);
+  assert.ok(game.importPgn('1. d4 *'));
+  store.setItem('rook.game', `1:${Buffer.from(game.save()).toString('base64')}`);
+  const migrated = await tab(t);
+  assert.ok(migrated.history.resume());
+  assert.equal(migrated.game.record(), game.record());
+  assert.equal(migrated.history.entries().length, 1);
+  const finished = await tab(t);
+  assert.ok(finished.game.importPgn(mate));
+  finished.history.save(finished.game.state());
+  store.setItem('rook.history.invalid', '{');
+  store.setItem('rook.history.damaged', JSON.stringify({
+    ...migrated.history.current, date: 8640000000000000, record: 'bad record',
+  }));
+  const reader = await tab(t);
+  assert.ok(reader.history.resume());
+  assert.equal(reader.history.current.key, migrated.history.current.key);
+  store.removeItem(migrated.history.current.key);
+  const fresh = await tab(t);
+  assert.equal(fresh.history.resume(), false);
+  assert.deepEqual(fresh.game.state().moves, []);
+});
+
+test('undoing checkmate preserves the result and resumes the new continuation', async t => {
+  storage(t);
+  const { game, history } = await tab(t);
+  assert.ok(game.importPgn(mate));
+  history.save(game.state());
+  const result = game.record();
+  assert.ok(game.undo());
+  history.save(game.state());
+  const reader = await tab(t);
+  assert.ok(reader.history.resume());
+  assert.equal(reader.game.record(), game.record());
+  assert.equal(reader.history.entries().length, 2);
+  assert.ok(reader.history.load(reader.history.entries().find(entry => entry.over)));
+  assert.equal(reader.game.record(), result);
+});
+
+test('review retains the tail of each line and returns to the original checkmate', async t => {
+  const { game, study } = await tab(t);
+  assert.ok(game.importPgn(mate));
+  const result = game.record();
+  const moves = game.state().moves;
+  assert.ok(study.seek(3));
+  assert.deepEqual(study.moves, moves);
+  assert.ok(game.move(1, 18)); // Nc6 instead of Qh4#
+  study.advance();
+  assert.ok(study.variation);
+  assert.equal(study.fork, 3);
+  const variation = game.record();
+  assert.ok(study.seek(0));
+  assert.equal(study.seek(5), false);
+  assert.deepEqual(game.state().moves, []);
+  assert.ok(study.seek(4));
+  assert.equal(game.record(), variation);
+  assert.ok(study.seek(study.fork, true));
+  assert.equal(study.variation, false);
+  assert.deepEqual(study.moves, moves);
+  assert.ok(study.leave());
+  assert.equal(game.record(), result);
+  assert.equal(study.active, false);
+});
+
+test('practice as Black can be reviewed and discarded without changing the saved game', async t => {
+  storage(t);
+  const { game, history, study } = await tab(t);
+  assert.ok(game.importPgn(mate));
+  history.save(game.state());
+  const original = game.record();
+  assert.equal(study.play(), false);
+  assert.equal(study.active, false);
+  assert.ok(study.seek(1));
+  assert.ok(study.play());
+  assert.ok(study.practice);
+  assert.equal(game.state().human, 'black');
+  assert.ok(game.move(10, 26));
+  study.advance();
+  assert.ok(game.state().bot);
+  assert.ok(study.seek(1));
+  assert.equal(study.practice, false);
+  assert.equal(game.state().bot, false);
+  assert.equal(study.moves.at(-1), '1... c5');
+  assert.ok(study.leave());
+  assert.equal(game.record(), original);
+  assert.equal(game.state().over, true);
+  assert.deepEqual(history.entries().map(entry => entry.record), [original]);
+});
