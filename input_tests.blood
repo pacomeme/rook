@@ -4,10 +4,12 @@ test "draw and hit edges agree at minimum, default and fractional cell sizes" {
     for grid in [Grid.fit(352.0, 400.0, 1.0), Grid.fit(576.0, 624.0, 2.0),
                  Grid.fit(697.0, 501.0, 2.0), Grid.fit(481.0, 731.0, 1.0)] {
         for i in 0..64 {
-            assert grid.hit(grid.center(i)) == .Some(i)
             let x = grid.x + grid.edge(i % 8)
             let y = grid.y + grid.edge(i / 8)
-            assert grid.hit(Point { x, y }) == .Some(i)
+            for point in [grid.center(i), Point { x, y }] {
+                let .Some(hit) = grid.hit(point) else { assert false; return }
+                assert hit == i
+            }
         }
         assert grid.hit(Point { x: grid.x - 0.1, y: grid.y }).is_none()
         assert grid.hit(Point { x: grid.x, y: grid.y + grid.side }).is_none()
@@ -47,7 +49,10 @@ test "illegal and outside drops retain targets, Escape cancels even on late rele
     for action in [Action.Drag, .Cancel, .Up] {
         g.input(action, grid, grid.center(36), 0.0)
     }
+    g.place(64, 36, .Some(0.0))
+    g.place(52, std.u64.MAX, .Some(0.0))
     assert g.selected().is_none()
+    assert g.panel == .Closed
     assert g.position.ply == 0
 }
 

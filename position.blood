@@ -11,7 +11,21 @@ fn Side.other(side: Side) -> Side {
 @derive(Copy, Eq)
 enum Kind { Pawn, Knight, Bishop, Rook, Queen, King }
 
-const PROMOTIONS: [Kind; 4] = [.Queen, .Rook, .Bishop, .Knight]
+pub type Square = u64 where self < 64
+
+@derive(Copy, Eq)
+pub enum Promotion { Queen, Rook, Bishop, Knight }
+
+const PROMOTIONS: [Promotion; 4] = [.Queen, .Rook, .Bishop, .Knight]
+
+pub fn Promotion.kind(promotion: Promotion) -> Kind {
+    match promotion {
+        .Queen => .Queen
+        .Rook => .Rook
+        .Bishop => .Bishop
+        .Knight => .Knight
+    }
+}
 
 @derive(Copy, Eq)
 struct Piece {
@@ -21,9 +35,15 @@ struct Piece {
 
 @derive(Copy, Eq)
 struct Move {
-    origin: u64
-    target: u64
-    promotion: Option<Kind> = .None
+    origin: Square
+    target: Square
+    promotion: Option<Promotion> = .None
+}
+
+pub fn Move.from_indices(origin: u64, target: u64, promotion: Option<Promotion>) -> Option<Move> {
+    let .Some(a) = Square.check(origin) else { return .None }
+    let .Some(b) = Square.check(target) else { return .None }
+    .Some(Move { origin: a, target: b, promotion })
 }
 
 @derive(Eq)
@@ -147,9 +167,9 @@ priv fn Layout.castle(p: Layout, a: u64, b: u64) -> bool {
 // The sole legality boundary for play, previews, intended claims and perft.
 @budget(max_heap_allocs: 0)
 fn Layout.after(p: Layout, m: Move) -> Option<Layout> {
-    let a = m.origin
-    let b = m.target
-    if a >= 64 || b >= 64 || a == b { return .None }
+    let a: u64 = m.origin
+    let b: u64 = m.target
+    if a == b { return .None }
     let .Some(piece) = p.cells[a] else { return .None }
     if piece.side != p.turn { return .None }
     if p.cells[b] is .Some(other) {
@@ -162,12 +182,10 @@ fn Layout.after(p: Layout, m: Move) -> Option<Layout> {
         if !p.castle(a, b) { return .None }
     } else if !p.attacks(piece, a, b) { return .None }
     if p.promotes(a, b) != m.promotion.is_some() { return .None }
-    if m.promotion is .Some(k) {
-        if k == .King || k == .Pawn { return .None }
-    }
+    let kind = if m.promotion is .Some(promotion) { promotion.kind() } else { piece.kind }
     let next = p.clone()
     next.cells[a] = .None
-    next.cells[b] = .Some(Piece { side: piece.side, kind: m.promotion ?? piece.kind })
+    next.cells[b] = .Some(Piece { side: piece.side, kind })
     next.ep = .None
     if piece.kind == .Pawn {
         if a % 8 != b % 8 && p.cells[b].is_none() { next.cells[a / 8 * 8 + b % 8] = .None }
@@ -190,17 +208,24 @@ fn Layout.after(p: Layout, m: Move) -> Option<Layout> {
     .Some(next)
 }
 
-fn Layout.allows(p: Layout, a: u64, b: u64) -> bool {
+priv fn Layout.preview(p: Layout, a: Square, b: Square) -> Option<Move> {
     // All four promotion choices leave the same blockers for our king.
-    let promotion: Option<Kind> = if p.promotes(a, b) { .Some(.Queen) } else { .None }
-    p.after(Move { origin: a, target: b, promotion }).is_some()
+    let promotion: Option<Promotion> = if p.promotes(a, b) { .Some(.Queen) } else { .None }
+    let m = Move { origin: a, target: b, promotion }
+    if p.after(m).is_some() { .Some(m) } else { .None }
+}
+
+fn Layout.allows(p: Layout, a: u64, b: u64) -> bool {
+    let .Some(origin) = Square.check(a) else { return false }
+    let .Some(target) = Square.check(b) else { return false }
+    p.preview(origin, target).is_some()
 }
 
 fn Layout.has_move(p: Layout) -> bool {
     for a in 0..64 {
         if !p.owns(a) { continue }
         for b in 0..64 {
-            if p.allows(a, b) { return true }
+            if p.preview(Square(a), Square(b)).is_some() { return true }
         }
     }
     false
@@ -211,12 +236,12 @@ fn Layout.moves(p: Layout) -> Vec<Move> {
     for a in 0..64 {
         if !p.owns(a) { continue }
         for b in 0..64 {
-            if !p.allows(a, b) { continue }
-            if p.promotes(a, b) {
+            let .Some(m) = p.preview(Square(a), Square(b)) else { continue }
+            if m.promotion.is_some() {
                 for k in PROMOTIONS {
-                    moves.push(Move { origin: a, target: b, promotion: .Some(k) })
+                    moves.push(Move { origin: m.origin, target: m.target, promotion: .Some(k) })
                 }
-            } else { moves.push(Move { origin: a, target: b }) }
+            } else { moves.push(m) }
         }
     }
     moves

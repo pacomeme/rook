@@ -87,7 +87,8 @@ fn Layout.resets(p: Layout, m: Move) -> bool {
 }
 
 fn Position.play(mut p: Position, origin: u64, target: u64) -> bool {
-    p.commit(Move { origin, target })
+    let .Some(m) = Move.from_indices(origin, target, .None) else { return false }
+    p.commit(m)
 }
 
 fn Position.commit(mut p: Position, m: Move) -> bool

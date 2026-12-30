@@ -49,8 +49,8 @@ fn Grid.index(g: Grid, offset: f64) -> Option<u64> {
     .None
 }
 
-fn Grid.hit(g: Grid, point: Point) -> Option<u64> {
+fn Grid.hit(g: Grid, point: Point) -> Option<Square> {
     let .Some(col) = g.index(point.x - g.x) else { return .None }
     let .Some(row) = g.index(point.y - g.y) else { return .None }
-    .Some(8 * row + col)
+    .Some(Square(8 * row + col))
 }

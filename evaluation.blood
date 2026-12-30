@@ -103,8 +103,8 @@ fn Layout.priority(p: Layout, m: Move) -> i64 {
         let attacker = if piece.kind == .King { 1000 } else { material(piece.kind) }
         score += 1000 + victim - attacker / 16
     }
-    if m.promotion is .Some(kind) {
-        return score + 1000 + material(kind) - material(.Pawn)
+    if m.promotion is .Some(promotion) {
+        return score + 1000 + material(promotion.kind()) - material(.Pawn)
     }
     if score > 0 { return score }
     if piece.kind == .King && (m.origin.to_i64() - m.target.to_i64()).abs() == 2 {

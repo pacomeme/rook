@@ -97,7 +97,7 @@ priv fn Layout.impossible(p: Layout, side: Option<Side>, depth: u64, mut budget:
         for b in 0..64 {
             if !p.allows(a, b) { continue }
             if n == 3 || p.promotes(a, b) { return false }
-            replies[n] = Move { origin: a, target: b }
+            replies[n] = Move { origin: Square(a), target: Square(b) }
             n += 1
         }
     }

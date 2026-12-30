@@ -183,7 +183,7 @@ fn popover(mut v: ui.View<Msg>, b: Board, grid: Grid) {
         command_button(mut v, "option$i", x + 8.0, top, width - 16.0, c.title(b.game.position), c, active,
             if active { b.game.panel_focus } else { 0 }, radio)
         if c is .Promote { kind } {
-            let piece = Piece { side: b.game.position.layout.turn, kind }
+            let piece = Piece { side: b.game.position.layout.turn, kind: kind.kind() }
             if piece.side == .Black {
                 let chip = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(LIGHT, 1.0)), radius: 4.0 })
                 block(mut v, "back$i", x + 18.0, top + 2.0, 30.0, 30.0, chip)

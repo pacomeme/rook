@@ -53,11 +53,13 @@ fn Game.selected(g: Game) -> Option<u64> {
 }
 
 fn Game.place(mut g: Game, origin: u64, target: u64, glide: Option<f64>) {
-    if g.position.layout.promotes(origin, target) && g.position.allows(origin, target) {
-        g.open_panel(.Promotion { origin, target })
+    let .Some(a) = Square.check(origin) else { return }
+    let .Some(b) = Square.check(target) else { return }
+    if g.position.layout.promotes(a, b) && g.position.allows(a, b) {
+        g.open_panel(.Promotion { origin: a, target: b })
         return
     }
-    if g.position.play(origin, target) {
+    if g.position.play(a, b) {
         g.gesture = .Idle
         g.glide = glide
     } else {
@@ -65,14 +67,14 @@ fn Game.place(mut g: Game, origin: u64, target: u64, glide: Option<f64>) {
     }
 }
 
-fn Game.press(mut g: Game, hit: Option<u64>, point: Point, now: f64) {
+fn Game.press(mut g: Game, hit: Option<Square>, point: Point, now: f64) {
     g.focus = .None
     let .Some(square) = hit else {
         g.gesture = .Idle
         return
     }
     if g.position.owns(square) {
-        g.gesture = .Pressed { square, start: point, toggle: g.selected() == hit }
+        g.gesture = .Pressed { square, start: point, toggle: g.selected() == .Some(square) }
     } else if g.selected() is .Some(origin) {
         g.place(origin, square, .Some(now))
     }
@@ -92,12 +94,15 @@ fn Game.drag(mut g: Game, point: Point) {
     }
 }
 
-fn Game.release(mut g: Game, hit: Option<u64>) {
+fn Game.release(mut g: Game, hit: Option<Square>) {
     match g.gesture {
         .Pressed { square, toggle, .. } => {
             g.gesture = if toggle { .Idle } else { .Selected { square } }
         }
-        .Dragging { square, .. } => g.place(square, hit ?? square, .None)
+        .Dragging { square, .. } => {
+            let target: u64 = if hit is .Some(index) { index } else { square }
+            g.place(square, target, .None)
+        }
         .Idle | .Selected { .. } => {}
     }
 }

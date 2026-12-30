@@ -29,6 +29,11 @@ test "opening has two full armies and twenty first moves" {
 
 test "two pawn pushes and a knight move" {
     let p = Position.opening()
+    assert !p.owns(64)
+    assert !p.allows(52, 64)
+    assert !p.play(std.u64.MAX, 36)
+    assert !p.play(52, 64)
+    assert p.ply == 0
     assert !p.play(12, 28)
     assert p.play(52, 36)
     assert p.layout.cells[52].is_none()

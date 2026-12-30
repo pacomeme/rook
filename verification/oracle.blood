@@ -4,7 +4,7 @@ namespace rook.oracle
 priv fn read_move(text: str) -> rook.Move fails { std.Malformed, std.Overflow } {
     let parts = text.split(":")
     if parts.len() != 3 { fail std.Malformed { at: 0 } }
-    let promotion: Option<rook.Kind> = match parts[2] {
+    let promotion: Option<rook.Promotion> = match parts[2] {
         "2" => .Some(.Knight)
         "3" => .Some(.Bishop)
         "4" => .Some(.Rook)
@@ -12,7 +12,12 @@ priv fn read_move(text: str) -> rook.Move fails { std.Malformed, std.Overflow } 
         "0" => .None
         _ => fail std.Malformed { at: 0 }
     }
-    rook.Move { origin: std.num.parse_u64(parts[0])?, target: std.num.parse_u64(parts[1])?, promotion }
+    let origin = std.num.parse_u64(parts[0])?
+    let target = std.num.parse_u64(parts[1])?
+    let .Some(m) = rook.Move.from_indices(origin, target, promotion) else {
+        fail std.Malformed { at: 0 }
+    }
+    m
 }
 
 priv fn placement(layout: rook.Layout) -> str {

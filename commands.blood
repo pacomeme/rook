@@ -10,7 +10,7 @@ enum Panel {
     ConfirmNew
     ConfirmMode { mode: Mode, level: Level }
     ConfirmResign
-    Promotion { origin: u64, target: u64 }
+    Promotion { origin: Square, target: Square }
 }
 
 @derive(Copy, Eq)
@@ -29,7 +29,7 @@ enum Command {
     Accept
     Decline
     Claim { intended: Option<Move> }
-    Promote { kind: Kind }
+    Promote { kind: Promotion }
 }
 
 fn Side.name(side: Side) -> str {
@@ -111,7 +111,6 @@ fn Command.title(c: Command, p: Position) -> str {
             .Rook => "Rook"
             .Bishop => "Bishop"
             .Knight => "Knight"
-            .King | .Pawn => "Invalid promotion"
         }
     }
 }

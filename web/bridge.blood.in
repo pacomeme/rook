@@ -109,11 +109,11 @@ priv fn WebGame.command(mut s: WebGame, c: Command) {
 
 priv fn WebGame.place(mut s: WebGame, origin: u64, target: u64, letter: u32) -> bool {
     if s.game.panel != .Closed || s.game.bot_turn() || !s.game.position.owns(origin) { return false }
-    let promotion: Option<Kind> = .None
+    let promotion: Option<Promotion> = .None
     if letter != 0 {
         if !s.game.position.layout.promotes(origin, target) { return false }
-        for kind in PROMOTIONS {
-            if kind.letter().byte(0).to_u32() == letter { promotion = .Some(kind) }
+        for choice in PROMOTIONS {
+            if choice.kind().letter().byte(0).to_u32() == letter { promotion = .Some(choice) }
         }
         if promotion.is_none() { return false }
     }
