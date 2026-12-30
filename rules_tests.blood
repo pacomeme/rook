@@ -68,6 +68,57 @@ test "perft: initial, Kiwipete, rook ending and promotion threats" {
     assert perft(promo, 3) == 9467
 }
 
+test "move masks preserve square order, en passant and every promotion" {
+    let layout = diagram("1r2k2r/P7/8/3pP3/8/8/7p/R3K2R", .White)
+    layout.rights = [false, true, true, true]
+    layout.ep = .Some(19)
+    let ordered: Vec<Move> = []
+    let tactical: Vec<Move> = []
+    for a in 0..64 {
+        for b in 0..64 {
+            if !layout.allows(a, b) { continue }
+            if layout.promotes(a, b) {
+                for promotion in PROMOTIONS {
+                    let m = Move { origin: Square(a), target: Square(b), promotion: .Some(promotion) }
+                    ordered.push(m)
+                    tactical.push(m)
+                }
+            } else {
+                let m = Move { origin: Square(a), target: Square(b) }
+                ordered.push(m)
+                if layout.capture(a, b) { tactical.push(m) }
+            }
+        }
+    }
+    assert ordered.contains(Move { origin: 60, target: 58 })
+    assert tactical.contains(Move { origin: 28, target: 19 })
+    assert tactical.contains(Move { origin: 8, target: 0, promotion: .Some(.Knight) })
+    assert tactical.contains(Move { origin: 8, target: 1, promotion: .Some(.Bishop) })
+    let moves = layout.moves()
+    assert moves == ordered
+    layout.collect_moves(.Tactical, mut moves)
+    assert moves == tactical
+}
+
+test "reverse attack rays agree with per-piece geometry on every square" {
+    for board in [Layout.opening(), diagram("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R", .White),
+        diagram("8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8", .White)] {
+        for by in [Side.White, .Black] {
+            for target in 0..64 {
+                let expected = false
+                for origin in 0..64 {
+                    let .Some(piece) = board.cells[origin] else { continue }
+                    if piece.side == by && board.attacks(piece, origin, target) {
+                        expected = true
+                        break
+                    }
+                }
+                std.r#test.assert_eq("attack at square $target", board.attacked(Square(target), by), expected)
+            }
+        }
+    }
+}
+
 test "pins restrict moves but still attack; kings may never meet" {
     let p = diagram("4k3/4n3/8/1K6/8/8/8/4R3", .White)
     assert !p.allows(25, 18)

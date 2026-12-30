@@ -76,6 +76,8 @@ def create(volume, image, mount, env):
         volume,
         "-fs",
         "HFS+",
+        "-layout",
+        "NONE",
         "-format",
         "UDRW",
         writable,
@@ -83,4 +85,5 @@ def create(volume, image, mount, env):
     # -srcfolder drops the source directory's custom icon flag.
     with mounted(writable, mount, "-readwrite"):
         run("SetFile", "-a", "C", mount, env=host_tools(env))
-    run("hdiutil", "convert", writable, "-format", "UDZO", "-o", image)
+    # macOS 10.15+ can mount LZMA-compressed images directly.
+    run("hdiutil", "convert", writable, "-format", "ULMO", "-o", image)

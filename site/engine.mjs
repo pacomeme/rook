@@ -1,6 +1,7 @@
 // The browser owns scheduling and a scratch buffer. All game state lives in Blood.
 const commands = ['More', 'Options', 'New', 'Cancel']
 const decoder = new TextDecoder('utf-8', { fatal: true })
+const searchBatchesPerFrame = 256 // 4096 nodes at 16 nodes per Wasm call.
 
 function isSquare(value) {
   return Number.isInteger(value) && value >= 0 && value < 64
@@ -96,11 +97,11 @@ export async function createEngine(bytes) {
     },
 
     step() {
-      // Match the native 4 ms / 1024 node slice. This target has no clock,
+      // Match the native 4 ms / 4096 node slice. This target has no clock,
       // so sample performance.now() between Blood's 16-node batches.
       let now = performance.now()
       const until = now + 4
-      for (let batch = 0; batch < 64 && now < until; batch++) {
+      for (let batch = 0; batch < searchBatchesPerFrame && now < until; batch++) {
         const result = wasm.rook_step(game(), now)
         if (result !== 1) return result === 2
         now = performance.now()

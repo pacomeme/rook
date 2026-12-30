@@ -25,6 +25,8 @@ priv struct SearchFrame {
 
 struct Search {
     priv stack: Vec<SearchFrame>
+    // The prefix holds active frames; siblings reuse the same move storage.
+    priv stack_len: u64 = 0
     priv history: Vec<Layout>
     priv deadline: u64
     priv depth_limit: u64
@@ -49,8 +51,9 @@ fn Level.limits(level: Level) -> (u64, u64) {
 fn Search.start(p: Position, level: Level, now_ns: u64) -> Search {
     let (depth_limit, duration) = level.limits()
     let deadline = std.num.min(now_ns, std.u64.MAX - duration) + duration
+    let stack_capacity = depth_limit + QUIESCENCE_PLIES
     let s = Search {
-        stack: Vec.with_capacity<SearchFrame>(depth_limit + QUIESCENCE_PLIES)
+        stack: Vec.with_capacity<SearchFrame>(stack_capacity)
         history: []
         deadline
         depth_limit
@@ -70,9 +73,16 @@ fn Search.start(p: Position, level: Level, now_ns: u64) -> Search {
     s.choice = .Some(moves[0])
     s.history = p.history.clone()
     s.stack.push(SearchFrame {
-        layout: p.layout.clone(), ep: p.layout.identity().ep, quiet: p.quiet, moves,
+        layout: p.layout.clone(), ep: p.layout.identity().ep, quiet: p.quiet, moves: move moves,
         alpha: -SEARCH_LIMIT, beta: SEARCH_LIMIT, score: -SEARCH_LIMIT
     })
+    for _ in 1..stack_capacity {
+        s.stack.push(SearchFrame {
+            layout: Layout {}, ep: .None, quiet: 0, moves: Vec.with_capacity<Move>(48),
+            alpha: 0, beta: 0, score: 0
+        })
+    }
+    s.stack_len = 1
     s
 }
 
@@ -111,7 +121,7 @@ priv fn Search.fivefold(s: Search, layout: Layout, ep: Option<u64>, reversible_f
             }
         }
     }
-    for i in std.num.max(reversible_from, 1)..s.stack.len() {
+    for i in std.num.max(reversible_from, 1)..s.stack_len {
         let earlier = s.stack[i]
         if earlier.layout.turn == layout.turn && earlier.ep == ep &&
             earlier.layout.rights == layout.rights && earlier.layout.cells == layout.cells {
@@ -123,7 +133,7 @@ priv fn Search.fivefold(s: Search, layout: Layout, ep: Option<u64>, reversible_f
 }
 
 priv fn Search.visit(mut s: Search) {
-    let ply = s.stack.len()
+    let ply = s.stack_len
     let parent = ply - 1
     let m = s.stack[parent].moves[s.stack[parent].next]
     s.stack[parent].next += 1
@@ -155,7 +165,8 @@ priv fn Search.visit(mut s: Search) {
         return
     }
 
-    let score = if quiescent && !checked {
+    let tactical = quiescent && !checked
+    let score = if tactical {
         if !layout.has_move() {
             s.accept(0)
             return
@@ -168,22 +179,22 @@ priv fn Search.visit(mut s: Search) {
         stand_pat
     } else { -SEARCH_LIMIT }
 
-    let moves = layout.moves()
-    if moves.is_empty() {
-        s.accept(-search_terminal(checked, ply))
+    layout.collect_moves(if tactical { .Tactical } else { .All }, mut s.stack[ply].moves)
+    if s.stack[ply].moves.is_empty() {
+        let value = if tactical { score } else { search_terminal(checked, ply) }
+        s.accept(-value)
         return
     }
-    if quiescent && !checked {
-        moves.retain { reply => reply.promotion.is_some() || layout.capture(reply.origin, reply.target) }
-        if moves.is_empty() {
-            s.accept(-score)
-            return
-        }
-    }
-    search_order(layout, mut moves)
-    s.stack.push(SearchFrame {
-        layout, ep, quiet, reversible_from, moves, alpha: std.num.max(alpha, score), beta, score
-    })
+    search_order(layout, mut s.stack[ply].moves)
+    s.stack[ply].layout = move layout
+    s.stack[ply].ep = ep
+    s.stack[ply].quiet = quiet
+    s.stack[ply].reversible_from = reversible_from
+    s.stack[ply].next = 0
+    s.stack[ply].alpha = std.num.max(alpha, score)
+    s.stack[ply].beta = beta
+    s.stack[ply].score = score
+    s.stack_len += 1
 }
 
 priv fn search_terminal(checked: bool, ply: u64) -> i64 {
@@ -193,8 +204,8 @@ priv fn search_terminal(checked: bool, ply: u64) -> i64 {
 priv fn Search.accept(mut s: Search, value: i64) {
     let reply = value
     // At most one parent per stack frame can complete on this visit.
-    for _ in 0..s.stack.len() {
-        let i = s.stack.len() - 1
+    for _ in 0..s.stack_len {
+        let i = s.stack_len - 1
         if reply > s.stack[i].score {
             s.stack[i].score = reply
             if i == 0 { s.candidate = .Some(s.stack[0].next - 1) }
@@ -206,7 +217,7 @@ priv fn Search.accept(mut s: Search, value: i64) {
             return
         }
         reply = -s.stack[i].score
-        s.stack.truncate(i)
+        s.stack_len = i
     }
 }
 

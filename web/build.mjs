@@ -36,7 +36,7 @@ try {
   execFileSync('blood', ['check'], target);
   execFileSync('blood', ['lint'], target);
   execFileSync('blood', ['build', 'rook', '--emit', 'cdylib', '--target', 'wasm32-unknown-unknown',
-    '--opt', 'z', '-o', 'rook.wasm'], target);
+    '--opt', 'z', '--lto', 'full', '-o', 'rook.wasm'], target);
   mkdirSync('build/site', { recursive: true });
   copyFileSync(join(stage, 'rook.wasm'), 'build/rook.wasm');
   // Reuse the engine sources with the native compiler, without desktop UI or GPU libraries.

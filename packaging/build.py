@@ -44,7 +44,7 @@ def host_target(system, machine):
 
 def macos(stage, output, version, env, identity, notary_profile):
     import dmg as finder
-    from mac_bundle import stage_resources, verify_icon
+    from mac_bundle import build_bundle, verify_icon
 
     require(
         not identity or identity.startswith("Developer ID Application: "),
@@ -58,8 +58,7 @@ def macos(stage, output, version, env, identity, notary_profile):
     volume = stage / "volume"
     bundle = volume / "Rook.app"
     contents = bundle / "Contents"
-    executable = contents / "MacOS" / "Rook"
-    build_executable(executable, {**env, "MACOSX_DEPLOYMENT_TARGET": "15.0"})
+    executable = build_bundle(contents, version, env)
     require(
         run("lipo", "-archs", executable, capture=True).strip() == "arm64",
         "expected an arm64 Mach-O",
@@ -70,7 +69,6 @@ def macos(stage, output, version, env, identity, notary_profile):
         f"expected a macOS 15.0 deployment target:\n{load_commands}",
     )
 
-    stage_resources(contents, version)
     build_info(contents / "Resources", version, env)
     shutil.copyfile(ROOT / "LICENSE", contents / "Resources" / "LICENSE")
     shutil.copyfile(ROOT / NOTICE, contents / "Resources" / NOTICE)

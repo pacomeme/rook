@@ -1,9 +1,21 @@
-"""Stage the same app metadata and icon for local builds and the release DMG."""
+"""Build the same executable and resources for local builds and the release DMG."""
 
+import os
 import plistlib
 import shutil
 
-from common import PACKAGING, ROOT, project_version, require, run
+from common import PACKAGING, ROOT, build_executable, project_version, require, run
+
+
+def build_bundle(contents, version, env):
+    executable = contents / "MacOS" / "Rook"
+    build_executable(
+        executable,
+        {**env, "MACOSX_DEPLOYMENT_TARGET": "15.0"},
+        flags=("--opt", "z", "--lto", "full"),
+    )
+    stage_resources(contents, version)
+    return executable
 
 
 def stage_resources(contents, version):
@@ -36,4 +48,4 @@ def verify_icon(contents, scratch):
 
 
 if __name__ == "__main__":
-    stage_resources(ROOT / "build/Rook.app/Contents", project_version())
+    build_bundle(ROOT / "build/Rook.app/Contents", project_version(), os.environ)

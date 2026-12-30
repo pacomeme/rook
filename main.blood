@@ -8,7 +8,7 @@ const CAPACITY: u64 = 384
 const THINK_NS: u64 = 4000000
 // The UI delivers timers on display ticks. Let fast machines spend the
 // available four milliseconds on search, with a separate upper bound on work.
-const THINK_NODES: u64 = 1024
+const THINK_NODES: u64 = 4096
 
 extern service Preferences {
     fn reduce_motion() -> bool = "rook_reduce_motion"

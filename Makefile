@@ -1,9 +1,7 @@
 .PHONY: app run verify harden test capture guard ci ci-native ci-web ci-static oracle differential endgame-differential web web-check web-serve package package-check
 
 app:
-	mkdir -p build/Rook.app/Contents/MacOS
 	python3 packaging/mac_bundle.py
-	blood build -o build/Rook.app/Contents/MacOS/Rook
 	codesign --force --sign - build/Rook.app
 
 run: app
