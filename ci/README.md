@@ -28,8 +28,9 @@ The deploy job waits for all three platforms, checks that the commit is still
 the tip of `main` and uses the Pages and OIDC permissions to deploy that run's
 artifact. Forks, pull requests and manual runs cannot deploy.
 
-Check [the homepage](https://pacomeme.github.io/rook/), play `e4` and confirm a
-reply. Download `Rook.html` and repeat offline. If the site fails, revert the
+Check [the homepage](https://pacomeme.github.io/rook/), choose **Play in browser**,
+select `1. e4` and confirm a reply. Open `Rook.html` from the `rook-web`
+artifact and play the same move offline. If the site fails, revert the
 offending change through a pull request and let the next `main` build redeploy.
 To retry a deployment after correcting Pages settings, rerun the failed job
 while its artifact is available (one day), or rerun all jobs on the same push.

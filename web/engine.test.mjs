@@ -24,11 +24,13 @@ test('the page contains the tested engine and needs no Wasm imports', () => {
   assert.doesNotMatch(page, /<script[^>]*\bsrc=|rel="stylesheet"/i);
 });
 
-test('Pages links resolve under the repository path and the download is the tested game', () => {
+test('Pages offers browser play and desktop builds without an HTML download', () => {
   const home = readFileSync('build/site/index.html', 'utf8');
-  assert.match(home, /class="save" href="play\.html" download="Rook\.html"/);
-  const size = readFileSync('build/Rook.html').length;
-  assert.ok(home.includes(`${Math.ceil(size / 1000)} KB`));
+  assert.ok(home.includes('href="#play"'));
+  assert.ok(home.includes('href="#desktop"'));
+  for (const file of ['index.html', 'play.html']) {
+    assert.ok(!readFileSync(`build/site/${file}`, 'utf8').includes('download="Rook.html"'));
+  }
   assert.ok(home.includes(bytes.toString('base64')));
   assert.match(home, /id="board"/);
   assert.doesNotMatch(home, /\{\{\w+\}\}/);
@@ -40,6 +42,18 @@ test('Pages links resolve under the repository path and the download is the test
     }
     assert.ok(new URL(path, 'https://example.org/rook/').href.startsWith('https://example.org/rook/'), path);
     assert.ok(readFileSync(`build/site/${path}`).length, path);
+  }
+});
+
+test('each suggested opening plays the advertised move on a fresh board', async t => {
+  const home = readFileSync('build/site/index.html', 'utf8');
+  const buttons = [...home.matchAll(/data-from="(\d+)" data-to="(\d+)"[^>]*>\s*<code>([^<]+)<\/code>/g)];
+  assert.equal(buttons.length, 3);
+  for (const [, from, to, notation] of buttons) {
+    const game = await opening(t);
+    assert.ok(game.move(Number(from), Number(to)));
+    assert.deepEqual(game.state().moves, [notation]);
+    assert.ok(game.state().bot);
   }
 });
 

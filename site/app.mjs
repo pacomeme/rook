@@ -38,15 +38,17 @@ function releaseLink(name, { platform, format, arch, url, bytes, version }) {
   const details = document.createElement('span');
   details.textContent = `${version} · ${size}`;
   link.setAttribute('aria-label', `Download Rook for ${name}, ${label}, ${details.textContent}`);
-  link.append(label, details, document.querySelector('#save svg').cloneNode(true));
+  link.append(label, details, download.querySelector('svg').cloneNode(true));
   return link;
 }
 
 function prepareDownloads() {
   const current = desktopPlatform();
-  const offline = document.querySelector('#offline');
-  document.querySelector('#availability').hidden = downloads.length > 0;
-  for (const [platform, name] of Object.entries({ macos: 'macOS 15+', windows: 'Windows', linux: 'Linux' })) {
+  const platforms = { macos: 'macOS 15+', windows: 'Windows', linux: 'Linux' };
+  const order = Object.keys(platforms).filter(platform => platform !== current);
+  if (current) order.unshift(current);
+  for (const platform of order) {
+    const name = platforms[platform];
     const releases = downloads.filter(file => file.platform === platform);
     if (!releases.length) continue;
     if (platform === 'windows') releases.sort((a, b) => Number(b.format === 'exe') - Number(a.format === 'exe'));
@@ -54,8 +56,12 @@ function prepareDownloads() {
     const title = document.createElement('h3');
     title.textContent = platform === current ? `${name} · Your platform` : name;
     section.append(title, ...releases.map(file => releaseLink(name, file)));
-    if (platform === current) offline.before(section);
-    else downloadDialog.append(section);
+    downloadDialog.append(section);
+  }
+  const desktop = document.querySelector('#desktop');
+  if (desktop) {
+    desktop.querySelector('#build-note').hidden = true;
+    desktop.querySelector('dl').after(download);
   }
   download.hidden = false;
 }
@@ -84,12 +90,30 @@ function loadPreferences() {
 function start(engine) {
   const board = createBoard(document.querySelector('#board'), play);
   const strip = createStrip(document.querySelector('#strip'), action, preview);
+  const openings = document.querySelector('#openings');
+  const moveHistory = document.querySelector('#history');
+  const undo = document.querySelector('#undo');
   let flipped = false;
   let state;
   let frame;
 
   function preview(settings) {
     board.render(state, { ...settings, flipped, animate: false });
+  }
+
+  function renderSidebar() {
+    openings.hidden = state.over || state.moves.length > 0;
+    moveHistory.hidden = !openings.hidden;
+    undo.disabled = !state.moves.length;
+    // Moves append during play; undo and restart only shorten the list.
+    const scoresheet = moveHistory.querySelector('ol');
+    for (let i = scoresheet.childElementCount; i > state.moves.length; i--) scoresheet.lastChild.remove();
+    for (let i = scoresheet.childElementCount; i < state.moves.length; i++) {
+      const item = document.createElement('li');
+      item.textContent = state.moves[i];
+      scoresheet.append(item);
+    }
+    scoresheet.scrollTop = scoresheet.scrollHeight;
   }
 
   function render({ dragged = false } = {}) {
@@ -99,6 +123,9 @@ function start(engine) {
     const animate = !!moved && !dragged && preferences.animate && !reduced.matches;
     board.render(state, { ...preferences, flipped, animate });
     strip.render(state, { ...preferences, flipped });
+    if (openings && (!previous || previous.moves.length !== state.moves.length || previous.over !== state.over)) {
+      renderSidebar();
+    }
     restart.hidden = state.over;
     if (!previous || state.status !== previous.status || previous.moves.length !== state.moves.length ||
         state.offered !== previous.offered) {
@@ -149,6 +176,25 @@ function start(engine) {
   }
 
   restart.disabled = instructions.disabled = false;
+  if (openings) {
+    for (const button of openings.querySelectorAll('button')) {
+      button.disabled = false;
+      button.addEventListener('click', () => {
+        if (state.moves.length || state.over || state.panel !== 'Closed') return;
+        board.cancel();
+        play(Number(button.dataset.from), Number(button.dataset.to));
+        board.focus();
+        document.querySelector('main').scrollIntoView({ block: 'nearest' });
+      });
+    }
+    undo.addEventListener('click', () => {
+      action('undo');
+      if (!state.moves.length) board.focus();
+    });
+    window.addEventListener('hashchange', () => {
+      if (location.hash === '#play') board.focus();
+    });
+  }
   restart.addEventListener('click', () => {
     board.cancel();
     action('command', 'New');
@@ -192,4 +238,4 @@ createEngine(wasm.buffer).then(start).catch(error => {
   document.querySelector('#problem').hidden = false;
   console.error('Could not start Rook', error);
 });
-if (location.protocol !== 'file:') prepareDownloads();
+if (location.protocol !== 'file:' && downloads.length) prepareDownloads();
