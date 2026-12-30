@@ -1,0 +1,144 @@
+namespace rook
+
+// Conservative, bounded tactical coaching; this is not a general search.
+struct Advice {
+    ply: u64
+    title: str
+    detail: str
+    suggestion: Move
+}
+
+priv const COACH_REVIEW_PLIES: u64 = 120
+
+priv fn Layout.tactic(p: Layout, moves: Vec<Move>) -> Option<Move> {
+    let capture: Option<Move> = .None
+    let priority: i64 = 0
+    for m in moves {
+        let .Some(next) = p.after(m) else { continue }
+        if next.checked(next.turn) && !next.has_move() { return .Some(m) }
+        if !p.capture(m.origin, m.target) || next.attacked(m.target, next.turn) { continue }
+        let score = p.priority(m)
+        if score <= priority || !next.has_move() { continue }
+        priority = score
+        capture = .Some(m)
+    }
+    capture
+}
+
+// Score the opponent's immediate captures and promotions. Only check all
+// replies for mate when the candidate could replace the current leader.
+priv fn Layout.plan(p: Layout, moves: Vec<Move>) -> Option<Move> {
+    let best: Option<Move> = .None
+    let score: i64 = -100000
+    let replies = Vec.with_capacity<Move>(48)
+    for m in moves {
+        let .Some(next) = p.after(m) else { continue }
+        if next.checked(next.turn) && !next.has_move() { return .Some(m) }
+        let value = -next.evaluate()
+        next.collect_moves(.Tactical, mut replies)
+        for reply in replies {
+            if next.after(reply) is .Some(after) { value = std.num.min(value, after.evaluate()) }
+        }
+        if value <= score { continue }
+        next.collect_moves(.All, mut replies)
+        if replies.is_empty() { value = 0 }
+        for reply in replies {
+            let .Some(after) = next.after(reply) else { continue }
+            if after.checked(after.turn) && !after.has_move() {
+                value = -90000
+                break
+            }
+        }
+        if value > score {
+            best = .Some(m)
+            score = value
+        }
+    }
+    best
+}
+
+fn Position.hint(p: Position) -> Option<Advice> {
+    if p.outcome != .Playing { return .None }
+    let moves = p.layout.moves()
+    let .Some(m) = p.layout.plan(moves) else { return .None }
+    let .Some(piece) = p.layout.cells[m.origin] else { return .None }
+    let .Some(next) = p.layout.after(m) else { return .None }
+    let san = p.layout.algebraic(m, piece)
+    let check = next.checked(next.turn)
+    let has_reply = next.has_move()
+    let (title, detail) = if check && !has_reply {
+        ("Mate in one", "$san# ends the game.")
+    } else if !has_reply {
+        ("Stalemate", "$san leaves no legal reply and draws the game.")
+    } else if m.promotion is .Some(promotion) {
+        ("Promotion", "$san promotes the pawn to ${promotion.kind().letter()}.")
+    } else if p.layout.capture(m.origin, m.target) && !next.attacked(m.target, next.turn) {
+        ("Free capture", "$san captures on an unattacked square.")
+    } else if p.check {
+        ("Escape check", "$san gets your king out of check.")
+    } else if san == "O-O" || san == "O-O-O" {
+        ("Castling", "$san moves the king off the central file and brings the rook toward the center.")
+    } else if check {
+        ("Give check", "$san+ forces a reply to the check.")
+    } else if p.layout.capture(m.origin, m.target) {
+        ("Consider a capture", "$san lands on an attacked square. Look for a recapture.")
+    } else {
+        let origin = "${file_name(m.origin)}${8 - m.origin / 8}"
+        let target = "${file_name(m.target)}${8 - m.target / 8}"
+        let home: u64 = if piece.side == .White { 7 } else { 0 }
+        if (piece.kind == .Knight || piece.kind == .Bishop) &&
+            m.origin / 8 == home && m.target / 8 != home {
+            let name = if piece.kind == .Knight { "knight" } else { "bishop" }
+            ("Develop a piece", "$san brings the $name from $origin off the back rank.")
+        } else if m.target == 27 || m.target == 28 || m.target == 35 || m.target == 36 {
+            ("Take the center", "$san occupies $target, one of the four central squares.")
+        } else if !next.attacked(m.target, next.turn) {
+            ("Find a safe square", "$san moves from $origin to $target, outside enemy attacks.")
+        } else {
+            ("Consider $san", "Move from $origin to $target. The opponent attacks $target, so check their captures.")
+        }
+    }
+    .Some(Advice { ply: p.ply, title, detail, suggestion: m })
+}
+
+// The suggested reply belongs to the position after the preceding mistake.
+fn Position.turning_point(p: Position) -> Option<Advice> {
+    let layout = p.root().layout
+    let found: Option<Advice> = .None
+    let rank: i64 = 0
+    if p.played.is_empty() { return .None }
+    let limit = std.num.min(p.played.len(), COACH_REVIEW_PLIES)
+    for ply in 0..limit {
+        let played = p.played[ply]
+        let .Some(next) = layout.after(played) else { return .None }
+        if layout.tactic(layout.moves()) is .Some(m) {
+            let .Some(piece) = layout.cells[m.origin] else { return .None }
+            let .Some(after) = layout.after(m) else { return .None }
+            let san = layout.algebraic(m, piece)
+            let mate = after.checked(after.turn) && !after.has_move()
+            let played_mate = next.checked(next.turn) && !next.has_move()
+            if mate && !played_mate {
+                return .Some(Advice { ply, title: "Missed mate", detail: "$san# ends the game.", suggestion: m })
+            }
+            if played_mate {
+                let .Some(mover) = layout.cells[played.origin] else { return .None }
+                let actual = layout.algebraic(played, mover)
+                let detail = if ply > 0 { "${p.scoresheet[ply - 1]} allowed $actual#, ending the game." }
+                    else { "$actual# ends the game." }
+                return .Some(Advice { ply, title: "Mate in one", detail, suggestion: played })
+            }
+            let taken = played.target == m.target
+            let score = layout.priority(m)
+            if score > rank {
+                let title = if taken { "Loose piece" } else { "Missed capture" }
+                let detail = if ply > 0 && p.played[ply - 1].target == m.target {
+                    "${p.scoresheet[ply - 1]} left the mover exposed. $san has no immediate recapture."
+                } else { "$san captures on an unattacked square." }
+                found = .Some(Advice { ply, title, detail, suggestion: m })
+                rank = score
+            }
+        }
+        layout = next
+    }
+    found
+}

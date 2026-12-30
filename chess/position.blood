@@ -26,6 +26,8 @@ struct Position {
     outcome: Outcome = .Playing
     offered: bool = false
     declined: bool = false
+    fullmove: u64 = 1
+    root_fen: Option<str> = .None
 }
 
 fn Position.opening() -> Position {
@@ -98,6 +100,7 @@ fn Position.commit(mut p: Position, m: Move) -> bool
     if p.outcome != .Playing { return false }
     let .Some(next) = p.layout.after(m) else { return false }
     let .Some(piece) = p.layout.cells[m.origin] else { return false }
+    if p.root_fen.is_none() { p.root_fen = .Some(p.fen()) }
     let text = p.layout.algebraic(m, piece)
     let reset = p.layout.resets(m)
     if reset || next.rights != p.layout.rights { p.history.clear() }
@@ -106,13 +109,15 @@ fn Position.commit(mut p: Position, m: Move) -> bool
     p.declined = false
     p.layout = next
     p.ply += 1
+    let number = p.fullmove
+    if piece.side == .Black { p.fullmove += 1 }
     p.last = .Some(m)
     p.record()
     if p.check {
         text.push(if p.outcome is .Won { reason: .Mate, .. } { "#" } else { "+" })
     }
     let dots = if piece.side == .White { "." } else { "..." }
-    p.scoresheet.push("${(p.ply + 1) / 2}$dots $text")
+    p.scoresheet.push("$number$dots $text")
     p.played.push(m)
     true
 }
@@ -140,6 +145,7 @@ fn Position.claim(mut p: Position, intended: Option<Move>) -> bool {
     let .Some(reason) = p.claimable(intended) else { return false }
     p.outcome = .Drawn { reason }
     p.offered = false
+    p.declined = false
     true
 }
 
@@ -162,6 +168,7 @@ fn Position.concede(mut p: Position, loser: Side, reason: Win) -> bool {
     if p.outcome != .Playing || reason == .Mate { return false }
     let side = loser.other()
     p.offered = false
+    p.declined = false
     p.outcome = if p.layout.cannot_mate(side) { .Drawn { reason: .NoMate } }
                 else { .Won { side, reason } }
     true
