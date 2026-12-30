@@ -6,8 +6,12 @@ import os
 import re
 import shlex
 import shutil
+import tempfile
 import urllib.request
 import zipfile
+from contextlib import contextmanager
+from pathlib import Path
+from time import perf_counter
 
 from common import (
     NOTICE,
@@ -22,20 +26,79 @@ from common import (
 )
 
 
-def fetch_tools(directory):
+DOWNLOAD_LIMIT = 32 * 1024 * 1024
+
+
+@contextmanager
+def phase(name, timing):
+    if not timing:
+        yield
+        return
+    start = perf_counter()
+    try:
+        yield
+    finally:
+        print(f"Linux packaging: {name}: {perf_counter() - start:.2f}s", flush=True)
+
+
+def download_cache(env):
+    value = env.get("ROOK_DOWNLOAD_CACHE")
+    if not value:
+        return None
+    root = Path(value).expanduser().resolve()
+    cache = root / "linux-packaging"
+    require(
+        not root.is_relative_to(ROOT) and not cache.resolve().is_relative_to(ROOT),
+        "ROOK_DOWNLOAD_CACHE must be outside the checkout",
+    )
+    return cache
+
+
+def tool_bytes(name, url, digest, cached):
+    if cached is not None:
+        try:
+            with cached.open("rb") as stream:
+                contents = stream.read(DOWNLOAD_LIMIT + 1)
+        except FileNotFoundError:
+            pass
+        else:
+            if (
+                len(contents) <= DOWNLOAD_LIMIT
+                and hashlib.sha256(contents).hexdigest() == digest
+            ):
+                print(f"Using cached {name}", flush=True)
+                return contents
+            print(f"Ignoring corrupt cached {name}", flush=True)
+
+    print(f"Fetching {name}", flush=True)
+    with urllib.request.urlopen(url, timeout=90) as response:
+        contents = response.read(DOWNLOAD_LIMIT + 1)
+    require(len(contents) <= DOWNLOAD_LIMIT, f"{name} exceeds the download size limit")
+    require(
+        hashlib.sha256(contents).hexdigest() == digest,
+        f"SHA-256 mismatch: {name} ({url})",
+    )
+    if cached is not None:
+        # Concurrent writers can publish only verified bytes for this same digest.
+        with tempfile.TemporaryDirectory(
+            prefix=".download-", dir=cached.parent
+        ) as scratch:
+            temporary = Path(scratch) / digest
+            temporary.write_bytes(contents)
+            temporary.replace(cached)
+    return contents
+
+
+def fetch_tools(directory, cache=None, *, timing=False):
     pins = json.loads((PACKAGING / "linux-tools.json").read_bytes())
     directory.mkdir()
+    if cache is not None:
+        cache.mkdir(parents=True, exist_ok=True)
     for name, (url, digest) in pins.items():
-        print(f"Fetching {name}", flush=True)
-        limit = 32 * 1024 * 1024
-        with urllib.request.urlopen(url, timeout=90) as response:
-            contents = response.read(limit + 1)
-        require(len(contents) <= limit, f"{name} exceeds the download size limit")
-        require(
-            hashlib.sha256(contents).hexdigest() == digest,
-            f"SHA-256 mismatch: {name} ({url})",
-        )
-        (directory / name).write_bytes(contents)
+        require(re.fullmatch("[0-9a-f]{64}", digest), f"invalid SHA-256 pin for {name}")
+        cached = cache / digest if cache is not None else None
+        with phase(name, timing):
+            (directory / name).write_bytes(tool_bytes(name, url, digest, cached))
 
 
 def toolchain(directory, clang, env):
@@ -206,6 +269,8 @@ def build_appimage(stage, appdir, tools, artifact, version, env):
 
 
 def linux(stage, output, names, version, env, check):
+    cache = download_cache(env)
+    timing = env.get("CI") == "true"
     for name in (
         "patchelf",
         "dpkg-deb",
@@ -219,16 +284,21 @@ def linux(stage, output, names, version, env, check):
         tool(name)
     clang = tool(env.get("BLOOD_CC") or "clang")
     tools = stage / "tools"
-    fetch_tools(tools)
+    fetch_tools(tools, cache, timing=timing)
     appdir = stage / "Rook.AppDir"
     executable = appdir / "usr/bin/rook"
-    native = toolchain(tools, clang, env)
+    with phase("Prepare static wgpu toolchain", timing):
+        native = toolchain(tools, clang, env)
     if check:
         # Native Blood tests and the oracle link the desktop package, including UI.
-        run("blood", "pkg", "fetch", env=native)
-        run("make", "ci-native", env=native)
-    build_executable(executable, native, symbols=True)
-    validate_runtime(executable, env)
+        with phase("Fetch Blood packages for native checks", timing):
+            run("blood", "pkg", "fetch", env=native)
+        with phase("Native tests and oracle", timing):
+            run("make", "ci-native", env=native)
+    with phase("Build release executable", timing):
+        build_executable(executable, native, symbols=True)
+    with phase("Validate and strip ELF", timing):
+        validate_runtime(executable, env)
 
     docs = appdir / "usr/share/doc/rook"
     docs.mkdir(parents=True)
@@ -246,6 +316,9 @@ def linux(stage, output, names, version, env, check):
     run("desktop-file-validate", desktop_file)
 
     appimage, deb = (output / name for name in names)
-    depends = debian_dependencies(stage, executable)
-    build_deb(stage, appdir, deb, version, depends)
-    build_appimage(stage, appdir, tools, appimage, version, env)
+    with phase("Resolve Debian dependencies", timing):
+        depends = debian_dependencies(stage, executable)
+    with phase("Build and verify Debian package", timing):
+        build_deb(stage, appdir, deb, version, depends)
+    with phase("Build and verify AppImage", timing):
+        build_appimage(stage, appdir, tools, appimage, version, env)
