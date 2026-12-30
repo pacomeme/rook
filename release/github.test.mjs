@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { packages } from '../web/downloads.mjs';
 import { buildIdentity } from './identity.mjs';
-import { candidate, checkRun, promote } from './github.mjs';
+import { candidate, checkRun, promote, smoke } from './github.mjs';
 
 const commit = 'a'.repeat(40);
 const workflow = { id: 42, path: '.github/workflows/build.yml' };
@@ -71,6 +71,30 @@ test('only the exact successful main push for build.yml is eligible', () => {
   ]) {
     assert.throws(() => checkRun(workflow, { ...run, ...change }, commit), /successful build/);
   }
+});
+
+test('the offline smoke test works with a released engine that has no save exports', async () => {
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  let moves = [];
+  const wasm = {
+    memory,
+    rook_create: () => 1n,
+    rook_move(game, from, to, promotion) {
+      assert.deepEqual([game, from, to, promotion], [1n, 52, 36, 0]);
+      moves = ['1. e4'];
+      return 1;
+    },
+    rook_state(game, buffer, capacity) {
+      assert.equal(game, 1n);
+      const json = Buffer.from(JSON.stringify({ moves }));
+      if (json.length <= capacity) new Uint8Array(memory.buffer).set(json, buffer);
+      return json.length;
+    },
+    blood_alloc: () => 16,
+    blood_free() {},
+    rook_dispose() {},
+  };
+  await smoke('AGFzbQEAAAA=', async () => ({ instance: { exports: wasm } }));
 });
 
 test('review rehashes the complete, exact artifact set', t => {
