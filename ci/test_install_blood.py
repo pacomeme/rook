@@ -1,5 +1,7 @@
 import importlib.util
+import io
 import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -54,6 +56,31 @@ class BloodArchiveTests(unittest.TestCase):
             ValueError, r"No Blood .+ archive pinned for aarch64-linux"
         ):
             installer.release_for(installer.host_system("Linux", "aarch64"))
+
+    def test_cache_key_uses_the_selected_host_and_compiler_pin(self):
+        with (
+            patch.object(installer.platform, "system", return_value="Linux"),
+            patch.object(installer.platform, "machine", return_value="x86_64"),
+            patch.object(sys, "argv", ["install-blood.py", "--cache-key"]),
+            patch.object(sys, "stdout", new_callable=io.StringIO) as output,
+        ):
+            installer.main()
+        version, release = installer.release_for("x86_64-linux")
+        self.assertEqual(output.getvalue().strip(), f"{version}-{release['sha256']}")
+
+    def test_reject_cache_inside_checkout(self):
+        with (
+            patch.object(installer.platform, "system", return_value="Linux"),
+            patch.object(installer.platform, "machine", return_value="x86_64"),
+            patch.object(sys, "argv", ["install-blood.py", "unused"]),
+            patch.dict(installer.os.environ, ROOK_DOWNLOAD_CACHE=str(installer.ROOT)),
+            patch.object(sys, "stderr", new_callable=io.StringIO) as error,
+            self.assertRaises(SystemExit),
+        ):
+            installer.main()
+        self.assertIn(
+            "ROOK_DOWNLOAD_CACHE must be outside the checkout", error.getvalue()
+        )
 
 
 class DownloadCacheTests(unittest.TestCase):

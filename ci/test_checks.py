@@ -46,3 +46,25 @@ class CheckTests(unittest.TestCase):
                     check_results("pull_request", "code", {**code, job: status})
         with self.assertRaises(SystemExit):
             check_results("pull_request", "code", docs)
+
+    def test_only_full_pushes_can_reuse_all_verified_platforms(self):
+        reused = dict(
+            plan="success",
+            web="skipped",
+            linux="skipped",
+            windows="skipped",
+            macos="skipped",
+        )
+        check_results("push", "full", reused, reused=True)
+        for event, mode in (
+            ("pull_request", "docs"),
+            ("pull_request", "code"),
+            ("merge_group", "full"),
+            ("workflow_dispatch", "full"),
+        ):
+            with self.subTest(event=event, mode=mode), self.assertRaises(SystemExit):
+                check_results(event, mode, reused, reused=True)
+        with self.assertRaises(SystemExit):
+            check_results("push", "full", reused)
+        with self.assertRaises(SystemExit):
+            check_results("push", "full", dict(reused, web="failure"), reused=True)

@@ -131,13 +131,20 @@ def install_blood(version, release, destination, cache):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("destination", type=Path)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("destination", type=Path, nargs="?")
+    mode.add_argument("--cache-key", action="store_true")
     args = parser.parse_args()
     system = host_system(platform.system(), platform.machine())
     try:
         version, release = release_for(system)
+        if args.cache_key:
+            print(f"{version}-{release['sha256']}")
+            return
         cache_root = os.environ.get("ROOK_DOWNLOAD_CACHE")
-        cache = Path(cache_root) / "blood" if cache_root else None
+        cache = (Path(cache_root) / "blood").resolve() if cache_root else None
+        if cache is not None and (cache == ROOT or ROOT in cache.parents):
+            raise ValueError("ROOK_DOWNLOAD_CACHE must be outside the checkout")
         install_blood(version, release, args.destination.absolute(), cache)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Blood install failed: {error}\n")

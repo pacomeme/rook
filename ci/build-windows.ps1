@@ -16,7 +16,9 @@ if (-not $env:WindowsSDKVersion) {
 Write-Host "Selected Windows SDK $env:WindowsSDKVersion"
 
 $blood = Join-Path $env:RUNNER_TEMP 'blood'
+$timer = [System.Diagnostics.Stopwatch]::StartNew()
 python ci/install-blood.py $blood
+Write-Host ("Blood installation: {0:N1}s" -f $timer.Elapsed.TotalSeconds)
 $llvm = Join-Path $env:ProgramFiles 'LLVM\bin'
 $env:PATH = "$(Join-Path $blood 'bin');$llvm;$env:PATH"
 $env:BLOOD_STD_STORE = Join-Path $blood 'share\blood\std-store'
@@ -25,9 +27,12 @@ $env:BLOOD_GIT = (Get-Command git.exe).Source
 & $env:BLOOD_CC --version
 & (Join-Path $llvm 'lld-link.exe') --version
 blood --version
+$timer.Restart()
 python packaging/build.py
+Write-Host ("Windows build and packaging: {0:N1}s" -f $timer.Elapsed.TotalSeconds)
 
 # Run the generated installer and check that it deploys the verified ZIP's executable.
+$timer.Restart()
 $unpacked = Join-Path $env:RUNNER_TEMP 'rook-unpacked'
 $installed = Join-Path $env:RUNNER_TEMP 'rook-installed'
 Expand-Archive -LiteralPath 'build/dist/Rook-windows-x64.zip' -DestinationPath $unpacked
@@ -50,3 +55,4 @@ if ($env:GITHUB_SHA) {
         throw 'Installed build identity differs from the verified commit.'
     }
 }
+Write-Host ("Installed payload check: {0:N1}s" -f $timer.Elapsed.TotalSeconds)

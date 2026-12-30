@@ -39,10 +39,10 @@ desktop packages and the offline game from one green `main` push. The
    at the frozen SHA. Only that job has `contents: write`. The separate
    verification job downloads the public files without credentials, checks
    the latest tag and hashes, and plays `1. e4` in the embedded engine.
-   It also runs on Mondays. To repeat it locally with Node 24.22.2:
+   It also runs on Mondays. To repeat it locally with the same Nix-provided Node:
 
    ```sh
-   node release/github.mjs verify
+   nix develop .#release --command node release/github.mjs verify
    ```
 
 ## Recover a failed release

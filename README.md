@@ -52,7 +52,8 @@ Open <http://127.0.0.1:8080/> and move the pawn from e2 to e4. Rook plays Black.
 | Tooling, packaging, or release | [`flake.nix`](flake.nix), [`ci/`](ci/), [`packaging/`](packaging/), [`release/`](release/) | `make ci-static ci-web package-check` |
 
 The Blood components share one package and keep tests beside the code they cover.
-On x64 Linux, run `nix develop .#web --command make web-check` for the browser build.
+On x64 Linux with a Haswell, Zen, or newer CPU, run
+`nix develop .#web --command make web-check` for the browser build.
 For native Linux or Windows, follow the [desktop build guide](packaging/README.md).
 
 ## Docs

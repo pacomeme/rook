@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
 import { createEngine } from '../site/engine.mjs';
 import { packages } from './downloads.mjs';
@@ -231,7 +232,8 @@ test('both players see the draw offer; acceptance ends play', async t => {
 });
 
 function oracleBlocks() {
-  return readFileSync('build/expected.txt', 'utf8').trimEnd().split('\n\n');
+  const path = join(process.env.ROOK_ORACLE_DIR || 'build', 'expected.txt');
+  return readFileSync(path, 'utf8').trimEnd().split('\n\n');
 }
 
 function oraclePly(game, line, context) {

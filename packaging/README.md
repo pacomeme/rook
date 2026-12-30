@@ -22,17 +22,13 @@ The script uses the `major.minor.patch` version in `package.blood` and verifies 
 - **Windows:** use an **x64 Native Tools Command Prompt** or a PowerShell session initialized for x64 Visual Studio C++ tools. Install or provision Visual Studio C++ Build Tools with a Windows 10/11 SDK, LLVM Clang 19+ and `lld-link`, and [Inno Setup 6](https://jrsoftware.org/isinfo.php) (6.3 or newer). The script looks for `ISCC.exe` on `PATH` and under `%ProgramFiles(x86)%\Inno Setup 6`; `ROOK_ISCC` can point at the exact compiler executable. The installer is unsigned and installs per user, with a Start menu shortcut and an uninstaller.
 - **Linux:** use Ubuntu 24.04 x64 as the CI build baseline. Build against the desktop libraries on that baseline; an AppImage built on a newer host can require a newer glibc. The script uses `clang` on `PATH` unless `BLOOD_CC` names another Clang. Use the matching LLVM shared library via `BLOOD_LIBLLVM` if Blood cannot find it.
 
-Install the Ubuntu 24.04 build dependencies and the pinned Blood archive from
-the repository root. Run the build in the host shell so it links against the
-Ubuntu desktop sysroot.
+Install the [Ubuntu 24.04 build dependencies](linux-apt.txt) and the pinned
+Blood archive from the repository root. Run the build in the host shell so
+it links against the Ubuntu desktop sysroot.
 
 ```sh
 sudo apt-get update
-sudo apt-get install --no-install-recommends \
-  ca-certificates curl python3 git clang-20 lld-20 libclang-rt-20-dev libllvm20 \
-  libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev \
-  libfontconfig-dev libfreetype-dev libharfbuzz-dev libglib2.0-dev \
-  dpkg-dev binutils patchelf desktop-file-utils pkg-config
+xargs sudo apt-get install -y --no-install-recommends < packaging/linux-apt.txt
 tool_dir=$(mktemp -d)
 python3 ci/install-blood.py "$tool_dir/blood"
 export BLOOD_STD_STORE="$tool_dir/blood/std-store"
