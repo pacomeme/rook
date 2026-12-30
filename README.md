@@ -54,7 +54,9 @@ Open <http://127.0.0.1:8080/> and move the pawn from e2 to e4. Rook plays Black.
 The Blood components share one package and keep tests beside the code they cover.
 On x64 Linux with a Haswell, Zen, or newer CPU, run
 `nix develop .#web --command make web-check` for the browser build.
-For native Linux or Windows, follow the [desktop build guide](packaging/README.md).
+With a running Docker daemon, `nix run .#linux` builds and launches both
+Ubuntu packages. See the [desktop build guide](packaging/README.md) for
+requirements and the native Windows build.
 
 ## Docs
 

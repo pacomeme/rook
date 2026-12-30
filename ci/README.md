@@ -77,6 +77,7 @@ Run these commands from the repository root on ARM64 macOS with Nix:
 
 ```sh
 nix develop --no-update-lock-file --command bash -euo pipefail -c '
+  bash ci/macos-tools.sh
   blood --version
   blood pkg fetch
   make ci capture package
@@ -98,16 +99,25 @@ the Wasm engine and piece artwork in a temporary package and checks that the
 tested engine is embedded in the page. `Rook.html` must match
 `build/site/play.html` byte for byte.
 
-Linux CI runs `ci-native` inside `python3 packaging/build.py --check-linux`
-to give Blood the pinned GPU library and desktop headers. Native checks
-include guarded chess tests and both differential oracles.
-To reproduce them in the [Ubuntu build environment](../packaging/README.md#set-up-the-build-host),
-generate the fixtures with Nix, then run the packager in the host shell:
+On x64 Linux with Nix and a running Docker daemon, run the same command as CI:
 
 ```sh
-nix develop .#static --command make oracle-fixtures
-ROOK_ORACLE_DIR="$PWD/build" python3 packaging/build.py --check-linux
+nix run --no-update-lock-file .#linux
 ```
+
+The flake generates local oracle fixtures unless `ROOK_ORACLE_DIR` points
+to an existing fixture directory, then runs
+`python3 packaging/build.py --check-linux` in the Ubuntu builder. This
+runs `ci-native` with the pinned GPU library and desktop headers, including
+guarded chess tests and both differential oracles. Ubuntu’s `dpkg-shlibdeps`
+generates the Debian dependencies.
+
+Before upload, [the launch test](linux/smoke.sh) starts two fresh Ubuntu
+24.04 containers. One installs the deb with APT. The other installs only the
+AppImage’s host libraries and test tools, then runs the AppImage without
+FUSE. Each must open a visible Rook window under Xvfb with software Vulkan.
+Neither container mounts the checkout, Nix store or build caches. Runtime
+tests use current Ubuntu 24.04 updates to exercise what users install.
 
 See [the packaging instructions](../packaging/README.md) for local Windows and
 Linux build prerequisites. CI uses `windows-2025` with x64 Visual Studio Build
@@ -117,6 +127,11 @@ installed executable with the portable ZIP. Linux uses `ubuntu-24.04` with
 Clang/LLD 20 (the UI uses C23 `#embed`), Wayland/XCB/XKB headers, the
 HarfBuzz/FreeType/Fontconfig text stack, GLib/GIO headers and `pkg-config` for
 reduced-motion preferences, and wgpu-native v29 with Vulkan.
+
+The Mac job logs the runner OS, Nix SDK and Clang, and host Apple tools
+before Metal capture and DMG verification. The Windows job logs the selected
+Visual Studio, MSVC, Windows SDK, LLVM and Inno Setup versions. Compare those
+logs when diagnosing runner changes.
 
 [`blood-archives.json`](../blood-archives.json) pins every platform's Blood
 archive. Nix and [`install-blood.py`](install-blood.py) select it with the
@@ -132,6 +147,30 @@ To check workflow syntax with the same actionlint as CI:
 nix develop .#static --command actionlint .github/workflows/*.yml
 ```
 
+## Refresh the Ubuntu builder
+
+[ubuntu.json](linux/ubuntu.json) pins the amd64 Ubuntu base and UTC APT
+snapshot. The [Dockerfile](linux/Dockerfile) uses only that snapshot for
+the [package list](../packaging/linux-apt.txt). The flake supplies CA roots
+for the first HTTPS request. Ubuntu archive signature checks stay enabled.
+
+During the pilot, `builder: null` builds the recipe locally and runs the
+result by immutable Docker image ID. Docker can reuse layers on the same
+machine. To reuse a finished image across fresh runners:
+
+1. Run [Publish Ubuntu builder](../.github/workflows/builder.yml) manually
+   from canonical `main`. Review the commit before approving the `release`
+   environment. It runs `nix run .#linux -- --rebuild`, tests both packages,
+   then pushes the tested image to GHCR and checks the pull by digest.
+2. Confirm `ghcr.io/pacomeme/rook-builder` is public so read-only jobs and
+   local builds can pull it anonymously. Copy the full `@sha256:` reference
+   from the workflow summary into `builder` in a PR. Never use a tag or the
+   local Docker image ID as the registry pin.
+3. Check the PR’s Linux job. A failed pull or mismatched recipe label fails
+   the build. For a refresh, change the base, snapshot or package list and
+   set `builder` to `null` in the same PR, then repeat the publication steps.
+   To roll back, revert the recipe and pin together.
+
 ## Dependency reuse
 
 Nix substitutes portable tools from its signed binary cache. Native Linux and
@@ -143,7 +182,7 @@ A miss runs the normal fetch. For local cold checks, use empty external
 directories or leave the cache variables unset.
 
 Compare setup, build and total runner time for full builds before and after
-warming the caches. Logs time Nix shell entry, Ubuntu package installation,
+warming the caches. Logs time Nix shell entry, builder setup, launch tests,
 the oracle generators, Blood checks, and Linux packaging separately.
 
 ## Pilot merge-queue reuse
