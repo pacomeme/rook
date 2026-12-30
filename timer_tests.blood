@@ -1,0 +1,260 @@
+namespace rook
+
+// Check one restart, one menu visit, one partial search slice per schedule,
+// and at most one intermediate frame per glide. Issued timers remain
+// deliverable in any order, including repeatedly after they are consumed.
+@derive(Copy, Eq, Hash)
+priv enum TimerKind { HumanFrame, Think, ReplyFrame, Invalid }
+
+@derive(Copy, Eq, Hash)
+priv enum GlideState { Idle, Start, Moving, Invalid }
+
+@derive(Copy, Eq, Hash)
+priv enum TimerPanel { Closed, More, ConfirmNew, Invalid }
+
+@derive(Eq, Hash)
+priv struct TimerState {
+    ply: u64 = 0
+    panel: TimerPanel = .Closed
+    glide: GlideState = .Idle
+    searching: bool = false
+    restarted: bool = false
+    menu_used: bool = false
+    yielded: bool = false
+    issued: Vec<TimerKind> = []
+}
+
+@derive(Copy, Show)
+priv enum TimerAction {
+    Play
+    New
+    Restart
+    More
+    Cancel
+    Deliver { index: u64, settle: bool }
+}
+
+@derive(Copy)
+priv struct TimerModel {}
+
+priv fn TimerState.start_search(mut s: TimerState) {
+    s.searching = true
+    s.issued.push(.Think)
+}
+
+impl verify.Model<TimerState, TimerAction> for TimerModel {
+    fn init(_m: TimerModel, mut out: Vec<TimerState>) { out.push(TimerState {}) }
+
+    fn actions(_m: TimerModel, s: TimerState, mut out: Vec<TimerAction>) {
+        match s.panel {
+            .Closed => {
+                if s.ply == 0 { out.push(.Play) }
+                else if !s.restarted { out.push(.New) }
+                if s.ply == 1 && !s.menu_used { out.push(.More) }
+            }
+            .More => out.push(.Cancel)
+            .ConfirmNew => out.push(.Restart)
+            .Invalid => {}
+        }
+        for index in 0..s.issued.len() {
+            let current = index + 1 == s.issued.len()
+            if !current || (!s.searching && s.glide == .Idle) {
+                out.push(.Deliver { index, settle: false })
+            } else {
+                if s.glide == .Start || (s.searching && !s.yielded) {
+                    out.push(.Deliver { index, settle: false })
+                }
+                out.push(.Deliver { index, settle: true })
+            }
+        }
+    }
+
+    fn step(_m: TimerModel, s: TimerState, a: TimerAction) -> Option<TimerState> {
+        let next = s.clone()
+        match a {
+            .Play => {
+                next.ply = 1
+                next.glide = .Start
+                next.issued.push(.HumanFrame)
+            }
+            .New | .More => {
+                next.panel = if a is .New { .ConfirmNew } else { .More }
+                next.menu_used = s.menu_used || a is .More
+                next.glide = .Idle
+                next.searching = false
+            }
+            .Restart => {
+                next.panel = .Closed
+                next.ply = 0
+                next.restarted = true
+            }
+            .Cancel => {
+                next.panel = .Closed
+                next.start_search()
+            }
+            .Deliver { index, settle } => {
+                if index + 1 != s.issued.len() { return .Some(move next) }
+                if s.glide != .Idle {
+                    next.glide = if settle { .Idle } else { .Moving }
+                    if !settle { next.issued.push(s.issued[index]) }
+                    else if s.ply == 1 { next.start_search() }
+                } else if s.searching {
+                    if settle {
+                        next.searching = false
+                        next.ply = 2
+                        next.glide = .Start
+                        next.issued.push(.ReplyFrame)
+                    } else {
+                        next.yielded = true
+                        next.issued.push(.Think)
+                    }
+                }
+            }
+        }
+        .Some(move next)
+    }
+}
+
+impl verify.Named<TimerAction> for TimerModel {
+    fn action_name(_m: TimerModel, a: TimerAction) -> str { std.text.show(a) }
+}
+
+priv struct QueuedTimer {
+    msg: Msg
+    due: u64
+}
+
+priv struct TimerReplay {
+    board: Board
+    // The real Cmds payloads are retained, so delivery uses the token
+    // actually issued by Board, including across a restart at the same ply.
+    timers: Vec<QueuedTimer> = []
+    now: u64 = 0
+    restarted: bool = false
+    menu_used: bool = false
+    yielded: bool = false
+}
+
+impl verify.Sut<TimerState, TimerAction> for TimerReplay {
+    fn reset(mut r: TimerReplay) { r = TimerReplay { board: bot_board(false) } }
+
+    fn apply(mut r: TimerReplay, a: TimerAction) fails { verify.Refused } {
+        let cmds = ui.Cmds.new<Msg>()
+        match a {
+            .Play => {
+                bot_click(mut r.board, if r.restarted { 51 } else { 52 }, mut cmds, r.now)
+                bot_click(mut r.board, if r.restarted { 35 } else { 36 }, mut cmds, r.now)
+            }
+            .New => r.board.update(.Choose { command: .New }, mut cmds, r.now)
+            .Restart => {
+                r.board.update(.Choose { command: .Restart }, mut cmds, r.now)
+                r.restarted = true
+            }
+            .More => {
+                r.board.update(.Choose { command: .More }, mut cmds, r.now)
+                r.menu_used = true
+            }
+            .Cancel => r.board.update(.Choose { command: .Cancel }, mut cmds, r.now)
+            .Deliver { index, settle } => {
+                let timer = r.timers[index]
+                // A redelivery cannot keep advancing time. Intermediates
+                // arrive at the due tick; a settling tick arrives well past it.
+                let at = if settle { timer.due + 120000000 } else { timer.due }
+                r.now = std.num.max(r.now, at)
+                // Choose slice outcomes independent of host speed. The actual
+                // Board takes the Search, reschedules or commits its legal best.
+                r.board.update_with_search(timer.msg, mut cmds, r.now) { mut _search, _now => settle }
+                if !settle && timer.msg is .Think { .. } && !cmds.is_empty() { r.yielded = true }
+            }
+        }
+        if cmds.len() > 1 || r.board.game.position.ply != r.board.game.position.scoresheet.len() {
+            fail verify.Refused {}
+        }
+        if cmds.pop() is .Some(effect) {
+            let .After { delay_ns, msg } = effect else { fail verify.Refused {} }
+            let ply = r.board.game.position.ply
+            let valid = match msg {
+                .Frame { ply: at, .. } => delay_ns == 8000000 && at == ply
+                .Think { ply: at, .. } => delay_ns == 1000000 && at == 1 && ply == 1
+                .Input { .. } | .Choose { .. } => false
+            }
+            if !valid { fail verify.Refused {} }
+            r.timers.push(QueuedTimer { msg, due: r.now + delay_ns })
+        }
+    }
+
+    fn observe(r: TimerReplay) -> TimerState {
+        let issued: Vec<TimerKind> = []
+        for timer in r.timers {
+            match timer.msg {
+                .Frame { ply: 1, .. } => issued.push(.HumanFrame)
+                .Frame { ply: 2, .. } => issued.push(.ReplyFrame)
+                .Think { .. } => issued.push(.Think)
+                .Input { .. } | .Choose { .. } | .Frame { .. } => issued.push(.Invalid)
+            }
+        }
+        let panel: TimerPanel = match r.board.game.panel {
+            .Closed => .Closed
+            .More => .More
+            .ConfirmNew => .ConfirmNew
+            .Options | .ConfirmMode { .. } | .ConfirmResign | .Promotion { .. } => .Invalid
+        }
+        let glide: GlideState = if r.board.game.glide.is_some() {
+            if r.board.progress == 0.0 { .Start }
+            else if r.board.progress > 0.0 && r.board.progress < 1.0 { .Moving }
+            else { .Invalid }
+        } else if r.board.progress == 1.0 { .Idle } else { .Invalid }
+        TimerState {
+            ply: r.board.game.position.ply, panel, glide, searching: r.board.search.is_some(),
+            restarted: r.restarted, menu_used: r.menu_used, yielded: r.yielded, issued: move issued
+        }
+    }
+}
+
+test "bounded native timer schedules conform to Board updates" {
+    let spec = verify.spec<TimerModel, TimerState, TimerAction>(TimerModel {})
+    let graph = spec.explore(verify.ExploreOptions { max_states: .Some(2048) })
+    assert graph.is_exhausted()
+    assert graph.states_len() == 1040
+    assert graph.generated_edges() == 8017
+
+    let reach = verify.ReachTracker.new()
+    for i in 0..graph.states_len() {
+        let .Some(s) = graph.get_cloned(i) else {
+            std.test.fail_msg("timer graph is missing state $i")
+            return
+        }
+        let think_timers: u64 = 0
+        for issued in s.issued {
+            if issued == .Think { think_timers += 1 }
+        }
+        let new_glide = s.restarted && s.ply == 1 && s.glide == .Start
+        let _ = reach.sometimes("delayed Frame at same ply after restart", new_glide && s.issued.len() == 2)
+        let _ = reach.sometimes("duplicate Frame at same ply after restart", new_glide && think_timers > 0 && !s.menu_used)
+        let _ = reach.sometimes("duplicate Frame within one glide", s.glide == .Moving)
+        let _ = reach.sometimes("delayed Think at same ply after restart",
+            s.restarted && s.searching && think_timers == 2 && !s.menu_used && !s.yielded && !s.issued.contains(.ReplyFrame))
+        let _ = reach.sometimes("duplicate Think at same ply after restart",
+            s.restarted && s.searching && s.issued.contains(.ReplyFrame))
+        let _ = reach.sometimes("duplicate Think after a partial slice", s.searching && s.yielded && !s.menu_used && !s.restarted)
+        let _ = reach.sometimes("menu canceled an outstanding Think", s.panel == .More && think_timers > 0)
+        let resumed = s.menu_used && !s.restarted && !s.yielded && think_timers == 2
+        let _ = reach.sometimes("same-ply Think after closing the menu", resumed && s.searching)
+        let _ = reach.sometimes("reply committed and animated after closing the menu", resumed && s.ply == 2 && s.glide == .Idle)
+    }
+    reach.assert_all()
+
+    let actual = TimerReplay { board: bot_board(false) }
+    let proof = spec.try_conform(graph, mut actual, verify.ConformOptions { name: "native timers" })
+    if proof is .Proved { stats: .Graph { states, edges, depth, .. } } {
+        assert states == graph.states_len()
+        assert edges == graph.generated_edges()
+        assert depth == 16
+    } else if proof is .Violated { detail, witness: .Edge { steps, .. }, .. } {
+        let trace = ""
+        for action in steps { trace.push("\n${std.text.show(action)}") }
+        std.test.fail_msg("${detail}${trace}")
+    } else {
+        proof.assert_proved()
+    }
+}

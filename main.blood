@@ -19,7 +19,7 @@ extern service Preferences {
 enum Msg {
     Input { action: Action, point: Point, grid: Grid }
     Choose { command: Command }
-    Frame { ply: u64 }
+    Frame { generation: u64, ply: u64 }
     Think { generation: u64, ply: u64 }
 }
 
@@ -29,6 +29,7 @@ struct Board {
     scale: f64
     reduced: bool
     progress: f64 = 1.0
+    frame_generation: u64 = 0
     search: Option<Search> = .None
     generation: u64 = 0
 }
@@ -64,19 +65,30 @@ priv fn Board.schedule_think(mut b: Board, mut cmds: ui.Cmds<Msg>) {
 }
 
 fn Board.update(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_ns: u64) {
+    b.update_with_search(msg, mut cmds, now_ns) { mut search, now =>
+        search.advance(now + THINK_NS, THINK_NODES)
+    }
+}
+
+// The window gives each search slice a wall-clock budget; replay can supply
+// the slice result without depending on how much work fits in that budget.
+fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_ns: u64,
+    advance: |mut Search, u64| -> bool) {
     let now = now_ns.to_f64() / 1000000000.0
     let previous = b.game.glide
     let previous_ply = b.game.position.ply
     match msg {
         .Input { action, point, grid } => b.game.input(action, grid, point, now)
         .Choose { command } => b.game.command(command)
-        .Frame { ply } => if ply != previous_ply { return }
+        .Frame { generation, ply } => {
+            if generation != b.frame_generation || ply != previous_ply || previous.is_none() { return }
+        }
         .Think { generation, ply } => {
             if generation != b.generation || ply != previous_ply || b.search.is_none() { return }
             if b.can_think() {
                 let pending = b.search.take()
                 let .Some(search) = move pending else { return }
-                if search.advance(now_ns + THINK_NS, THINK_NODES) {
+                if advance(mut search, now_ns) {
                     let best = search.best()
                     assert best.is_some()
                     let .Some(reply) = best else { return }
@@ -91,7 +103,10 @@ fn Board.update(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_ns: u64) {
     }
     b.progress = b.game.progress(now, b.reduced)
     if b.game.glide.is_some() && (previous.is_none() || previous_ply != b.game.position.ply || msg is .Frame { .. }) {
-        cmds.after(std.time.millis(8), .Frame { ply: b.game.position.ply })
+        // Each callback owns one frame, even when the glide continues at the
+        // same ply. Opening a panel can cancel a glide with a timer in flight.
+        b.frame_generation += 1
+        cmds.after(std.time.millis(8), .Frame { generation: b.frame_generation, ply: b.game.position.ply })
     }
     if b.can_think() {
         if b.search.is_none() {

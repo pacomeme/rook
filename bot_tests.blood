@@ -1,6 +1,6 @@
 namespace rook
 
-priv fn bot_board(reduced: bool) -> Board {
+fn bot_board(reduced: bool) -> Board {
     let game = Game.opening()
     game.mode = .Computer
     game.level = .Easy
@@ -13,7 +13,7 @@ priv fn bot_board(reduced: bool) -> Board {
     }
 }
 
-priv fn bot_click(mut board: Board, square: u64, mut cmds: ui.Cmds<Msg>, now: u64) {
+fn bot_click(mut board: Board, square: u64, mut cmds: ui.Cmds<Msg>, now: u64) {
     let grid = Grid.fit(576.0, 624.0, 1.0)
     let point = grid.center(square)
     board.update(.Input { action: .Down, point, grid }, mut cmds, now)
@@ -24,11 +24,11 @@ priv fn bot_timer(mut cmds: ui.Cmds<Msg>, delay: u64) -> Msg {
     assert cmds.len() == 1
     let .Some(effect) = cmds.pop() else {
         assert false
-        return .Frame { ply: 0 }
+        return .Frame { generation: 0, ply: 0 }
     }
     let .After { delay_ns, msg } = effect else {
         assert false
-        return .Frame { ply: 0 }
+        return .Frame { generation: 0, ply: 0 }
     }
     assert delay_ns == delay
     msg
@@ -55,7 +55,7 @@ test "bot timers wait for the human glide and pause while the menu is open" {
     assert board.game.glide.is_some()
     assert board.search.is_none()
     let frame = bot_timer(mut cmds, 8000000)
-    assert frame is .Frame { ply: 1 }
+    assert frame is .Frame { ply: 1, .. }
     board.update(frame, mut cmds, now + 120000000)
     assert board.game.glide.is_none()
     assert board.search.is_some()
@@ -108,6 +108,34 @@ test "bot timers from a restarted game cannot move at the same ply" {
     assert board.generation == generation
     assert board.search.is_some()
     assert board.game.position.ply == 1
+}
+
+test "a delayed frame from before restart cannot finish the new glide at the same ply" {
+    let board = bot_board(false)
+    let cmds = ui.Cmds.new<Msg>()
+    let now: u64 = 1000000000
+    bot_click(mut board, 52, mut cmds, now)
+    bot_click(mut board, 36, mut cmds, now)
+    let old = bot_timer(mut cmds, 8000000)
+    board.update(.Choose { command: .New }, mut cmds, now)
+    board.update(.Choose { command: .Restart }, mut cmds, now)
+    bot_click(mut board, 51, mut cmds, now)
+    bot_click(mut board, 35, mut cmds, now)
+    let current = bot_timer(mut cmds, 8000000)
+    assert board.game.position.notation() == "1. d4"
+    assert board.game.glide.is_some()
+    assert board.progress == 0.0
+
+    board.update(old, mut cmds, now + 120000000)
+    assert board.game.glide.is_some()
+    assert board.progress == 0.0
+    assert board.search.is_none()
+    assert cmds.is_empty()
+
+    board.update(current, mut cmds, now + 120000000)
+    assert board.game.glide.is_none()
+    assert board.progress == 1.0
+    let _ = bot_think_timer(mut cmds, board.generation)
 }
 
 test "bot timer chain commits one legal reply and respects Reduce Motion" {
