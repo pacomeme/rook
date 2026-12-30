@@ -1,17 +1,18 @@
 namespace rook.capture
 
-// Drive the production view through Blood UI, then read the presented Metal frame.
+// Drive the production view through Blood UI, then read the presented frame.
 fn snapshot(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, board: rook.Board, path: str) needs { ui.WindowHost } {
     let frame = scene.step_host(board, mut window)
     let _ = window.present(mut scene, frame, false)
     assert window.screenshot(path)
 }
 
-// Feed native host coordinates (sixteenths of a point) and let the display
-// link advance the click animation. Bound the run even if ticks go missing.
+// Feed native host coordinates (sixteenths of a point) and let the window
+// advance the click animation. Bound the run even if ticks go missing.
 fn click_move(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: rook.Board) needs { ui.WindowHost } {
-    assert window.post_event(ui.engine.EV_DOWN, 0, 324 * 16, 364 * 16)
-    assert window.post_event(ui.engine.EV_UP, 0, 324 * 16, 364 * 16)
+    let y = (324 + rook.title_height().to_i32()) * 16
+    assert window.post_event(ui.engine.EV_DOWN, 0, 324 * 16, y)
+    assert window.post_event(ui.engine.EV_UP, 0, 324 * 16, y)
     let empty = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
     let events: [ui.engine.HostEvent; 32] = [empty; 32]
     let moving = false
@@ -30,8 +31,16 @@ fn click_move(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: r
 }
 
 priv fn click(mut scene: ui.Scene<rook.Msg>, mut board: rook.Board, x: f32, y: f32) {
-    scene.input(mut board, .Down { x, y })
-    scene.input(mut board, .Up { x, y })
+    let view_y = y + rook.title_height()
+    scene.input(mut board, .Down { x, y: view_y })
+    scene.input(mut board, .Up { x, y: view_y })
+}
+
+priv fn resize(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: rook.Board, width: f32, height: f32)
+    needs { ui.WindowHost } {
+    let view_height = height + rook.title_height()
+    window.set_logical_size(width.to_u32(), view_height.to_u32())
+    scene.input(mut board, .Resize { width, height: view_height })
 }
 
 // Only the human move is injected. The production event loop must deliver
@@ -63,7 +72,7 @@ priv fn await_reply(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut bo
 }
 
 priv fn replace_game(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: rook.Board) needs { ui.WindowHost } {
-    scene.input(mut board, .Key { key: .Char { ch: 110 }, mods: ui.Mods { cmd: true } })
+    scene.input(mut board, .Key { key: .Char { ch: 'n' }, mods: ui.Mods { cmd: true } })
     assert board.game.panel == .ConfirmNew
     let _ = scene.step_host(board, mut window)
     scene.input(mut board, .Key { key: .Down })
@@ -75,19 +84,20 @@ priv fn replace_game(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut b
 
 priv fn computer_turns(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: rook.Board)
     needs { ui.WindowHost, std.sys.Stdio } {
+    let title = rook.title_height()
     snapshot(mut window, mut scene, board, "build/computer.png")
-    click(mut scene, mut board, 324.0, 508.0)
-    click(mut scene, mut board, 324.0, 364.0)
+    click(mut scene, mut board, 324.0, 468.0)
+    click(mut scene, mut board, 324.0, 324.0)
     assert board.game.position.notation() == "1. e4"
     snapshot(mut window, mut scene, board, "build/thinking.png")
-    click(mut scene, mut board, 324.0, 148.0)
+    click(mut scene, mut board, 324.0, 108.0)
     assert board.game.selected().is_none()
     await_reply(mut window, mut scene, mut board)
     snapshot(mut window, mut scene, board, "build/reply.png")
     board.reduced = true
-    scene.input(mut board, .Down { x: 468.0, y: 580.0 })
-    scene.input(mut board, .Move { x: 396.0, y: 436.0 })
-    scene.input(mut board, .Up { x: 396.0, y: 436.0 })
+    scene.input(mut board, .Down { x: 468.0, y: 540.0 + title })
+    scene.input(mut board, .Move { x: 396.0, y: 396.0 + title })
+    scene.input(mut board, .Up { x: 396.0, y: 396.0 + title })
     assert board.game.position.notation() == "2. Nf3"
     await_reply(mut window, mut scene, mut board)
     // Return to the same ply in a new game while the old reply is pending.
@@ -97,8 +107,8 @@ priv fn computer_turns(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut
     }
     assert board.game.position.notation() == "1. e4"
     replace_game(mut window, mut scene, mut board)
-    click(mut scene, mut board, 252.0, 508.0)
-    click(mut scene, mut board, 252.0, 364.0)
+    click(mut scene, mut board, 252.0, 468.0)
+    click(mut scene, mut board, 252.0, 324.0)
     assert board.game.position.notation() == "1. d4"
     await_reply(mut window, mut scene, mut board)
 }
@@ -116,14 +126,14 @@ priv fn computer_finish(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mu
     board.game.position = rook.Position.start(ending)
     scene.invalidate()
     let _ = scene.step_host(board, mut window)
-    click(mut scene, mut board, 36.0, 364.0)
-    click(mut scene, mut board, 36.0, 436.0)
+    click(mut scene, mut board, 36.0, 324.0)
+    click(mut scene, mut board, 36.0, 396.0)
     assert board.game.position.notation() == "1. Ka3"
     await_reply(mut window, mut scene, mut board)
     assert board.game.position.notation() == "1... b1=N#"
     assert board.game.position.outcome == .Won { side: .Black, reason: .Mate }
     snapshot(mut window, mut scene, board, "build/computer-mate.png")
-    click(mut scene, mut board, 526.0, 640.0)
+    click(mut scene, mut board, 526.0, 600.0)
     assert board.game.position.ply == 0
     assert board.game.mode == .Computer
 }
@@ -131,26 +141,25 @@ priv fn computer_finish(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mu
 priv fn two_players(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: rook.Board)
     needs { ui.WindowHost, std.sys.Stdio } {
     let _ = scene.step_host(board, mut window)
-    click(mut scene, mut board, 500.0, 640.0)
+    click(mut scene, mut board, 500.0, 600.0)
     snapshot(mut window, mut scene, board, "build/opponent.png")
     assert board.game.panel == .Options
-    click(mut scene, mut board, 456.0, 579.0)
+    click(mut scene, mut board, 456.0, 539.0)
     assert board.game.level == .Hard
     assert board.game.panel == .Closed
-    window.set_logical_size(352, 440)
-    scene.input(mut board, .Resize { width: 352.0, height: 440.0 })
+    resize(mut window, mut scene, mut board, rook.MIN_WIDTH, rook.MIN_HEIGHT)
     snapshot(mut window, mut scene, board, "build/computer-minimum.png")
-    click(mut scene, mut board, 198.0, 326.0)
-    click(mut scene, mut board, 198.0, 238.0)
+    click(mut scene, mut board, 198.0, 286.0)
+    click(mut scene, mut board, 198.0, 198.0)
     assert board.game.position.notation() == "1. e4"
     assert board.search.is_some()
     snapshot(mut window, mut scene, board, "build/thinking-minimum.png")
     await_reply(mut window, mut scene, mut board)
-    click(mut scene, mut board, 286.0, 370.0)
-    click(mut scene, mut board, 242.0, 282.0)
+    click(mut scene, mut board, 286.0, 330.0)
+    click(mut scene, mut board, 242.0, 242.0)
     assert board.game.position.notation() == "2. Nf3"
     assert board.search.is_some()
-    scene.input(mut board, .Key { key: .Char { ch: 112 } })
+    scene.input(mut board, .Key { key: .Char { ch: 'p' } })
     assert board.game.panel == .Options
     assert board.search.is_none()
     snapshot(mut window, mut scene, board, "build/options-minimum.png")
@@ -164,14 +173,14 @@ priv fn two_players(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut bo
     assert board.game.mode == .Local
     assert board.game.position.ply == 0
     assert board.game.panel == .Closed
-    window.set_logical_size(576, 664)
-    scene.input(mut board, .Resize { width: rook.WIDTH, height: rook.HEIGHT })
+    resize(mut window, mut scene, mut board, rook.WIDTH, rook.HEIGHT)
     board.reduced = false
 }
 
 priv fn rules(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: rook.Board) needs { ui.WindowHost } {
+    let title = rook.title_height()
     board.reduced = true
-    click(mut scene, mut board, 392.0, 640.0)
+    click(mut scene, mut board, 392.0, 600.0)
     assert board.game.panel == .More
     snapshot(mut window, mut scene, board, "build/more.png")
     scene.input(mut board, .Key { key: .Escape })
@@ -181,20 +190,20 @@ priv fn rules(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: r
     }
     scene.invalidate()
     let _ = scene.step_host(board, mut window)
-    click(mut scene, mut board, 108.0, 148.0)
-    click(mut scene, mut board, 36.0, 76.0)
+    click(mut scene, mut board, 108.0, 108.0)
+    click(mut scene, mut board, 36.0, 36.0)
     assert board.game.panel is .Promotion { .. }
     snapshot(mut window, mut scene, board, "build/promotion.png")
     scene.input(mut board, .Key { key: .Escape })
     assert board.game.position.ply == 8
     assert board.game.panel == .Closed
     let _ = scene.step_host(board, mut window)
-    scene.input(mut board, .Down { x: 108.0, y: 148.0 })
-    scene.input(mut board, .Move { x: 36.0, y: 76.0 })
-    scene.input(mut board, .Up { x: 36.0, y: 76.0 })
+    scene.input(mut board, .Down { x: 108.0, y: 108.0 + title })
+    scene.input(mut board, .Move { x: 36.0, y: 36.0 + title })
+    scene.input(mut board, .Up { x: 36.0, y: 36.0 + title })
     assert board.game.panel is .Promotion { .. }
     snapshot(mut window, mut scene, board, "build/promotion-drag.png")
-    click(mut scene, mut board, 120.0, 283.0)
+    click(mut scene, mut board, 120.0, 243.0)
     snapshot(mut window, mut scene, board, "build/underpromotion.png")
     assert board.game.position.notation() == "5. bxa8=N"
     board.game = rook.Game.opening()
@@ -203,21 +212,21 @@ priv fn rules(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: r
     assert board.game.position.play(54, 38)
     scene.invalidate()
     let _ = scene.step_host(board, mut window)
-    click(mut scene, mut board, 252.0, 76.0)
-    click(mut scene, mut board, 540.0, 364.0)
+    click(mut scene, mut board, 252.0, 36.0)
+    click(mut scene, mut board, 540.0, 324.0)
     assert board.game.position.notation() == "2... Qh4#"
     snapshot(mut window, mut scene, board, "build/mate.png")
-    click(mut scene, mut board, 526.0, 640.0)
+    click(mut scene, mut board, 526.0, 600.0)
     assert board.game.position.ply == 0
     for pair in [(62u64, 45u64), (6, 21), (45, 62), (21, 6), (62, 45), (6, 21), (45, 62)] {
         assert board.game.position.play(pair.0, pair.1)
     }
     scene.invalidate()
     let _ = scene.step_host(board, mut window)
-    click(mut scene, mut board, 392.0, 640.0)
+    click(mut scene, mut board, 392.0, 600.0)
     assert board.game.panel == .More
     snapshot(mut window, mut scene, board, "build/claim.png")
-    click(mut scene, mut board, 392.0, 465.0)
+    click(mut scene, mut board, 392.0, 425.0)
     assert board.game.position.outcome == .Drawn { reason: .Threefold }
     assert board.game.position.ply == 7
     snapshot(mut window, mut scene, board, "build/claimed.png")
@@ -225,58 +234,55 @@ priv fn rules(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: r
 
 pub fn main() -> u8 {
     provide { ui.WindowHost, std.sys.SystemStdio } {
+        let title = rook.title_height()
         let window = rook.open_window()
         if !window.is_open() { return 2 }
         defer window.close()
         let .Some(board) = rook.Board.load(mut window, false) else { return 3 }
-        let scene = ui.Scene.open<rook.Msg>(rook.CAPACITY, rook.WIDTH, rook.HEIGHT)
+        let scene = ui.Scene.open<rook.Msg>(rook.CAPACITY, rook.WIDTH, rook.HEIGHT + title)
         computer_turns(mut window, mut scene, mut board)
         computer_finish(mut window, mut scene, mut board)
         two_players(mut window, mut scene, mut board)
         snapshot(mut window, mut scene, board, "build/opening.png")
-        scene.input(mut board, .Down { x: 324.0, y: 508.0 })
-        scene.input(mut board, .Up { x: 324.0, y: 508.0 })
+        click(mut scene, mut board, 324.0, 468.0)
         assert board.game.selected() == .Some(52)
         snapshot(mut window, mut scene, board, "build/selected.png")
         scene.input(mut board, .Key { key: .Escape })
         assert board.game.selected().is_none()
-        scene.input(mut board, .Down { x: 324.0, y: 508.0 })
-        scene.input(mut board, .Move { x: 324.0, y: 632.0 })
-        scene.input(mut board, .Up { x: 324.0, y: 632.0 })
+        scene.input(mut board, .Down { x: 324.0, y: 468.0 + title })
+        scene.input(mut board, .Move { x: 324.0, y: 592.0 + title })
+        scene.input(mut board, .Up { x: 324.0, y: 592.0 + title })
         assert board.game.selected() == .Some(52)
         assert board.game.position.ply == 0
         click_move(mut window, mut scene, mut board)
         assert board.game.position.notation() == "1. e4"
         snapshot(mut window, mut scene, board, "build/e4.png")
-        scene.input(mut board, .Down { x: 324.0, y: 148.0 })
-        scene.input(mut board, .Move { x: 324.0, y: 260.0 })
+        scene.input(mut board, .Down { x: 324.0, y: 108.0 + title })
+        scene.input(mut board, .Move { x: 324.0, y: 220.0 + title })
         assert board.game.gesture is .Dragging { .. }
         snapshot(mut window, mut scene, board, "build/drag.png")
         scene.input(mut board, .Key { key: .Escape })
-        scene.input(mut board, .Up { x: 324.0, y: 292.0 })
+        scene.input(mut board, .Up { x: 324.0, y: 252.0 + title })
         assert board.game.selected().is_none()
         assert board.game.position.ply == 1
-        scene.input(mut board, .Down { x: 324.0, y: 148.0 })
-        scene.input(mut board, .Move { x: 324.0, y: 292.0 })
-        scene.input(mut board, .Up { x: 324.0, y: 292.0 })
+        scene.input(mut board, .Down { x: 324.0, y: 108.0 + title })
+        scene.input(mut board, .Move { x: 324.0, y: 252.0 + title })
+        scene.input(mut board, .Up { x: 324.0, y: 252.0 + title })
         assert board.game.position.notation() == "1... e5"
         snapshot(mut window, mut scene, board, "build/e5.png")
-        window.set_logical_size(352, 440)
-        scene.input(mut board, .Resize { width: 352.0, height: 440.0 })
+        resize(mut window, mut scene, mut board, rook.MIN_WIDTH, rook.MIN_HEIGHT)
         snapshot(mut window, mut scene, board, "build/minimum.png")
         scene.input(mut board, .Key { key: .Tab })
         assert board.game.focus == .Some(52)
         snapshot(mut window, mut scene, board, "build/focus.png")
-        window.set_logical_size(803, 775)
-        scene.input(mut board, .Resize { width: 803.0, height: 775.0 })
+        resize(mut window, mut scene, mut board, 803.0, 735.0)
         scene.input(mut board, .Key { key: .Escape })
         snapshot(mut window, mut scene, board, "build/wide.png")
-        window.set_logical_size(576, 664)
-        scene.input(mut board, .Resize { width: rook.WIDTH, height: rook.HEIGHT })
+        resize(mut window, mut scene, mut board, rook.WIDTH, rook.HEIGHT)
         let _ = scene.step_host(board, mut window)
-        scene.input(mut board, .Down { x: 108.0, y: 580.0 })
-        scene.input(mut board, .Move { x: 180.0, y: 436.0 })
-        scene.input(mut board, .Up { x: 180.0, y: 436.0 })
+        scene.input(mut board, .Down { x: 108.0, y: 540.0 + title })
+        scene.input(mut board, .Move { x: 180.0, y: 396.0 + title })
+        scene.input(mut board, .Up { x: 180.0, y: 396.0 + title })
         assert board.game.position.notation() == "2. Nc3"
         snapshot(mut window, mut scene, board, "build/knight.png")
         rules(mut window, mut scene, mut board)

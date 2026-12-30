@@ -1,9 +1,9 @@
 namespace rook
 
-// Blood UI's macOS window extends under the native traffic lights.
-const TITLE: f64 = 40.0
 const WIDTH: f32 = 576.0
-const HEIGHT: f32 = 664.0
+const HEIGHT: f32 = 624.0
+const MIN_WIDTH: f32 = 352.0
+const MIN_HEIGHT: f32 = 400.0
 const CAPACITY: u64 = 384
 const THINK_NS: u64 = 4000000
 // The UI delivers timers on display ticks. Let fast machines spend the
@@ -14,7 +14,7 @@ extern service Preferences {
     fn reduce_motion() -> bool = "rook_reduce_motion"
 }
 
-// Blood UI owns the native window, input capture, text shaping and Metal presentation.
+// Blood UI owns the native window, input capture, text shaping and presentation.
 @derive(Copy)
 enum Msg {
     Input { action: Action, point: Point, grid: Grid }
@@ -33,8 +33,16 @@ struct Board {
     generation: u64 = 0
 }
 
+fn title_height() -> f32 {
+    // Only the AppKit content view extends under its native title bar.
+    if std.os.target() is .MacOs { 40.0 } else { 0.0 }
+}
+
 fn open_window() -> ui.Window needs { ui.WindowHost } {
-    ui.Window.open(WIDTH, HEIGHT, "Rook", .Dark, .Standard { min_w_pt: 352.0, min_h_pt: 440.0 })
+    let title = title_height()
+    ui.Window.open(WIDTH, HEIGHT + title, "Rook", .Dark, .Standard {
+        min_w_pt: MIN_WIDTH, min_h_pt: MIN_HEIGHT + title
+    })
 }
 
 fn Board.load(mut window: ui.Window, reduced: bool) -> Option<Board> needs { ui.WindowHost } {
@@ -97,9 +105,10 @@ fn Board.update(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_ns: u64) {
 }
 
 fn keys(mut v: ui.View<Msg>, grid: Grid) {
-    v.key(.Char { ch: 110 }, ui.Mods { cmd: true }, .Choose { command: .New })
-    v.key(.Char { ch: 109 }, ui.Mods {}, .Choose { command: .More })
-    v.key(.Char { ch: 112 }, ui.Mods {}, .Choose { command: .Options })
+    // On Windows and Linux, Blood UI normalizes physical Ctrl to cmd.
+    v.key(.Char { ch: 'n' }, ui.Mods { cmd: true }, .Choose { command: .New })
+    v.key(.Char { ch: 'm' }, ui.Mods {}, .Choose { command: .More })
+    v.key(.Char { ch: 'p' }, ui.Mods {}, .Choose { command: .Options })
     let bindings: [(ui.KeyIn, Action); 8] = [
         (.Escape, .Cancel), (.Tab, .Tab), (.Left, .Left), (.Right, .Right),
         (.Up, .UpArrow), (.Down, .DownArrow), (.Space, .Confirm), (.Enter, .Confirm)
@@ -112,18 +121,21 @@ fn keys(mut v: ui.View<Msg>, grid: Grid) {
 impl ui.App<Msg> for Board {
     fn draw(b: Board, mut v: ui.View<Msg>) {
         let width = v.width()
-        let grid = Grid.fit(width.to_f64(), v.height().to_f64() - TITLE, b.scale)
-        grid.y += TITLE
+        let title_inset = title_height().to_f64()
+        let grid = Grid.fit(width.to_f64(), v.height().to_f64() - title_inset, b.scale)
+        grid.y += title_inset
         let bg = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x191B1E, 1.0)) })
         v.stack("board", ui.Box { h: .Fill, style: bg }) { mut v =>
-            let title = v.style(ui.Style {
-                color: .Some(ui.Color.from_rgb(LABEL, 1.0)),
-                font: ui.Font.aligned(14.0, ui.FACE_SEMIBOLD, .Center)
-            })
-            v.stack("title", at(0.0, 11.0)) { mut v =>
-                v.text_box("name", "Rook", .Fill, .Hug, title)
+            if title_inset > 0.0 {
+                let title = v.style(ui.Style {
+                    color: .Some(ui.Color.from_rgb(LABEL, 1.0)),
+                    font: ui.Font.aligned(14.0, ui.FACE_SEMIBOLD, .Center)
+                })
+                v.stack("title", at(0.0, 11.0)) { mut v =>
+                    v.text_box("name", "Rook", .Fill, .Hug, title)
+                }
+                block(mut v, "rule", 0.0, title_inset - 1.0, width.to_f64(), 1.0, solid(mut v, 0x383D43))
             }
-            block(mut v, "rule", 0.0, TITLE - 1.0, width.to_f64(), 1.0, solid(mut v, 0x383D43))
             paint(mut v, b, grid)
         }
         let held = b.game.gesture is .Pressed { .. } || b.game.gesture is .Dragging { .. }
@@ -153,7 +165,7 @@ pub fn main() -> u8 {
         if !window.is_open() { return 2 }
         defer window.close()
         let .Some(board) = Board.load(mut window, Preferences.reduce_motion()) else { return 3 }
-        let scene = ui.Scene.open<Msg>(CAPACITY, WIDTH, HEIGHT)
+        let scene = ui.Scene.open<Msg>(CAPACITY, WIDTH, HEIGHT + title_height())
         window.run_app(mut scene, mut board, 1000)
         0
     }

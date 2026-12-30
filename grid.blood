@@ -1,6 +1,6 @@
 namespace rook
 
-// Shared boundaries in AppKit points, snapped once to backing pixels.
+// Shared boundaries in logical points, snapped once to backing pixels.
 @derive(Copy)
 struct Point {
     x: f64

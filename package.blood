@@ -4,9 +4,16 @@ Package {
     toolchain: "0.0.26"
     caps: [.Stdio]
     entry: "rook.main"
+    windows: Windows { product: "Rook", description: "Rook chess" }
     ffi: Ffi {
         symbols: ["rook_reduce_motion"]
         macos: Link { c_sources: ["mac/preferences.m"], frameworks: ["AppKit"] }
+        linux: Link { c_sources: ["linux/preferences.c"], libs: ["gio-2.0", "gobject-2.0"] }
+        windows: Link {
+            c_sources: ["windows/preferences.c"]
+            libs: ["user32"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
     }
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
