@@ -52,7 +52,7 @@ priv fn Layout.sealed(p: Layout) -> bool {
     for i in 0..64 {
         let .Some(piece) = pawns.cells[i] else { continue }
         let front = if piece.side == .White { i - 8 } else { i + 8 }
-        if pawns.cells[front].is_none() || pawns.attacked(i, piece.side.other()) { return false }
+        if pawns.cells[front].is_none() || pawns.attacked(Square(i), piece.side.other()) { return false }
     }
     if p.identity().ep.is_some() { return false }
     for k in 0..2 {
@@ -68,7 +68,7 @@ priv fn Layout.sealed(p: Layout) -> bool {
             for b in 0..64 {
                 if seen[b] || !pawns.attacks(Piece { side, kind: .King }, a, b) { continue }
                 seen[b] = true
-                if pawns.attacked(b, side.other()) { continue }
+                if pawns.attacked(Square(b), side.other()) { continue }
                 if pawns.cells[b] is .Some(other) {
                     if other.side != side { return false }
                 } else {
