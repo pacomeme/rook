@@ -1,0 +1,47 @@
+namespace rook
+
+// Standard algebraic notation uses the legal alternatives before the move.
+fn file_name(square: u64) -> str {
+    let i = square % 8
+    "abcdefgh"[i..i + 1]
+}
+
+fn Kind.letter(k: Kind) -> str {
+    match k {
+        .Pawn => ""
+        .Knight => "N"
+        .Bishop => "B"
+        .Rook => "R"
+        .Queen => "Q"
+        .King => "K"
+    }
+}
+
+fn Layout.algebraic(p: Layout, m: Move, piece: Piece) -> str {
+    let a = m.origin
+    let b = m.target
+    if piece.kind == .King && (a.to_i64() - b.to_i64()).abs() == 2 {
+        return if b > a { "O-O" } else { "O-O-O" }
+    }
+    let capture = p.capture(a, b)
+    let s = piece.kind.letter()
+    if piece.kind == .Pawn {
+        if capture { s.push(file_name(a)) }
+    } else {
+        let ambiguous = false
+        let same_file = false
+        let same_rank = false
+        for i in 0..64 {
+            if i == a || p.cells[i] != .Some(piece) || !p.allows(i, b) { continue }
+            ambiguous = true
+            if i % 8 == a % 8 { same_file = true }
+            if i / 8 == a / 8 { same_rank = true }
+        }
+        if ambiguous && (!same_file || same_rank) { s.push(file_name(a)) }
+        if same_file { s.push("${8 - a / 8}") }
+    }
+    if capture { s.push("x") }
+    s.push("${file_name(b)}${8 - b / 8}")
+    if m.promotion is .Some(kind) { s.push("=${kind.letter()}") }
+    s
+}

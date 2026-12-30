@@ -1,0 +1,171 @@
+namespace rook
+
+// Choices are derived from the current position. A promotion remains pending
+// until confirmation, so Escape cannot leave a pawn or a capture half-applied.
+@derive(Copy, Eq)
+enum Panel {
+    Closed
+    More
+    ConfirmNew
+    ConfirmResign
+    Promotion { origin: u64, target: u64 }
+}
+
+@derive(Copy, Eq)
+enum Command {
+    More
+    New
+    Restart
+    Cancel
+    Resign
+    ConfirmResign
+    Offer
+    Accept
+    Decline
+    Claim { intended: Option<Move> }
+    Promote { kind: Kind }
+}
+
+fn Side.name(side: Side) -> str {
+    if side == .White { "White" } else { "Black" }
+}
+
+fn Position.status(p: Position) -> str {
+    match p.outcome {
+        .Playing => {
+            let name = p.layout.turn.name()
+            if p.check { "$name in check" } else { "$name to move" }
+        }
+        .Won { side, reason } => {
+            let why = match reason {
+                .Mate => "Checkmate"
+                .Resignation => "Resignation"
+                .Time => "Time"
+            }
+            "${side.name()} wins · $why"
+        }
+        .Drawn { reason } => match reason {
+            .Stalemate => "Draw · Stalemate"
+            .Dead => "Draw · Dead position"
+            .Threefold => "Draw · Threefold repetition"
+            .Fivefold => "Draw · Fivefold repetition"
+            .Fifty => "Draw · 50 moves"
+            .SeventyFive => "Draw · 75 moves"
+            .NoMate => "Draw · No mate possible"
+            .Agreement => "Draw · Agreement"
+        }
+    }
+}
+
+fn Command.title(c: Command, p: Position) -> str {
+    match c {
+        .More => "More"
+        .Cancel => "Cancel"
+        .New | .Restart => "New game"
+        .Resign => "Resign…"
+        .ConfirmResign => "Resign as ${p.layout.turn.name()}"
+        .Offer => "Offer draw as ${p.layout.turn.other().name()}"
+        .Accept => "Accept draw"
+        .Decline => "Decline draw"
+        .Claim { intended } => {
+            if intended is .Some(m) {
+                if p.layout.cells[m.origin] is .Some(piece) {
+                    return "Claim draw with ${p.layout.algebraic(m, piece)}"
+                }
+            }
+            "Claim draw"
+        }
+        .Promote { kind } => match kind {
+            .Queen => "Queen"
+            .Rook => "Rook"
+            .Bishop => "Bishop"
+            .Knight => "Knight"
+            .King | .Pawn => "Invalid promotion"
+        }
+    }
+}
+
+fn Game.choices(g: Game) -> Vec<Command> {
+    let choices = Vec.with_capacity<Command>(6)
+    match g.panel {
+        .Closed => {}
+        .Promotion { .. } => for k in PROMOTIONS { choices.push(.Promote { kind: k }) }
+        .ConfirmResign => {
+            choices.push(.Cancel)
+            choices.push(.ConfirmResign)
+        }
+        .ConfirmNew => {
+            choices.push(.Cancel)
+            choices.push(.Restart)
+        }
+        .More => {
+            if g.position.offered {
+                choices.push(.Accept)
+                choices.push(.Decline)
+            }
+            if g.position.claimable(.None).is_some() {
+                choices.push(.Claim { intended: .None })
+            } else if g.position.history.len() >= 8 || g.position.quiet >= 99 {
+                // Show the exact intended move before the player declares it.
+                for m in g.position.layout.moves() {
+                    if g.position.claimable(.Some(m)).is_some() {
+                        choices.push(.Claim { intended: .Some(m) })
+                        break
+                    }
+                }
+            }
+            if !g.position.offered && !g.position.declined && g.position.ply >= 2 {
+                choices.push(.Offer)
+            }
+            choices.push(.New)
+            choices.push(.Resign)
+        }
+    }
+    choices
+}
+
+fn Game.open_panel(mut g: Game, panel: Panel) {
+    g.panel = panel
+    g.cursor = 0
+    g.gesture = .Idle
+    g.focus = .None
+    g.glide = .None
+}
+
+fn Game.command(mut g: Game, c: Command) {
+    let pending = g.panel
+    if c != .Cancel && c != .New && c != .More && !g.choices().contains(c) { return }
+    g.open_panel(.Closed)
+    match c {
+        .Cancel => {}
+        .More => if pending == .Closed && g.position.outcome == .Playing { g.open_panel(.More) }
+        .New => {
+            if g.position.outcome == .Playing && g.position.ply > 0 { g.open_panel(.ConfirmNew) }
+            else { g.position = Position.opening() }
+        }
+        .Restart => g.position = Position.opening()
+        .Resign => g.open_panel(.ConfirmResign)
+        .ConfirmResign => {
+            let side = g.position.layout.turn
+            let _ = g.position.concede(side, .Resignation)
+        }
+        .Offer => { let _ = g.position.offer() }
+        .Accept | .Decline => { let _ = g.position.reply(c == .Accept) }
+        .Claim { intended } => { let _ = g.position.claim(intended) }
+        .Promote { kind } => if pending is .Promotion { origin, target } {
+            let _ = g.position.commit(Move { origin, target, promotion: .Some(kind) })
+        }
+    }
+}
+
+fn Game.panel_input(mut g: Game, action: Action) {
+    let choices = g.choices()
+    if choices.is_empty() { return }
+    match action {
+        .Cancel | .Down => g.open_panel(.Closed)
+        .Confirm => g.command(choices[g.cursor])
+        .Left | .UpArrow => g.cursor = (g.cursor + choices.len() - 1) % choices.len()
+        .Right | .DownArrow | .Tab => g.cursor = (g.cursor + 1) % choices.len()
+        .Drag | .Up => {}
+    }
+}

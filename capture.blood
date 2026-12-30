@@ -29,6 +29,65 @@ fn click_move(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: r
     assert !scene.wants_frame()
 }
 
+priv fn click(mut scene: ui.Scene<rook.Msg>, mut board: rook.Board, x: f32, y: f32) {
+    scene.input(mut board, .Down { x, y })
+    scene.input(mut board, .Up { x, y })
+}
+
+priv fn rules(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: rook.Board) needs { ui.WindowHost } {
+    board.reduced = true
+    click(mut scene, mut board, 392.0, 640.0)
+    assert board.game.panel == .More
+    snapshot(mut window, mut scene, board, "build/more.png")
+    scene.input(mut board, .Key { key: .Escape })
+    board.game = rook.Game.opening()
+    for pair in [(48u64, 32u64), (15, 31), (32, 24), (31, 39), (24, 16), (39, 47), (16, 9), (47, 54)] {
+        assert board.game.position.play(pair.0, pair.1)
+    }
+    scene.invalidate()
+    let _ = scene.step_host(board, mut window)
+    click(mut scene, mut board, 108.0, 148.0)
+    click(mut scene, mut board, 36.0, 76.0)
+    assert board.game.panel is .Promotion { .. }
+    snapshot(mut window, mut scene, board, "build/promotion.png")
+    scene.input(mut board, .Key { key: .Escape })
+    assert board.game.position.ply == 8
+    assert board.game.panel == .Closed
+    let _ = scene.step_host(board, mut window)
+    scene.input(mut board, .Down { x: 108.0, y: 148.0 })
+    scene.input(mut board, .Move { x: 36.0, y: 76.0 })
+    scene.input(mut board, .Up { x: 36.0, y: 76.0 })
+    assert board.game.panel is .Promotion { .. }
+    snapshot(mut window, mut scene, board, "build/promotion-drag.png")
+    click(mut scene, mut board, 120.0, 283.0)
+    snapshot(mut window, mut scene, board, "build/underpromotion.png")
+    assert board.game.position.notation() == "5. bxa8=N"
+    board.game = rook.Game.opening()
+    assert board.game.position.play(53, 45)
+    assert board.game.position.play(12, 28)
+    assert board.game.position.play(54, 38)
+    scene.invalidate()
+    let _ = scene.step_host(board, mut window)
+    click(mut scene, mut board, 252.0, 76.0)
+    click(mut scene, mut board, 540.0, 364.0)
+    assert board.game.position.notation() == "2... Qh4#"
+    snapshot(mut window, mut scene, board, "build/mate.png")
+    click(mut scene, mut board, 526.0, 640.0)
+    assert board.game.position.ply == 0
+    for pair in [(62u64, 45u64), (6, 21), (45, 62), (21, 6), (62, 45), (6, 21), (45, 62)] {
+        assert board.game.position.play(pair.0, pair.1)
+    }
+    scene.invalidate()
+    let _ = scene.step_host(board, mut window)
+    click(mut scene, mut board, 392.0, 640.0)
+    assert board.game.panel == .More
+    snapshot(mut window, mut scene, board, "build/claim.png")
+    click(mut scene, mut board, 392.0, 465.0)
+    assert board.game.position.outcome == .Drawn { reason: .Threefold }
+    assert board.game.position.ply == 7
+    snapshot(mut window, mut scene, board, "build/claimed.png")
+}
+
 pub fn main() -> u8 {
     provide { ui.WindowHost } {
         let window = rook.open_window()
@@ -82,6 +141,7 @@ pub fn main() -> u8 {
         scene.input(mut board, .Up { x: 180.0, y: 436.0 })
         assert board.game.position.notation() == "2. Nc3"
         snapshot(mut window, mut scene, board, "build/knight.png")
+        rules(mut window, mut scene, mut board)
         0
     }
 }

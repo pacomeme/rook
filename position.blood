@@ -1,11 +1,17 @@
 namespace rook
 
-// Squares are in reading order: a8 = 0, h1 = 63.
+// Board geometry and legal transitions. Squares run from a8 = 0 to h1 = 63.
 @derive(Copy, Eq)
 enum Side { White, Black }
 
+fn Side.other(side: Side) -> Side {
+    if side == .White { .Black } else { .White }
+}
+
 @derive(Copy, Eq)
 enum Kind { Pawn, Knight, Bishop, Rook, Queen, King }
+
+const PROMOTIONS: [Kind; 4] = [.Queen, .Rook, .Bishop, .Knight]
 
 @derive(Copy, Eq)
 struct Piece {
@@ -17,20 +23,21 @@ struct Piece {
 struct Move {
     origin: u64
     target: u64
-    piece: Piece
-    capture: bool
+    promotion: Option<Kind> = .None
 }
 
-struct Position {
-    cells: [Option<Piece>; 64]
+@derive(Eq)
+struct Layout {
+    cells: [Option<Piece>; 64] = [.None; 64]
     turn: Side = .White
-    ply: u64 = 0
-    last: Option<Move> = .None
+    // Index by the rook's original corner: a8, h8, a1, h1.
+    rights: [bool; 4] = [false; 4]
+    ep: Option<u64> = .None
 }
 
-fn Position.opening() -> Position {
+fn Layout.opening() -> Layout {
     let rank: [Kind; 8] = [.Rook, .Knight, .Bishop, .Queen, .King, .Bishop, .Knight, .Rook]
-    let p = Position { cells: [.None; 64] }
+    let p = Layout { rights: [true; 4] }
     for i in 0..8 {
         p.cells[i] = .Some(Piece { side: .Black, kind: rank[i] })
         p.cells[8 + i] = .Some(Piece { side: .Black, kind: .Pawn })
@@ -40,32 +47,32 @@ fn Position.opening() -> Position {
     p
 }
 
-fn Position.owns(p: Position, square: u64) -> bool {
+fn Layout.owns(p: Layout, square: u64) -> bool {
+    if square >= 64 { return false }
     let .Some(piece) = p.cells[square] else { return false }
     piece.side == p.turn
 }
 
-// Ordinary piece movement only. King safety and special moves are deferred.
-fn Position.allows(p: Position, origin: u64, target: u64) -> bool {
-    let .Some(piece) = p.cells[origin] else { return false }
-    if piece.side != p.turn { return false }
-    if p.cells[target] is .Some(other) {
-        if other.side == p.turn || other.kind == .King { return false }
-    }
-    let dx = (target % 8).to_i64() - (origin % 8).to_i64()
-    let dy = (target / 8).to_i64() - (origin / 8).to_i64()
+fn Layout.promotes(p: Layout, a: u64, b: u64) -> bool {
+    a < 64 && b < 64 && (b / 8 == 0 || b / 8 == 7) &&
+        p.cells[a] == .Some(Piece { side: p.turn, kind: .Pawn })
+}
+
+fn Layout.capture(p: Layout, a: u64, b: u64) -> bool {
+    p.cells[b].is_some() || (p.ep == .Some(b) && a % 8 != b % 8 &&
+        p.cells[a] == .Some(Piece { side: p.turn, kind: .Pawn }))
+}
+
+// Article 3.1.3: a pinned piece still attacks. Never ask whether it could
+// legally move here; that would also recurse when the two kings are adjacent.
+fn Layout.attacks(p: Layout, piece: Piece, a: u64, b: u64) -> bool {
+    if a == b { return false }
+    let dx = (b % 8).to_i64() - (a % 8).to_i64()
+    let dy = (b / 8).to_i64() - (a / 8).to_i64()
     let diagonal = dx.abs() == dy.abs()
     let straight = dx == 0 || dy == 0
     match piece.kind {
-        .Pawn => {
-            if target / 8 == 0 || target / 8 == 7 { return false }
-            let forward: i64 = if p.turn == .White { -1 } else { 1 }
-            if p.cells[target].is_some() { return dy == forward && dx.abs() == 1 }
-            if dx != 0 { return false }
-            let home: u64 = if p.turn == .White { 6 } else { 1 }
-            return dy == forward || (origin / 8 == home && dy == 2 * forward &&
-                p.cells[(origin + target) / 2].is_none())
-        }
+        .Pawn => return dx.abs() == 1 && dy == (if piece.side == .White { -1 } else { 1 })
         .Knight => return dx.abs() * dy.abs() == 2
         .King => return dx.abs() <= 1 && dy.abs() <= 1
         .Bishop => if !diagonal { return false }
@@ -75,38 +82,142 @@ fn Position.allows(p: Position, origin: u64, target: u64) -> bool {
     let steps = std.num.max(dx.abs(), dy.abs())
     let stride = (8 * dy + dx) / steps
     for i in 1..steps {
-        if p.cells[(origin.to_i64() + stride * i).to_u64()].is_some() { return false }
+        if p.cells[(a.to_i64() + stride * i).to_u64()].is_some() { return false }
     }
     true
 }
 
-fn Position.play(mut p: Position, origin: u64, target: u64) -> bool {
-    let .Some(piece) = p.cells[origin] else { return false }
-    if !p.allows(origin, target) { return false }
-    p.last = .Some(Move { origin, target, piece, capture: p.cells[target].is_some() })
-    p.cells[target] = .Some(piece)
-    p.cells[origin] = .None
-    p.ply += 1
-    p.turn = if piece.side == .White { .Black } else { .White }
+fn Layout.attacked(p: Layout, square: u64, by: Side) -> bool {
+    for i in 0..64 {
+        if p.cells[i] is .Some(piece) {
+            if piece.side == by && p.attacks(piece, i, square) { return true }
+        }
+    }
+    false
+}
+
+fn Layout.checked(p: Layout, side: Side) -> bool {
+    let king = Piece { side, kind: .King }
+    for i in 0..64 {
+        if p.cells[i] == .Some(king) { return p.attacked(i, side.other()) }
+    }
+    // A board missing the moving king must never yield a legal continuation.
     true
 }
 
-fn file_name(square: u64) -> str {
-    let i = square % 8
-    "abcdefgh"[i..i + 1]
+priv fn Layout.pawn_step(p: Layout, a: u64, b: u64) -> bool {
+    let forward: i64 = if p.turn == .White { -1 } else { 1 }
+    let dy = (b / 8).to_i64() - (a / 8).to_i64()
+    if a % 8 != b % 8 {
+        if dy != forward || ((a % 8).to_i64() - (b % 8).to_i64()).abs() != 1 { return false }
+        if p.cells[b].is_some() { return true }
+        return p.ep == .Some(b) && p.cells[a / 8 * 8 + b % 8] ==
+            .Some(Piece { side: p.turn.other(), kind: .Pawn })
+    }
+    if p.cells[b].is_some() { return false }
+    let home: u64 = if p.turn == .White { 6 } else { 1 }
+    dy == forward || (a / 8 == home && dy == 2 * forward && p.cells[(a + b) / 2].is_none())
 }
 
-fn Position.notation(p: Position) -> str {
-    let .Some(m) = p.last else { return "" }
-    let prefix = match m.piece.kind {
-        .Pawn => if m.capture { file_name(m.origin) } else { "" }
-        .Knight => "N"
-        .Bishop => "B"
-        .Rook => "R"
-        .Queen => "Q"
-        .King => "K"
+priv fn corner(square: u64) -> u64 {
+    (square / 56) * 2 + square % 8 / 7
+}
+
+priv fn Layout.revoke(mut p: Layout, square: u64) {
+    if square == 0 || square == 7 || square == 56 || square == 63 {
+        p.rights[corner(square)] = false
     }
-    let dots = if m.piece.side == .White { "." } else { "..." }
-    let take = if m.capture { "x" } else { "" }
-    "${(p.ply + 1) / 2}$dots $prefix$take${file_name(m.target)}${8 - m.target / 8}"
+}
+
+priv fn Layout.castle(p: Layout, a: u64, b: u64) -> bool {
+    let base: u64 = if p.turn == .White { 56 } else { 0 }
+    if a != base + 4 || (b != base + 2 && b != base + 6) { return false }
+    let rook = if b < a { base } else { base + 7 }
+    if !p.rights[corner(rook)] || p.cells[rook] != .Some(Piece { side: p.turn, kind: .Rook }) {
+        return false
+    }
+    for i in (std.num.min(a, rook) + 1)..std.num.max(a, rook) {
+        if p.cells[i].is_some() { return false }
+    }
+    // With the king initially safe, its departure cannot uncover an attack
+    // on the transit square. Test the destination on the completed board.
+    !p.attacked(a, p.turn.other()) && !p.attacked((a + b) / 2, p.turn.other())
+}
+
+// The sole legality boundary for play, previews, intended claims and perft.
+@budget(max_heap_allocs: 0)
+fn Layout.after(p: Layout, m: Move) -> Option<Layout> {
+    let a = m.origin
+    let b = m.target
+    if a >= 64 || b >= 64 || a == b { return .None }
+    let .Some(piece) = p.cells[a] else { return .None }
+    if piece.side != p.turn { return .None }
+    if p.cells[b] is .Some(other) {
+        if other.side == p.turn || other.kind == .King { return .None }
+    }
+    let castle = piece.kind == .King && (a.to_i64() - b.to_i64()).abs() == 2
+    if piece.kind == .Pawn {
+        if !p.pawn_step(a, b) { return .None }
+    } else if castle {
+        if !p.castle(a, b) { return .None }
+    } else if !p.attacks(piece, a, b) { return .None }
+    if p.promotes(a, b) != m.promotion.is_some() { return .None }
+    if m.promotion is .Some(k) {
+        if k == .King || k == .Pawn { return .None }
+    }
+    let next = p.clone()
+    next.cells[a] = .None
+    next.cells[b] = .Some(Piece { side: piece.side, kind: m.promotion ?? piece.kind })
+    next.ep = .None
+    if piece.kind == .Pawn {
+        if a % 8 != b % 8 && p.cells[b].is_none() { next.cells[a / 8 * 8 + b % 8] = .None }
+        if (a.to_i64() - b.to_i64()).abs() == 16 { next.ep = .Some((a + b) / 2) }
+    }
+    next.revoke(a)
+    next.revoke(b)
+    if piece.kind == .King {
+        let base: u64 = if piece.side == .White { 56 } else { 0 }
+        next.revoke(base)
+        next.revoke(base + 7)
+        if castle {
+            let rook = if b < a { base } else { base + 7 }
+            next.cells[(a + b) / 2] = p.cells[rook]
+            next.cells[rook] = .None
+        }
+    }
+    if next.checked(piece.side) { return .None }
+    next.turn = piece.side.other()
+    .Some(next)
+}
+
+fn Layout.allows(p: Layout, a: u64, b: u64) -> bool {
+    // All four promotion choices leave the same blockers for our king.
+    let promotion: Option<Kind> = if p.promotes(a, b) { .Some(.Queen) } else { .None }
+    p.after(Move { origin: a, target: b, promotion }).is_some()
+}
+
+fn Layout.has_move(p: Layout) -> bool {
+    for a in 0..64 {
+        if !p.owns(a) { continue }
+        for b in 0..64 {
+            if p.allows(a, b) { return true }
+        }
+    }
+    false
+}
+
+fn Layout.moves(p: Layout) -> Vec<Move> {
+    let moves = Vec.with_capacity<Move>(48)
+    for a in 0..64 {
+        if !p.owns(a) { continue }
+        for b in 0..64 {
+            if !p.allows(a, b) { continue }
+            if p.promotes(a, b) {
+                for k in PROMOTIONS {
+                    moves.push(Move { origin: a, target: b, promotion: .Some(k) })
+                }
+            } else { moves.push(Move { origin: a, target: b }) }
+        }
+    }
+    moves
 }

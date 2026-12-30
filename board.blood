@@ -37,12 +37,22 @@ fn image(mut v: ui.View<Msg>, key: str, x: f64, y: f64, side: f64, id: ui.ImageI
 
 fn strip(mut v: ui.View<Msg>, board: Board, w: f64) {
     let p = board.game.position
-    let white = p.turn == .White
+    let white = p.layout.turn == .White
     let style = text_style(mut v, 14.0, ui.FACE_SEMIBOLD, LABEL)
     block(mut v, "strip", 0.0, 0.0, w, STRIP, solid(mut v, 0x15191D))
+    if p.outcome != .Playing {
+        label(mut v, "result", 12.0, 15.0, p.status(), style)
+        v.describe_live_polite()
+        if w >= 448.0 {
+            label(mut v, "last", w - 220.0, 16.0, p.notation(), text_style(mut v, 13.0, ui.FACE_MONO, 0xB6BDC5))
+        }
+        command_button(mut v, "new", w - 112.0, 7.0, 100.0, "New game", .New, true)
+        return
+    }
     image(mut v, "turn", 12.0, 12.0, 24.0, if white { board.images.white } else { board.images.black })
     block(mut v, "marker", 15.0, 39.0, 18.0, 2.0, solid(mut v, 0xFFB577))
-    label(mut v, "side", 44.0, 15.0, if white { "White to move" } else { "Black to move" }, style)
+    label(mut v, "side", 44.0, 15.0, p.status(), style)
+    v.describe_live_polite()
     let named = p.ply == 0 && w >= 448.0
     let swatch = w - (if named { 296.0 } else { 230.0 })
     if w >= 384.0 {
@@ -68,8 +78,76 @@ fn strip(mut v: ui.View<Msg>, board: Board, w: f64) {
     for i in 0..3 {
         block(mut v, "dot$i", w - 191.0 + i.to_f64() * 6.0, 22.0, 3.0, 3.0, dot)
     }
-    label(mut v, "friend", w - 136.0, 15.0, "Play a friend", style)
-    image(mut v, "vacant", w - 36.0, 12.0, 24.0, board.images.vacant)
+    v.stack("more", at(w - 201.0, 7.0)) { mut v =>
+        let button = v.style(ui.Style {
+            bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.from_rgb(LABEL, 0.12)), radius: 6.0
+        })
+        v.button_box("menu", "", .Fixed { pt: 34.0 }, .Fixed { pt: 34.0 }, button, .Choose { command: .More })
+        v.describe_label("More")
+    }
+    if p.offered {
+        command_button(mut v, "offer", w - 150.0, 7.0, 138.0, "Draw offered…", .More, true)
+        v.describe_live_polite()
+    } else {
+        label(mut v, "friend", w - 136.0, 15.0, "Play a friend", style)
+        image(mut v, "vacant", w - 36.0, 12.0, 24.0, board.images.vacant)
+    }
+}
+
+fn command_button(mut v: ui.View<Msg>, key: str, x: f64, y: f64, width: f64,
+                  title: str, command: Command, active: bool) {
+    let style = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(if active { 0x39434B } else { 0x20252A }, 1.0)),
+        hover_bg: .Some(ui.Color.from_rgb(0x424C54, 1.0)),
+        color: .Some(ui.Color.from_rgb(LABEL, 1.0)), radius: 6.0,
+        font: ui.Font.aligned(14.0, ui.FACE_MEDIUM, .Center)
+    })
+    v.stack(key, at(x, y)) { mut v =>
+        v.button_box("choice", title, .Fixed { pt: width.to_f32() }, .Fixed { pt: 34.0 },
+            style, .Choose { command })
+    }
+}
+
+fn popover(mut v: ui.View<Msg>, b: Board, grid: Grid) {
+    let panel = b.game.panel
+    if panel == .Closed { return }
+    let choices = b.game.choices()
+    let width = 216.0
+    let height = choices.len().to_f64() * 38.0 + 44.0
+    let x = grid.x + grid.side - 184.0 - width / 2.0
+    let y = grid.y + grid.side - height - 8.0
+    let title = match panel {
+        .Promotion { target, .. } => {
+            let center = grid.center(target)
+            x = (center.x - width / 2.0).clamp(grid.x + 12.0, grid.x + grid.side - width - 12.0)
+            y = if target < 8 { grid.y + grid.side / 8.0 + 4.0 }
+                else { grid.y + grid.side * 7.0 / 8.0 - height - 4.0 }
+            "Promote on ${file_name(target)}${8 - target / 8}"
+        }
+        .ConfirmNew => "Replace this game?"
+        .ConfirmResign => "Resign this game?"
+        .More => "Local game"
+        .Closed => return
+    }
+    let style = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x20252A, 1.0)), radius: 10.0,
+        shadow_blur: 14.0, shadow_dy: 3.0, shadow_alpha: 0.38
+    })
+    block(mut v, "panel", x, y, width, height, style)
+    label(mut v, "heading", x + 14.0, y + 10.0, title, text_style(mut v, 13.0, ui.FACE_SEMIBOLD, 0xB6BDC5))
+    for i in 0..choices.len() {
+        let c = choices[i]
+        let top = y + 36.0 + i.to_f64() * 38.0
+        command_button(mut v, "option$i", x + 8.0, top, width - 16.0, c.title(b.game.position), c, i == b.game.cursor)
+        if c is .Promote { kind } {
+            let piece = Piece { side: b.game.position.layout.turn, kind }
+            if piece.side == .Black {
+                let chip = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(LIGHT, 1.0)), radius: 4.0 })
+                block(mut v, "back$i", x + 18.0, top + 2.0, 30.0, 30.0, chip)
+            }
+            image(mut v, "preview$i", x + 18.0, top + 2.0, 30.0, b.images.image(piece, 30.0))
+        }
+    }
 }
 
 fn piece_center(grid: Grid, square: u64) -> Point {
@@ -96,13 +174,13 @@ fn army(mut v: ui.View<Msg>, b: Board, grid: Grid) {
     let size = grid.side / 9.0
     for i in 0..64 {
         if lifted == .Some(i) { continue }
-        if b.game.position.cells[i] is .Some(piece) {
+        if b.game.position.layout.cells[i] is .Some(piece) {
             let c = piece_center(grid, i)
             image(mut v, "piece$i", c.x - size / 2.0, c.y - size / 2.0, size, b.images.image(piece, size))
         }
     }
     if lifted is .Some(square) {
-        if b.game.position.cells[square] is .Some(piece) {
+        if b.game.position.layout.cells[square] is .Some(piece) {
             image(mut v, "lift", center.x - size / 2.0, center.y - size / 2.0, size, b.images.image(piece, size))
         }
     }
@@ -157,7 +235,7 @@ fn marks(mut v: ui.View<Msg>, game: Game, grid: Grid) {
         for i in 0..64 {
             if !game.position.allows(origin, i) { continue }
             let c = grid.center(i)
-            let capture = game.position.cells[i].is_some()
+            let capture = game.position.layout.capture(origin, i)
             let radius = s * (if capture { 33.0 } else { 6.0 })
             let style = if capture {
                 ui.Style { radius: radius.to_f32(), border: .Some(ink), border_w: 2.0 }
@@ -172,7 +250,7 @@ fn marks(mut v: ui.View<Msg>, game: Game, grid: Grid) {
 
 fn square_description(game: Game, i: u64) -> str {
     let name = "${file_name(i)}${8 - i / 8}"
-    if game.position.cells[i] is .Some(piece) {
+    if game.position.layout.cells[i] is .Some(piece) {
         let color = if piece.side == .White { "White" } else { "Black" }
         let kind = match piece.kind {
             .Pawn => "pawn"
@@ -221,4 +299,5 @@ fn paint(mut v: ui.View<Msg>, b: Board, grid: Grid) {
     v.stack("status", at(grid.x, grid.y + grid.side)) { mut v => strip(mut v, b, grid.side) }
     marks(mut v, b.game, grid)
     army(mut v, b, grid)
+    popover(mut v, b, grid)
 }

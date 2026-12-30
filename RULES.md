@@ -1,0 +1,53 @@
+# Play and verify a local game
+
+Rook uses the [FIDE Laws of Chess effective 1 January 2023](https://handbook.fide.com/chapter/E012023) for standard chess on a shared, untimed board. Both players use the same device. A new game starts with White at the bottom.
+
+## Play a move
+
+Click the piece and its destination, drag it, or use Tab, the arrow keys and Space or Return. For castling, move the king two squares. For en passant, move to the empty square behind the pawn. To promote, choose Queen, Rook, Bishop or Knight. Escape cancels a selection or pending promotion. The board changes only after a complete legal move.
+
+Use **More** (the three dots) to offer or claim a draw, resign or start over. On the shared board, the player who just moved can offer a draw after both players have moved. The other player can accept, decline or play a move to decline. Resignation applies to the player whose turn it is. A finished game stays visible until **New game**.
+
+## Claim a draw
+
+Play `1. Nf3 Nf6 2. Ng1 Ng8 3. Nf3 Nf6 4. Ng1`. Black can now choose **More → Claim draw with Ng8**. This declares the intended move and ends the game with the knight still on f6. If Black plays `Ng8` instead, White can claim on the resulting position. Rook shows one qualifying intended move when several would work.
+
+| Condition | Result |
+| --- | --- |
+| Third occurrence or 100 consecutive half-moves without a pawn move or capture | The player on turn can claim now or declare a qualifying next move. |
+| Fifth occurrence or 150 such half-moves | Automatic draw. Checkmate on the last move takes precedence. |
+| No legal move | Checkmate if in check; otherwise stalemate. |
+| Neither side can ever deliver mate | Automatic draw when Rook can establish that the position is dead. See limits below. |
+
+The opening counts as an occurrence. Occurrences can be separated by other positions. The comparison includes piece placement, turn, castling rights and **legal** en passant availability. A pinned pawn that cannot capture en passant adds no right.
+
+## Rule coverage
+
+- **Articles 1–3:** [position.blood](position.blood) separates attacks from legal moves. Pinned pieces still attack. The engine tests the moving king after all captures, rook movement and promotion. Castling also checks the start and transit squares.
+- **Articles 4 and 7:** selection and dragging are reversible digital gestures. Rook rejects illegal attempts before committing them. Physical touch-move, clock presses and arbiter penalties apply to other settings.
+- **Articles 5, 6.9 and 9:** [game.blood](game.blood) tracks results, claims and offers. The engine accepts a flag-fall result for a specified side; the local app has no running clock. Resignation and flag fall produce a draw if the opponent cannot possibly mate.
+- **Article 8 and Appendix C:** [notation.blood](notation.blood) generates English standard algebraic notation. The scoresheet stays in memory for the current game. The strip shows the last move when space allows.
+- **Articles 10–12, appendices and guidelines:** local results identify the winner or draw. Event scoring, conduct, arbitration, time controls, adjournment, Chess960 and other competition procedures are outside this mode. The separate [Online Chess Regulations](https://handbook.fide.com/chapter/OnlineChessRegulations) have different automatic draw thresholds (§5.4).
+
+### Limit of dead-position detection
+
+FIDE asks whether **any** legal continuation could lead to mate, even with cooperation. For example, two knights against a bare king can still mate. [endgame.blood](endgame.blood) checks material, bishop square colours, sealed pawn walls and constrained continuations. It explores up to eight plies and 48 branching positions, stopping at more than three replies or a promotion. An inconclusive search leaves play open. Rare dead positions can therefore continue, and a resignation or flag fall in a position with no mating sequence can incorrectly award a win. This is a limit on full adjudication.
+
+## Verify changes
+
+Run on macOS with Blood 0.0.26. The native checks open a window and write screenshots to `build/`.
+
+```sh
+make harden
+```
+
+This runs checking, lint, tests, native interactions, guarded release tests and 64 seeds of generated games. [rules_tests.blood](rules_tests.blood) counts legal move trees, including 197,281 leaves at depth four from the start and 97,862 at depth three from Kiwipete. [verify_tests.blood](verify_tests.blood) checks a 26-state, 78-transition repetition model against the engine. Exhaustiveness applies to that model only.
+
+For an independent check, install the reference package into the ignored build directory once:
+
+```sh
+python3 -m pip install --target build/oracle chess==1.11.2
+make differential
+```
+
+The optional check compares every legal move and the played move's notation at 9,801 plies in 50 deterministic games. Python is used only for generating test data. The app runs offline.

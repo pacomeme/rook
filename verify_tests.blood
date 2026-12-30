@@ -1,0 +1,114 @@
+namespace rook
+
+// Replay with blood test -k "generated games" --seed N --release.
+test "generated games preserve kings, rights, counters and rejected state" (seed: u64) {
+    verify.property(verify.TrialOptions { name: "legal line", seed, trials: 4 }) { mut t =>
+        let p = Position.opening()
+        for ply in 0..80 {
+            if p.outcome != .Playing { break }
+            t.show("ply", ply)
+            let old = p.layout.clone()
+            let previous = p.quiet
+            let moves = old.moves()
+            if moves.is_empty() { return false }
+            let m = moves[t.pick(moves.len())]
+            t.show("from", m.origin)
+            t.show("to", m.target)
+            let .Some(piece) = old.cells[m.origin] else { return false }
+            let zero = piece.kind == .Pawn || old.cells[m.target].is_some()
+            // Inject a wrong-turn move or an invalid square before each real move.
+            let bad = if t.bool() { m.target } else { t.uint_span(64, 255) }
+            if p.play(bad, m.origin) || p.layout != old || p.ply != ply || p.quiet != previous {
+                return false
+            }
+            if !p.commit(m) || p.layout.turn != old.turn.other() || p.layout.checked(old.turn) ||
+                p.quiet != (if zero { 0 } else { previous + 1 }) || p.ply != ply + 1 ||
+                p.last != .Some(m) || p.history.len() > p.quiet + 1 ||
+                p.scoresheet.len() != p.ply { return false }
+            for i in 0..4 {
+                if !old.rights[i] && p.layout.rights[i] { return false }
+            }
+            for side in [Side.White, .Black] {
+                let kings: u64 = 0
+                for cell in p.layout.cells {
+                    if cell == .Some(Piece { side, kind: .King }) { kings += 1 }
+                }
+                if kings != 1 { return false }
+            }
+        }
+        true
+    }
+}
+
+// A four-ply knight cycle has one new occurrence of each position per
+// lap. Exhaust every claim timing, including rejected claims and attempts
+// to continue after the result, against an independent arithmetic model.
+@derive(Copy, Eq, Hash)
+enum Phase { Live, Claimed, Automatic, Unexpected }
+
+@derive(Copy, Eq, Hash)
+struct Cycle {
+    n: u64 = 0
+    phase: Phase = .Live
+}
+
+@derive(Copy, Eq, Show)
+enum Attempt { Play, Claim, Declare }
+
+@derive(Copy)
+struct Repetition {}
+
+impl verify.Model<Cycle, Attempt> for Repetition {
+    fn init(_m: Repetition, mut out: Vec<Cycle>) { out.push(Cycle {}) }
+    fn actions(_m: Repetition, _s: Cycle, mut out: Vec<Attempt>) {
+        out.push(.Play)
+        out.push(.Claim)
+        out.push(.Declare)
+    }
+    fn step(_m: Repetition, s: Cycle, a: Attempt) -> Option<Cycle> {
+        if s.phase != .Live { return .Some(s) }
+        if a == .Play {
+            return .Some(Cycle { n: s.n + 1, phase: if s.n == 15 { .Automatic } else { .Live } })
+        }
+        let threshold: u64 = if a == .Declare { 7 } else { 8 }
+        .Some(Cycle { n: s.n, phase: if s.n >= threshold { .Claimed } else { .Live } })
+    }
+}
+
+impl verify.Named<Attempt> for Repetition {
+    fn action_name(_m: Repetition, a: Attempt) -> str { std.text.show(a) }
+}
+
+struct Actual { p: Position }
+
+impl verify.Sut<Cycle, Attempt> for Actual {
+    fn reset(mut s: Actual) { s.p = Position.opening() }
+    fn apply(mut s: Actual, a: Attempt) fails { verify.Refused } {
+        let cycle: [(u64, u64); 4] = [(62, 45), (6, 21), (45, 62), (21, 6)]
+        let (origin, target) = cycle[s.p.ply % 4]
+        match a {
+            .Play => { let _ = s.p.play(origin, target) }
+            .Claim => { let _ = s.p.claim(.None) }
+            .Declare => { let _ = s.p.claim(.Some(Move { origin, target })) }
+        }
+    }
+    fn observe(s: Actual) -> Cycle {
+        let phase: Phase = match s.p.outcome {
+            .Playing => .Live
+            .Drawn { reason: .Threefold } => .Claimed
+            .Drawn { reason: .Fivefold } => .Automatic
+            .Drawn { .. } | .Won { .. } => .Unexpected
+        }
+        Cycle { n: s.p.ply, phase }
+    }
+}
+
+test "exhaustive conformance of repetition claims in a four-ply cycle" {
+    let spec = verify.spec<Repetition, Cycle, Attempt>(Repetition {})
+    let graph = spec.explore(verify.ExploreOptions { max_states: .Some(32) })
+    assert graph.is_exhausted()
+    assert graph.states_len() == 26
+    assert graph.generated_edges() == 78
+    let actual = Actual { p: Position.opening() }
+    spec.conform(graph, mut actual, verify.ConformOptions {})
+}

@@ -1,0 +1,128 @@
+namespace rook
+
+fn shuffle(mut p: Position) {
+    assert p.play(62, 45)
+    assert p.play(6, 21)
+    assert p.play(45, 62)
+    assert p.play(21, 6)
+}
+
+test "claim threefold now or by intention, continue to automatic fivefold" {
+    let p = Position.opening()
+    shuffle(mut p)
+    assert !p.claim(.None)
+    assert p.play(62, 45)
+    assert p.play(6, 21)
+    assert p.play(45, 62)
+    let q = p.clone()
+    assert !q.claim(.Some(Move { origin: 21, target: 38 }))
+    assert q.claim(.Some(Move { origin: 21, target: 6 }))
+    assert q.ply == 7
+    assert q.layout == p.layout
+    assert q.outcome == .Drawn { reason: .Threefold }
+    assert p.play(21, 6)
+    let r = p.clone()
+    assert r.claim(.None)
+    assert r.outcome == .Drawn { reason: .Threefold }
+    assert !r.play(52, 36)
+    shuffle(mut p)
+    assert p.outcome == .Playing
+    shuffle(mut p)
+    assert p.outcome == .Drawn { reason: .Fivefold }
+    assert !p.claim(.None)
+    assert !p.play(62, 45)
+}
+
+test "castling rights and turn matter even with an identical diagram" {
+    let p = Layout.opening()
+    let q = p.clone()
+    q.rights[1] = false
+    assert p.identity() != q.identity()
+    q.rights[1] = true
+    q.turn = .Black
+    assert p.identity() != q.identity()
+    q.turn = .White
+    q.ep = .Some(16)
+    assert p.identity() == q.identity()
+}
+
+test "claims at 100 plies, resets and automatic 150 with mate precedence" {
+    let p = Position.opening()
+    p.quiet = 99
+    assert !p.claim(.None)
+    assert !p.claim(.Some(Move { origin: 52, target: 36 }))
+    let q = p.clone()
+    assert q.claim(.Some(Move { origin: 62, target: 45 }))
+    assert q.outcome == .Drawn { reason: .Fifty }
+    assert q.ply == 0
+    assert p.play(62, 45)
+    assert p.outcome == .Playing
+    let r = p.clone()
+    assert r.claim(.None)
+    assert p.play(12, 28)
+    assert p.quiet == 0
+    p.quiet = 149
+    assert p.play(45, 28)
+    assert p.quiet == 0
+    p.quiet = 149
+    assert p.play(6, 21)
+    assert p.outcome == .Drawn { reason: .SeventyFive }
+    let mate = Position.start(diagram("7k/8/5KQ1/8/8/8/8/8", .White))
+    mate.quiet = 149
+    assert mate.play(22, 14)
+    assert mate.outcome == .Won { side: .White, reason: .Mate }
+    assert !mate.concede(.White, .Time)
+    assert !mate.concede(.White, .Resignation)
+    assert !mate.play(7, 14)
+}
+
+test "stalemate and dead positions include sealed pawn walls but not cooperative mates" {
+    let stale = Position.start(diagram("7k/5Q2/5K2/8/8/8/8/8", .Black))
+    assert stale.outcome == .Drawn { reason: .Stalemate }
+    // The only legal reply is Kxg7. The queen can never deliver mate.
+    let forced = Position.start(diagram("7k/6Q1/8/8/8/8/8/K7", .Black))
+    assert forced.outcome == .Drawn { reason: .Dead }
+    for fen in ["4k3/8/8/8/8/8/8/4K3", "4k3/8/8/8/8/8/8/2B1K3",
+        "4k3/8/8/8/8/8/8/1N2K3", "4kb2/8/8/8/8/8/8/2B1K1B1",
+        "8/6k1/8/p2p2p1/P2P2P1/8/1K6/8"] {
+        let p = Position.start(diagram(fen, .White))
+        assert p.outcome == .Drawn { reason: .Dead }
+    }
+    for fen in ["4k3/8/8/8/8/8/8/1N2K1N1", "4k3/8/8/8/8/8/8/2B1KB2",
+        "4k1n1/8/8/8/8/8/8/1N2K3", "8/6k1/8/p2p4/P2P4/8/1K6/8"] {
+        assert Position.start(diagram(fen, .White)).outcome == .Playing
+    }
+}
+
+test "draw offer may be declined explicitly or by moving; agreement ends play" {
+    let p = Position.opening()
+    assert !p.offer()
+    assert p.play(52, 36)
+    assert p.play(12, 28)
+    assert p.offer()
+    assert !p.offer()
+    assert !p.play(36, 28)
+    assert p.offered
+    assert p.reply(false)
+    assert !p.reply(true)
+    assert !p.offer()
+    assert p.play(57, 42)
+    assert p.offer()
+    assert p.play(6, 21)
+    assert !p.offered
+    assert p.offer()
+    assert p.reply(true)
+    assert p.outcome == .Drawn { reason: .Agreement }
+    assert !p.offer()
+}
+
+test "resignation and flag fall are draws when only the loser can mate" {
+    for reason in [Win.Time, .Resignation] {
+        let p = Position.start(diagram("4k3/8/8/8/8/8/8/R3K3", .White))
+        let q = p.clone()
+        assert p.concede(.White, reason)
+        assert p.outcome == .Drawn { reason: .NoMate }
+        assert q.concede(.Black, reason)
+        assert q.outcome == .Won { side: .White, reason }
+    }
+}

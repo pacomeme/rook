@@ -1,0 +1,166 @@
+namespace rook
+
+// Test fixtures use the piece-placement field of FEN. Rights default to lost.
+fn diagram(fen: str, turn: Side) -> Layout {
+    let p = Layout { turn }
+    let i: u64 = 0
+    for n in 0..fen.len() {
+        let ch = fen.byte(n)
+        if ch == 47 {
+            assert i % 8 == 0
+            continue
+        }
+        if ch >= 49 && ch <= 56 {
+            i += ch.to_u64() - 48
+            continue
+        }
+        let lower = std.text.ascii_lower(ch)
+        let kind: Kind = match lower {
+            112 => .Pawn
+            110 => .Knight
+            98 => .Bishop
+            114 => .Rook
+            113 => .Queen
+            107 => .King
+            _ => {
+                assert false
+                .King
+            }
+        }
+        p.cells[i] = .Some(Piece { side: if lower == ch { .Black } else { .White }, kind })
+        i += 1
+    }
+    assert i == 64
+    p
+}
+
+// Count through the same transition used by the app. Perft ignores game
+// adjudication, so it traverses Layout, not Position's draw/claim state.
+fn perft(p: Layout, depth: u64) -> u64 requires depth <= 4 {
+    if depth == 0 { return 1 }
+    let moves = p.moves()
+    if depth == 1 { return moves.len() }
+    let count: u64 = 0
+    for m in moves {
+        let .Some(next) = p.after(m) else {
+            assert false
+            return 0
+        }
+        count += perft(next, depth - 1)
+    }
+    count
+}
+
+test "perft: initial, Kiwipete, rook ending and promotion threats" {
+    let start = Layout.opening()
+    assert perft(start, 2) == 400
+    assert perft(start, 3) == 8902
+    assert perft(start, 4) == 197281
+    let kiwi = diagram("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R", .White)
+    kiwi.rights = [true; 4]
+    assert perft(kiwi, 1) == 48
+    assert perft(kiwi, 2) == 2039
+    assert perft(kiwi, 3) == 97862
+    let ending = diagram("8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8", .White)
+    assert perft(ending, 3) == 2812
+    let promo = diagram("r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1", .White)
+    promo.rights = [true, true, false, false]
+    assert perft(promo, 3) == 9467
+}
+
+test "pins restrict moves but still attack; kings may never meet" {
+    let p = diagram("4k3/4n3/8/1K6/8/8/8/4R3", .White)
+    assert !p.allows(25, 18)
+    let q = diagram("4k3/4n3/8/1K6/8/8/8/4R3", .Black)
+    assert !q.allows(12, 18)
+    let kings = diagram("8/8/8/3k4/8/3K4/8/8", .White)
+    assert !kings.allows(43, 35)
+    assert !kings.allows(43, 27)
+}
+
+test "castling moves both pieces, loses rights permanently and checks only king travel" {
+    let p = diagram("r3k2r/8/8/8/8/8/8/R3K2R", .White)
+    p.rights = [true; 4]
+    let g = Position.start(p)
+    assert g.play(60, 62)
+    assert g.notation() == "1. O-O"
+    assert g.layout.cells[61] == p.cells[63]
+    assert g.layout.cells[63].is_none()
+    assert g.play(4, 2)
+    assert g.notation() == "1... O-O-O"
+    assert g.layout.cells[3] == p.cells[0]
+    assert g.layout.rights == [false; 4]
+    let h = Position.start(p)
+    assert h.play(63, 55)
+    assert h.play(7, 15)
+    assert h.play(55, 63)
+    assert h.play(15, 7)
+    assert !h.allows(60, 62)
+    assert h.allows(60, 58)
+    assert h.play(56, 0)
+    assert !h.layout.rights[0]
+    for file in [4u64, 5u64, 6u64] {
+        let test_board = diagram("k7/8/8/8/8/8/8/4K2R", .White)
+        test_board.rights[3] = true
+        test_board.cells[file] = .Some(Piece { side: .Black, kind: .Rook })
+        assert !test_board.allows(60, 62)
+    }
+    let b = diagram("1r2k3/8/8/8/8/8/8/R3K3", .White)
+    b.rights[2] = true
+    assert b.allows(60, 58)
+}
+
+test "en passant is immediate and cannot expose a rook check" {
+    let p = Position.opening()
+    assert p.play(52, 36)
+    assert p.play(8, 16)
+    assert p.play(36, 28)
+    assert p.play(11, 27)
+    let key = p.layout.identity()
+    assert key.ep == .Some(19)
+    let q = Position.start(p.layout)
+    assert q.play(62, 45)
+    assert q.play(6, 21)
+    assert !q.allows(28, 19)
+    assert p.play(28, 19)
+    assert p.notation() == "3. exd6"
+    assert p.layout.cells[27].is_none()
+    let pin = diagram("8/8/8/KPp4r/8/8/8/4k3", .White)
+    pin.ep = .Some(18)
+    assert !pin.allows(25, 18)
+    assert pin.identity().ep.is_none()
+}
+
+test "promotion requires exactly one legal choice and commits atomically" {
+    let p = diagram("1r2k3/P7/8/8/8/8/7p/4K3", .White)
+    let g = Position.start(p)
+    assert !g.play(8, 1)
+    for k in [Kind.King, .Pawn] {
+        assert !g.commit(Move { origin: 8, target: 1, promotion: .Some(k) })
+    }
+    assert g.layout == p
+    for k in PROMOTIONS {
+        let q = Position.start(p)
+        assert q.commit(Move { origin: 8, target: 1, promotion: .Some(k) })
+        assert q.layout.cells[1] == .Some(Piece { side: .White, kind: k })
+        if k == .Rook { assert q.notation() == "1. axb8=R+" }
+    }
+    assert g.commit(Move { origin: 8, target: 0, promotion: .Some(.Knight) })
+    assert g.commit(Move { origin: 55, target: 63, promotion: .Some(.Bishop) })
+    assert g.notation() == "1... h1=B"
+}
+
+test "notation uses file, rank, both, or neither for a pinned alternative" {
+    let a = Position.start(diagram("4k3/8/8/8/8/8/8/1N2KN2", .White))
+    assert a.play(57, 51)
+    assert a.notation() == "1. Nbd2"
+    let b = Position.start(diagram("4k3/8/8/8/8/1N6/8/1N2K3", .White))
+    assert b.play(57, 51)
+    assert b.notation() == "1. N1d2"
+    let c = Position.start(diagram("4k3/8/8/8/8/1N6/8/1N2KN2", .White))
+    assert c.play(57, 51)
+    assert c.notation() == "1. Nb1d2"
+    let d = Position.start(diagram("k4r2/8/8/8/8/8/8/1N2KN1r", .White))
+    assert d.play(57, 51)
+    assert d.notation() == "1. Nd2"
+}

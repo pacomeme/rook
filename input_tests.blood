@@ -75,3 +75,40 @@ test "square descriptions track selection and available targets" {
     g.input(.Cancel, grid, grid.center(52), 0.0)
     assert square_description(g, 36) == "e4, empty"
 }
+
+test "keyboard underpromotion can be cancelled and chosen without a partial move" {
+    let grid = Grid.fit(352.0, 400.0, 2.0)
+    let point = grid.center(0)
+    let g = Game { position: Position.start(diagram("4k3/P7/8/8/8/8/8/4K3", .White)) }
+    for attempt in 0..2 {
+        g.focus = .Some(8)
+        for action in [Action.Confirm, .UpArrow, .Confirm] { g.input(action, grid, point, 0.0) }
+        assert g.panel == .Promotion { origin: 8, target: 0 }
+        assert g.position.ply == 0
+        if attempt == 0 { g.input(.Cancel, grid, point, 0.0) }
+    }
+    g.input(.UpArrow, grid, point, 0.0)
+    g.input(.Confirm, grid, point, 0.0)
+    assert g.position.notation() == "1. a8=N"
+    assert g.position.outcome == .Drawn { reason: .Dead }
+    assert g.panel == .Closed
+}
+
+test "resign and replace game require confirmation and reject stale commands" {
+    let g = Game.opening()
+    assert g.position.play(52, 36)
+    g.command(.New)
+    assert g.panel == .ConfirmNew
+    g.command(.Cancel)
+    g.command(.Restart)
+    assert g.position.ply == 1
+    g.command(.More)
+    g.command(.Resign)
+    assert g.panel == .ConfirmResign
+    assert g.position.outcome == .Playing
+    g.command(.ConfirmResign)
+    assert g.position.outcome == .Won { side: .White, reason: .Resignation }
+    g.command(.New)
+    assert g.position.ply == 0
+    assert g.position.outcome == .Playing
+}

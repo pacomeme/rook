@@ -1,11 +1,21 @@
 namespace rook
 
+test "Fool's mate ends play even with room for a pawn push" {
+    let p = Position.opening()
+    assert p.play(53, 45)
+    assert p.play(12, 28)
+    assert p.play(54, 38)
+    assert p.play(3, 39)
+    assert !p.play(48, 40)
+    assert p.notation() == "2... Qh4#"
+}
+
 test "opening has two full armies and twenty first moves" {
     let p = Position.opening()
     let count: u64 = 0
     let moves: u64 = 0
     for i in 0..64 {
-        if p.cells[i] is .Some(piece) {
+        if p.layout.cells[i] is .Some(piece) {
             count += 1
             assert (piece.side == .White) == (i >= 48)
         }
@@ -21,13 +31,13 @@ test "two pawn pushes and a knight move" {
     let p = Position.opening()
     assert !p.play(12, 28)
     assert p.play(52, 36)
-    assert p.cells[52].is_none()
-    assert p.cells[36] == .Some(Piece { side: .White, kind: .Pawn })
-    assert p.turn == .Black
+    assert p.layout.cells[52].is_none()
+    assert p.layout.cells[36] == .Some(Piece { side: .White, kind: .Pawn })
+    assert p.layout.turn == .Black
     assert p.notation() == "1. e4"
     assert p.play(12, 28)
     assert p.notation() == "1... e5"
-    assert p.turn == .White
+    assert p.layout.turn == .White
     assert !p.play(36, 28)
     assert p.play(62, 45)
     assert p.notation() == "2. Nf3"

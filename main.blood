@@ -14,6 +14,7 @@ extern service Preferences {
 @derive(Copy)
 enum Msg {
     Input { action: Action, point: Point, grid: Grid }
+    Choose { command: Command }
     Frame { ply: u64 }
 }
 
@@ -36,6 +37,8 @@ fn Board.load(mut window: ui.Window, reduced: bool) -> Option<Board> needs { ui.
 }
 
 fn keys(mut v: ui.View<Msg>, grid: Grid) {
+    v.key(.Char { ch: 110 }, ui.Mods { cmd: true }, .Choose { command: .New })
+    v.key(.Char { ch: 109 }, ui.Mods {}, .Choose { command: .More })
     let bindings: [(ui.KeyIn, Action); 8] = [
         (.Escape, .Cancel), (.Tab, .Tab), (.Left, .Left), (.Right, .Right),
         (.Up, .UpArrow), (.Down, .DownArrow), (.Space, .Confirm), (.Enter, .Confirm)
@@ -69,7 +72,9 @@ impl ui.App<Msg> for Board {
                 .Down { button: .Left, .. } => .Send(.Input { action: .Down, point, grid })
                 .Move if held => .Send(.Input { action: .Drag, point, grid })
                 .Up { button: .Left } => .Send(.Input { action: .Up, point, grid })
-                .Cancel | .Blur => .Send(.Input { action: .Cancel, point, grid })
+                // Moving focus into a promotion button blurs the board before
+                // the click is delivered. Only interrupt a live gesture here.
+                .Cancel | .Blur if held => .Send(.Input { action: .Cancel, point, grid })
                 _ => .Pass
             }
         }
@@ -81,6 +86,7 @@ impl ui.App<Msg> for Board {
         let previous = b.game.glide
         match msg {
             .Input { action, point, grid } => b.game.input(action, grid, point, now)
+            .Choose { command } => b.game.command(command)
             .Frame { ply } => if ply != b.game.position.ply { return }
         }
         b.progress = b.game.progress(now, b.reduced)

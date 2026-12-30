@@ -1,0 +1,165 @@
+namespace rook
+
+// FIDE Laws 5, 6.9 and 9. A claim is an action; it is never implicit in a move.
+@derive(Copy, Eq)
+enum Draw { Stalemate, Dead, Agreement, Threefold, Fifty, Fivefold, SeventyFive, NoMate }
+
+@derive(Copy, Eq)
+enum Win { Mate, Resignation, Time }
+
+@derive(Copy, Eq)
+enum Outcome {
+    Playing
+    Won { side: Side, reason: Win }
+    Drawn { reason: Draw }
+}
+
+struct Position {
+    layout: Layout
+    ply: u64 = 0
+    last: Option<Move> = .None
+    quiet: u64 = 0
+    history: Vec<Layout>
+    scoresheet: Vec<str> = []
+    check: bool = false
+    outcome: Outcome = .Playing
+    offered: bool = false
+    declined: bool = false
+}
+
+fn Position.opening() -> Position {
+    Position.start(Layout.opening())
+}
+
+fn Position.start(layout: Layout) -> Position {
+    let p = Position { layout: layout.clone(), history: Vec.with_capacity<Layout>(151) }
+    p.record()
+    p
+}
+
+fn Position.owns(p: Position, square: u64) -> bool {
+    p.outcome == .Playing && p.layout.owns(square)
+}
+
+fn Position.allows(p: Position, origin: u64, target: u64) -> bool {
+    p.outcome == .Playing && p.layout.allows(origin, target)
+}
+
+// A double push matters to repetition only if it enables a legal capture.
+fn Layout.identity(layout: Layout) -> Layout {
+    let .Some(b) = layout.ep else { return layout.clone() }
+    for a in 0..64 {
+        if layout.cells[a] == .Some(Piece { side: layout.turn, kind: .Pawn }) &&
+            a % 8 != b % 8 && layout.allows(a, b) { return layout.clone() }
+    }
+    let key = layout.clone()
+    key.ep = .None
+    key
+}
+
+priv fn Position.count(p: Position, key: Layout) -> u64 {
+    let n: u64 = 0
+    for earlier in p.history {
+        if earlier == key { n += 1 }
+    }
+    n
+}
+
+priv fn Position.record(mut p: Position) {
+    let key = p.layout.identity()
+    p.history.push(key.clone())
+    let side = p.layout.turn
+    p.check = p.layout.checked(side)
+    if !p.layout.has_move() {
+        p.outcome = if p.check { .Won { side: side.other(), reason: .Mate } }
+                    else { .Drawn { reason: .Stalemate } }
+    } else if p.layout.dead() {
+        p.outcome = .Drawn { reason: .Dead }
+    } else if p.count(key) >= 5 {
+        p.outcome = .Drawn { reason: .Fivefold }
+    } else if p.quiet >= 150 {
+        p.outcome = .Drawn { reason: .SeventyFive }
+    }
+}
+
+priv fn Layout.resets(p: Layout, m: Move) -> bool {
+    p.cells[m.origin] == .Some(Piece { side: p.turn, kind: .Pawn }) || p.cells[m.target].is_some()
+}
+
+fn Position.play(mut p: Position, origin: u64, target: u64) -> bool {
+    p.commit(Move { origin, target })
+}
+
+fn Position.commit(mut p: Position, m: Move) -> bool
+    ensures { accepted => !accepted || (p.ply == p.scoresheet.len() &&
+        p.history.len() >= 1 && p.history.len() <= 151 && p.quiet <= 150) } {
+    if p.outcome != .Playing { return false }
+    let .Some(next) = p.layout.after(m) else { return false }
+    let .Some(piece) = p.layout.cells[m.origin] else { return false }
+    let text = p.layout.algebraic(m, piece)
+    let reset = p.layout.resets(m)
+    if reset || next.rights != p.layout.rights { p.history.clear() }
+    p.quiet = if reset { 0 } else { p.quiet + 1 }
+    p.offered = false
+    p.declined = false
+    p.layout = next
+    p.ply += 1
+    p.last = .Some(m)
+    p.record()
+    if p.check {
+        text.push(if p.outcome is .Won { reason: .Mate, .. } { "#" } else { "+" })
+    }
+    let dots = if piece.side == .White { "." } else { "..." }
+    p.scoresheet.push("${(p.ply + 1) / 2}$dots $text")
+    true
+}
+
+fn Position.notation(p: Position) -> str {
+    if p.scoresheet.is_empty() { "" } else { p.scoresheet[p.scoresheet.len() - 1].clone() }
+}
+
+// Art. 9.2/9.3: a declared move is examined without playing it.
+fn Position.claimable(p: Position, intended: Option<Move>) -> Option<Draw> {
+    if p.outcome != .Playing { return .None }
+    if intended is .Some(m) {
+        let .Some(next) = p.layout.after(m) else { return .None }
+        if p.layout.resets(m) { return .None }
+        if p.count(next.identity()) >= 2 { return .Some(.Threefold) }
+        if p.quiet >= 99 { return .Some(.Fifty) }
+    } else {
+        if p.count(p.layout.identity()) >= 3 { return .Some(.Threefold) }
+        if p.quiet >= 100 { return .Some(.Fifty) }
+    }
+    .None
+}
+
+fn Position.claim(mut p: Position, intended: Option<Move>) -> bool {
+    let .Some(reason) = p.claimable(intended) else { return false }
+    p.outcome = .Drawn { reason }
+    p.offered = false
+    true
+}
+
+// On a shared board the previous mover offers; the player on turn replies.
+fn Position.offer(mut p: Position) -> bool {
+    if p.outcome != .Playing || p.ply < 2 || p.offered || p.declined { return false }
+    p.offered = true
+    true
+}
+
+fn Position.reply(mut p: Position, accept: bool) -> bool {
+    if p.outcome != .Playing || !p.offered { return false }
+    p.offered = false
+    p.declined = !accept
+    if accept { p.outcome = .Drawn { reason: .Agreement } }
+    true
+}
+
+fn Position.concede(mut p: Position, loser: Side, reason: Win) -> bool {
+    if p.outcome != .Playing || reason == .Mate { return false }
+    let side = loser.other()
+    p.offered = false
+    p.outcome = if p.layout.cannot_mate(side) { .Drawn { reason: .NoMate } }
+                else { .Won { side, reason } }
+    true
+}
