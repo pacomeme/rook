@@ -1,4 +1,4 @@
-.PHONY: app run verify harden test capture guard ci oracle differential web web-check web-serve package package-check
+.PHONY: app run verify harden test capture guard ci ci-native ci-web ci-static oracle differential web web-check web-serve package package-check
 
 app:
 	mkdir -p build/Rook.app/Contents/MacOS
@@ -41,10 +41,18 @@ guard:
 
 harden: verify guard
 
-ci: test guard differential web-check package-check
+ci-static:
+	python3 -B -m unittest discover -s ci -p 'test_*.py'
+	python3 -B ci/checks.py docs
+
+ci-native: test guard differential package-check
+
+ci-web: web-check
 	node --test web/downloads.test.mjs release/*.test.mjs
 	test -s build/Rook.html
 	cmp build/site/play.html build/Rook.html
+
+ci: ci-static ci-native ci-web
 
 # Optional oracle, isolated from the application and the offline verification gate.
 oracle:

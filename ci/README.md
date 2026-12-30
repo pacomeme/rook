@@ -6,8 +6,9 @@ artifacts expire after seven days. For published downloads, see
 
 | Event | Checks | Outputs |
 | --- | --- | --- |
-| Collaborator PR | Linux engine, web, packaging and workflows; Windows build and installer; offline game smoke test | `rook-web` |
-| Merge queue or manual build | PR checks plus Mac app, Metal capture, DMG, complete manifest | All four platform artifacts |
+| Markdown-only PR | Markdown files and local links, workflow lint, CI selection tests | None |
+| Other PR | Above plus Linux engine and packages, Windows build and installer, WebAssembly and offline game smoke test | `rook-web` |
+| Merge queue or manual build | All PR checks plus Mac app, Metal capture, DMG and complete manifest | All four platform artifacts |
 | Push to `main` | Same as merge queue | Platform artifacts, `candidate` with all six files and `manifest.json`, Pages site |
 
 | Artifact | Download contents |
@@ -36,20 +37,27 @@ force pushes and deletion of `main` are blocked, including for admins. The
 sole maintainer can merge without a second reviewer. Revisit the approval
 count when another maintainer joins. Revert a broken merge through the queue.
 
-The required GitHub Actions checks are `Linux x64`, `Windows x64` and
-`macOS ARM64 and standalone WebAssembly`. The last name is retained across
-the runner change. It runs on Ubuntu, checks the expected upstream results
-and plays a move using the downloaded game. It requires `Metal capture and DMG`
-on every merge group and `main` push. Only superseded PR runs are cancelled.
+The required GitHub Actions check is `Rook CI`. It runs on Ubuntu even when
+an earlier job fails or is skipped. It checks the expected results and plays
+a move using the downloaded game whenever the web job is required. Only
+superseded PR runs are cancelled.
+
+The lightweight path applies only to PRs changing `.md` files outside
+`.github/` and `release/notes/`. The comparison includes both paths of a
+rename. Every merge group, `main` push and manual run requires all platforms,
+including `Metal capture and DMG` on GitHub's `macos-26` runner. If a PR
+predates the `Rook CI` check, update it with `main` after the workflow lands.
 
 ## GitHub Pages
 
 In `pacomeme/rook`, set **Settings → Pages → Build and deployment → Source**
 to **GitHub Actions**. Restrict the `github-pages` environment to `main`.
-On a push to `main`, Linux stages only `build/site/` for Pages.
-The deploy job waits for all three platforms, checks that the commit is still
-the tip of `main` and uses the Pages and OIDC permissions to deploy that run's
-artifact. Forks, pull requests and manual runs cannot deploy.
+On a push to `main`, the Ubuntu web job tests the site and stages only
+`build/site/` for Pages. Deployment can proceed while desktop jobs are
+running. It checks that the commit is still the tip of `main` and uses the
+Pages and OIDC permissions to deploy that run's artifact. Forks, pull requests
+and manual runs cannot deploy. A release still requires the entire `main`
+workflow to succeed.
 
 Check [the homepage](https://pacomeme.github.io/rook/), choose **Play in browser**,
 select `1. e4` and confirm a reply. Open `Rook.html` from the `rook-web`
@@ -70,10 +78,12 @@ nix develop --no-update-lock-file --command bash -euo pipefail -c '
 '
 ```
 
-`make ci` runs the shared checks. Linux CI runs this target inside
-`python3 packaging/build.py --check-linux` so Blood can find the pinned GPU
-library and desktop headers. See the Linux job for compiler paths and
-`ci/linux-web.sh` for the checksum-verified esbuild and chess archives.
+`make ci` runs `ci-static`, `ci-native` and `ci-web`. Linux CI runs
+`ci-native` inside `python3 packaging/build.py --check-linux` so Blood can
+find the pinned GPU library and desktop headers. `ci-web` builds the engine
+and generates piece artwork in a temporary package without desktop libraries.
+See the [Linux setup action](../.github/actions/linux/action.yml) for compiler
+paths and `ci/linux-web.sh` for the checksum-verified esbuild and chess archives.
 The native checks include guarded chess tests. The web
 checks exercise the WebAssembly engine, compare it with the chess oracle, and
 verify that the tested engine is embedded in the page. The copy uploaded as

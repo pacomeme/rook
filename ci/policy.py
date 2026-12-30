@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 REPO = "repos/pacomeme/rook"
-CHECKS = ["Linux x64", "Windows x64", "macOS ARM64 and standalone WebAssembly"]
+CHECKS = ["Rook CI"]
 RULESETS = [
     {
         "name": "Rook main",

@@ -75,6 +75,13 @@ def validate_runtime(executable, env):
         header[:6] == b"\x7fELF\x02\x01" and header[18:20] == b"\x3e\x00",
         f"expected an x64 ELF binary: {executable}",
     )
+    # Check the renderer before stripping, then inspect the actual shipped ELF.
+    symbols = run("nm", "--defined-only", executable, capture=True)
+    require(
+        re.search(r"(?m) [Tt] wgpuCreateInstance$", symbols),
+        "Linux executable must contain the statically linked wgpu-native renderer",
+    )
+    run("strip", "--strip-all", executable)
     # Blood UI adds /usr/local/lib. The shipped binary needs only system paths.
     run("patchelf", "--remove-rpath", executable)
     require(
@@ -84,11 +91,9 @@ def validate_runtime(executable, env):
     dependencies = run(
         "patchelf", "--print-needed", executable, capture=True
     ).splitlines()
-    symbols = run("nm", "--defined-only", executable, capture=True)
     require(
-        not any("libwgpu_native" in name for name in dependencies)
-        and re.search(r"(?m) [Tt] wgpuCreateInstance$", symbols),
-        "Linux executable must contain the statically linked wgpu-native renderer",
+        not any("libwgpu_native" in name for name in dependencies),
+        "Linux executable depends on shared wgpu-native",
     )
     required = {
         "libwayland-client.so.0",
@@ -207,6 +212,7 @@ def linux(stage, output, names, version, env, check):
         "dpkg-shlibdeps",
         "ldd",
         "nm",
+        "strip",
         "desktop-file-validate",
         "pkg-config",
     ):
@@ -218,10 +224,10 @@ def linux(stage, output, names, version, env, check):
     executable = appdir / "usr/bin/rook"
     native = toolchain(tools, clang, env)
     if check:
-        # The oracle and art generator link the native package, including UI.
+        # Native Blood tests and the oracle link the desktop package, including UI.
         run("blood", "pkg", "fetch", env=native)
-        run("make", "ci", env=native)
-    build_executable(executable, native)
+        run("make", "ci-native", env=native)
+    build_executable(executable, native, symbols=True)
     validate_runtime(executable, env)
 
     docs = appdir / "usr/share/doc/rook"

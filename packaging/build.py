@@ -259,7 +259,7 @@ def main():
     parser.add_argument(
         "--check-linux",
         action="store_true",
-        help="run portable CI checks with the Linux desktop toolchain before packaging",
+        help="run native CI checks with the Linux desktop toolchain before packaging",
     )
     parser.add_argument(
         "--mac-sign-identity", help="Developer ID Application identity (macOS only)"
