@@ -151,6 +151,8 @@ def pe_header(executable):
 
 
 def windows(stage, output, version, env):
+    from windows_icons import verify_icon
+
     if env.get("ROOK_ISCC"):
         iscc = tool(env["ROOK_ISCC"])
     else:
@@ -161,6 +163,8 @@ def windows(stage, output, version, env):
         )
         iscc = shutil.which("ISCC.exe") or tool(default)
 
+    icon = stage / "rook.ico"
+    shutil.copyfile(PACKAGING / icon.name, icon)
     payload = stage / "payload"
     executable = payload / "Rook.exe"
     build_executable(executable, env)
@@ -178,7 +182,9 @@ def windows(stage, output, version, env):
             archive.write(path, f"Rook/{path.name}")
     with zipfile.ZipFile(portable) as archive:
         archive.extractall(stage / "unpacked")
-    check_payload(payload, stage / "unpacked" / "Rook")
+    extracted = stage / "unpacked" / "Rook"
+    check_payload(payload, extracted)
+    verify_icon(extracted / executable.name, icon, group_name=1)
 
     setup = stage / "rook.iss"
     shutil.copyfile(PACKAGING / setup.name, setup)
@@ -189,6 +195,7 @@ def windows(stage, output, version, env):
         machine in (0x14C, 0x8664) and subsystem == 2,
         "expected an Inno Setup GUI installer",
     )
+    verify_icon(installer, icon, group_name="MAINICON")
 
 
 def deliver(staged, destination, names):

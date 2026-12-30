@@ -4,7 +4,7 @@ Package {
     toolchain: "0.0.26"
     caps: [.Stdio]
     entry: "rook.main"
-    windows: Windows { product: "Rook", description: "Rook chess" }
+    windows: Windows { icon: "packaging/rook.ico", product: "Rook", description: "Rook chess" }
     ffi: Ffi {
         symbols: ["rook_reduce_motion"]
         macos: Link { c_sources: ["mac/preferences.m"], frameworks: ["AppKit"] }
