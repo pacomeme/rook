@@ -121,6 +121,7 @@ jobs:
         run: |
           test "$(uname -m)" = arm64
           time nix develop --no-update-lock-file --command bash -euo pipefail -c '
+            bash ci/macos-tools.sh
             blood --version
             time blood pkg fetch
             time make capture

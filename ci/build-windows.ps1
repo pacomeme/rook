@@ -2,18 +2,32 @@
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
+$os = Get-CimInstance Win32_OperatingSystem
+Write-Host "Runner OS: $($os.Caption) $($os.Version) build $($os.BuildNumber) ($env:PROCESSOR_ARCHITECTURE)"
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-$vsPath = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+$vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -format json | ConvertFrom-Json
+$vsPath = $vs.installationPath
 if (-not $vsPath) {
     throw 'No Visual Studio installation with the x64 C++ build tools was found.'
 }
 Import-Module (Join-Path $vsPath 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
 Enter-VsDevShell -VsInstallPath $vsPath -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
-Get-Command editbin.exe | Out-Null
-if (-not $env:WindowsSDKVersion) {
-    throw 'Visual Studio did not select a Windows SDK.'
+Write-Host "Visual Studio: $($vs.installationVersion) ($vsPath)"
+$editbin = (Get-Command editbin.exe).Source
+Write-Host "MSVC: $env:VCToolsVersion ($env:VCToolsInstallDir); editbin: $editbin"
+if (-not $env:VCToolsVersion -or -not $env:WindowsSDKVersion) {
+    throw 'Visual Studio must select both MSVC and a Windows SDK.'
 }
-Write-Host "Selected Windows SDK $env:WindowsSDKVersion"
+Write-Host "Windows SDK: $env:WindowsSDKVersion ($env:WindowsSdkDir)"
+
+# Have packaging invoke exactly the compiler reported here.
+$iscc = Get-Command ($env:ROOK_ISCC ?? 'ISCC.exe') -CommandType Application -ErrorAction SilentlyContinue
+if (-not $iscc -and -not $env:ROOK_ISCC) {
+    $iscc = Get-Command (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe')
+}
+if (-not $iscc) { throw "Cannot find Inno Setup compiler: $env:ROOK_ISCC" }
+$env:ROOK_ISCC = $iscc.Source
+Write-Host "Inno Setup: $($iscc.FileVersionInfo.ProductVersion) ($env:ROOK_ISCC)"
 
 $blood = Join-Path $env:RUNNER_TEMP 'blood'
 $timer = [System.Diagnostics.Stopwatch]::StartNew()
@@ -24,7 +38,9 @@ $env:PATH = "$(Join-Path $blood 'bin');$llvm;$env:PATH"
 $env:BLOOD_STD_STORE = Join-Path $blood 'share\blood\std-store'
 $env:BLOOD_CC = Join-Path $llvm 'clang.exe'
 $env:BLOOD_GIT = (Get-Command git.exe).Source
+Write-Host "LLVM compiler: $env:BLOOD_CC"
 & $env:BLOOD_CC --version
+Write-Host "LLVM linker: $(Join-Path $llvm 'lld-link.exe')"
 & (Join-Path $llvm 'lld-link.exe') --version
 blood --version
 $timer.Restart()
