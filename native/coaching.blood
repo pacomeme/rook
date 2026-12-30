@@ -1,0 +1,63 @@
+namespace rook
+
+// Keep coaching in the space already reserved for controls. The arrow uses
+// the same snapped square centres as hit testing, even on a flipped board.
+fn coaching_strip(mut v: ui.View<Msg>, b: Board, a: Advice, w: f64) {
+    block(mut v, "strip", 0.0, 0.0, w, STRIP, solid(mut v, b.preview().set.palette().strip))
+    let title = if b.analyzing && w >= 400.0 { "Turning point  ·  ${a.title}" } else { a.title.clone() }
+    label(mut v, "idea", 16.0, 14.0, title, text_style(mut v, 15.0, ui.FACE_SEMIBOLD, ACCENT), true)
+    study_button(mut v, "dismiss", w - 44.0, 8.0, 32.0, "×", .Dismiss, 0, false, "Dismiss tip")
+    if b.review.is_some() {
+        let wide = w >= 460.0
+        let size: f64 = if wide { 116.0 } else { 66.0 }
+        study_button(mut v, "return", w - size - 48.0, 8.0, size, if wide { "Return to game" } else { "Return" },
+            .Return, 0, false, "Return to game")
+    }
+    v.stack("explanation", at(16.0, 42.0)) { mut v =>
+        v.text_box("message", a.detail, .Fixed { pt: (w - 32.0).to_f32() }, .Hug,
+            text_style(mut v, 13.0, ui.FACE_MEDIUM, LABEL))
+        v.describe_live_polite()
+    }
+}
+
+fn coaching_source(mut v: ui.View<Msg>, grid: Grid, origin: u64) {
+    let center = grid.center(origin)
+    let inset = grid.side / 16.0 - 2.0
+    let outline = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(ACCENT, 0.16)),
+        border: .Some(ui.Color.from_rgb(INK, 0.86)), border_w: 2.0, radius: 4.0
+    })
+    block(mut v, "source", center.x - inset, center.y - inset, 2.0 * inset, 2.0 * inset, outline)
+}
+
+fn coaching_arrow(mut v: ui.View<Msg>, grid: Grid, m: Move) {
+    let a = grid.center(m.origin)
+    let z = grid.center(m.target)
+    let side = grid.side.to_f32()
+    let cell = side / 8.0
+    let dx = (z.x - a.x).to_f32()
+    let dy = (z.y - a.y).to_f32()
+    let length = (dx * dx + dy * dy).sqrt()
+    let u = dx / length
+    let t = dy / length
+    let x = (z.x - grid.x).to_f32() - u * cell * 0.12
+    let y = (z.y - grid.y).to_f32() - t * cell * 0.12
+    let start = ui.canvas.Pt.new((a.x - grid.x).to_f32() + u * cell * 0.32,
+        (a.y - grid.y).to_f32() + t * cell * 0.32)
+    let tip = ui.canvas.Pt.new(x, y)
+    let edge = cell * 0.16
+    v.stack("tip", at(grid.x, grid.y)) { mut v =>
+        v.canvas_static("arrow", ui.Size.new(side, side)) { mut ctx =>
+            for layer in 0..2 {
+                let style = ui.canvas.StrokeStyle {
+                    width: cell * (if layer == 0 { 0.104 } else { 0.055 }),
+                    ink: ui.Color.from_rgb(if layer == 0 { INK } else { ACCENT }, 1.0)
+                }
+                ctx.line(start, tip, style)
+                ctx.line(ui.canvas.Pt.new(x - (u + t) * edge, y - (t - u) * edge), tip, style)
+                ctx.line(ui.canvas.Pt.new(x - (u - t) * edge, y - (t + u) * edge), tip, style)
+            }
+        }
+        v.decorative()
+    }
+}

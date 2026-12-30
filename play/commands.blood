@@ -21,6 +21,7 @@ enum Command {
     ChooseLocal
     ChooseComputer { level: Level }
     ChooseSide { side: Side }
+    ChooseRandom
     ConfirmMode
     New
     Restart
@@ -94,6 +95,7 @@ fn Command.title(c: Command, p: Position) -> str {
         .ChooseLocal => "Two players"
         .ChooseComputer { level } => "Computer · ${level.label()}"
         .ChooseSide { side } => "Play as ${side.name()}…"
+        .ChooseRandom => "Random side…"
         .ConfirmMode => "Switch and start over"
         .Cancel => "Cancel"
         .New | .Restart => "New game"
@@ -120,7 +122,7 @@ fn Command.title(c: Command, p: Position) -> str {
 }
 
 fn Game.choices(g: Game) -> Vec<Command> {
-    let choices = Vec.with_capacity<Command>(6)
+    let choices = Vec.with_capacity<Command>(8)
     match g.panel {
         .Closed => {}
         .Promotion { .. } => for k in PROMOTIONS { choices.push(.Promote { kind: k }) }
@@ -141,7 +143,10 @@ fn Game.choices(g: Game) -> Vec<Command> {
             for level in [Level.Easy, .Normal, .Hard] {
                 choices.push(.ChooseComputer { level })
             }
-            if g.mode == .Computer { choices.push(.ChooseSide { side: g.human.other() }) }
+            choices.push(.ChooseSide { side: .White })
+            choices.push(.ChooseRandom)
+            choices.push(.ChooseSide { side: .Black })
+            choices.push(.New)
         }
         .More => {
             // Prepend the entry so existing actions keep their order and anchor.
@@ -184,7 +189,7 @@ fn Game.open_panel(mut g: Game, panel: Panel) {
     g.glide = .None
 }
 
-fn Game.command(mut g: Game, c: Command) {
+fn Game.command(mut g: Game, c: Command, random_side: Side = .White) {
     let pending = g.panel
     if c == .More && pending != .Closed { return }
     if c == .Options && pending != .Closed && pending != .More { return }
@@ -215,6 +220,16 @@ fn Game.command(mut g: Game, c: Command) {
         .ChooseSide { side } => {
             let level = g.level
             g.choose_mode(.Computer, level, side)
+        }
+        .ChooseRandom => {
+            let level = g.level
+            if g.position.outcome == .Playing && g.position.ply > 0 {
+                g.open_panel(.ConfirmMode { mode: .Computer, level, human: random_side })
+            } else {
+                g.mode = .Computer
+                g.human = random_side
+                g.position = Position.opening()
+            }
         }
         .ConfirmMode => if pending is .ConfirmMode { mode, level, human } {
             g.mode = mode

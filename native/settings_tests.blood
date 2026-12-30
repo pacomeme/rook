@@ -1,10 +1,10 @@
 namespace rook
 
-test "minimum strip opens moves and keeps all three result actions reachable" {
+test "minimum strip opens review and keeps all three result actions reachable" {
     let title = title_height()
     let window = ui.Window.headless(.Dark)
     let none = ui.ImageId.none()
-    for x in [158.0f32, 223.0f32, 300.0f32] {
+    for x in [36.0f32, 215.0f32, 300.0f32] {
         let board = bot_board(true)
         board.game = Game.opening()
         board.images.pieces = Vec.filled(36, (none, none))
@@ -13,16 +13,16 @@ test "minimum strip opens moves and keeps all three result actions reachable" {
         let _ = scene.step_outline(board, mut window, ui.OutlineText {})
         scene.input(mut board, .Down { x: 175.0, y: 376.0 + title })
         scene.input(mut board, .Up { x: 175.0, y: 376.0 + title })
-        assert board.shelf == .Moves
-        board.dismiss()
+        assert board.review.is_some()
+        board.leave_review()
         for pair in [(12u64, 28u64), (54, 38), (3, 39)] {
             assert board.game.position.play(pair.0, pair.1)
         }
         scene.invalidate()
         let _ = scene.step_outline(board, mut window, ui.OutlineText {})
-        scene.input(mut board, .Down { x, y: 376.0 + title })
-        scene.input(mut board, .Up { x, y: 376.0 + title })
-        if x == 158.0 { assert board.review.is_some() }
+        scene.input(mut board, .Down { x, y: 424.0 + title })
+        scene.input(mut board, .Up { x, y: 424.0 + title })
+        if x == 36.0 { assert board.review.is_some() }
         else { assert board.game.position.ply == 0 }
     }
 }
@@ -34,7 +34,7 @@ test "native settings window routes all four rows and footer buttons" {
         focus: 1, transition: .Snap, previews: [(none, none); 3]
     }
     let title = title_height()
-    let scene = ui.Scene.open_in<Msg>(2, CAPACITY, WIDTH, HEIGHT + title)
+    let scene = ui.Scene.open_in<Msg>(2, CAPACITY, WIDTH, SETTINGS_HEIGHT + title)
     let window = ui.Window.headless(.Dark)
     let targets: [(f32, f32, Setting); 8] = [
         (460.0, 124.0, .Set { set: .Atelier }),

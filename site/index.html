@@ -36,28 +36,41 @@
       </button>
     </header>
     <div id="game">
-      <div id="board"></div>
+      <div id="board">
+        <svg id="guide" aria-hidden="true" viewBox="0 0 800 800" hidden>
+          <rect width="94" height="94" rx="5" fill="#ffb577" fill-opacity=".16" stroke="#101316" stroke-width="3"/>
+          <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <path stroke="#101316" stroke-width="10"/>
+            <path stroke="#ffb577" stroke-width="5.5"/>
+          </g>
+        </svg>
+      </div>
       <div id="strip"></div>
       <div class="rail" id="finish" hidden>
+        <div id="insight"></div>
         <button class="tool" data-action="review">Review</button>
-        <button class="tool" data-action="turning">Turning point</button>
+        <button class="tool" data-action="turning">Explore</button>
         <button class="tool" data-action="new">New game</button>
         <button class="tool primary" data-action="rematch">Rematch</button>
       </div>
       <div class="rail" id="review" role="group" aria-label="Review game" hidden>
-        <strong id="line-name"></strong>
+        <ol id="ribbon" aria-label="Move timeline"></ol>
         <div class="steps">
-          <button class="tool" data-action="previous" aria-label="Previous move" title="Previous move (←)">←</button>
-          <output id="progress"></output>
-          <button class="tool" data-action="next" aria-label="Next move" title="Next move (→)">→</button>
+          <button class="tool" data-action="first" aria-label="Starting position" title="Starting position"><svg viewBox="0 0 24 24"><path d="M6 5v14m12-14-7 7 7 7"/></svg></button>
+          <button class="tool" data-action="previous" aria-label="Previous move" title="Previous move (←)"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg></button>
+          <input id="scrub" type="range" min="0" step="1" aria-label="Review position">
+          <button class="tool" data-action="next" aria-label="Next move" title="Next move (→)"><svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button>
+          <button class="tool" data-action="last" aria-label="Last position" title="Last position"><svg viewBox="0 0 24 24"><path d="M18 5v14M6 5l7 7-7 7"/></svg></button>
         </div>
+        <strong id="line-name"></strong>
+        <output id="progress" for="scrub"></output>
         <button class="tool" data-action="main">Main line</button>
-        <button class="tool" data-action="practice">Play vs Rook</button>
-        <button class="tool primary" data-action="return">Return to game</button>
+        <button class="tool" data-action="practice">Play Rook</button>
+        <button class="tool primary" data-action="return" aria-label="Return to game">Return<span> to game</span></button>
       </div>
       <div class="rail" id="advice" hidden>
         <div role="status"><strong></strong><span></span></div>
-        <button class="tool" data-action="retry">Try again</button>
+        <button class="tool" data-action="return" aria-label="Return to game">Return</button>
         <button class="tool" data-action="dismiss" aria-label="Dismiss tip">×</button>
       </div>
       <div id="announce" class="visually-hidden" role="status" aria-atomic="true"></div>
@@ -89,8 +102,8 @@
     </form>
     <h2 id="help-title">How to play</h2>
     <p>You start as White. Drag a piece or select it and then its destination. Try moving the pawn on e2 to e4.</p>
-    <p>Choose <strong>Rook · Normal</strong> to change difficulty, play as Black or select <strong>Two players</strong>. Open <strong>More (…)</strong> to undo a move, flip the board or get a hint.</p>
-    <p>Select the last move to see the scoresheet. Pick a move to review it. Step through with ← and →, try a different move or play against Rook. <strong>Return to game</strong> restores the original position.</p>
+    <p>Choose <strong>Rook · Normal</strong> to change difficulty, choose a side or select <strong>Two players</strong>. Use <strong>Hint</strong> to see a suggested move on the board. You can still play any legal move.</p>
+    <p>Select the last move to open the timeline. Drag the slider, step through with ← and →, try a different move or play against Rook. <strong>Return to game</strong> restores the original position.</p>
     <h3>Keyboard</h3>
     <dl>
       <dt>Focus the board</dt><dd><kbd>Tab</kbd></dd>

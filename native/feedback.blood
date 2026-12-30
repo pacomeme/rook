@@ -16,17 +16,17 @@ priv fn contact(before: Layout, m: Move, check: bool) -> Contact {
     .Move
 }
 
-// A short, rough impact excites three differently damped wood resonances.
+// A softened contact excites three differently damped, inharmonic wood modes.
 priv fn knock(t: f64, speed: f64, grain: f64) -> f64 {
     let x = t * speed
-    let attack = std.num.min(t * 4000.0, 1.0)
-    attack * (6500.0 * (1850.0 * x).sin() * (-85.0 * x).exp() +
-        5100.0 * (4980.0 * x).sin() * (-155.0 * x).exp() +
-        3400.0 * (13200.0 * x).sin() * (-310.0 * x).exp() +
-        6000.0 * grain * (-620.0 * t).exp())
+    let attack = 1.0 - (-3500.0 * t).exp()
+    attack * (6100.0 * (2200.0 * x).sin() * (-75.0 * x).exp() +
+        3050.0 * (5214.0 * x).sin() * (-135.0 * x).exp() +
+        1500.0 * (9042.0 * x).sin() * (-240.0 * x).exp() +
+        7600.0 * grain * (-270.0 * t).exp())
 }
 
-priv fn Contact.wav(effect: Contact) -> std.bytes.Bytes {
+priv fn Contact.wav(effect: Contact, variation: u64) -> std.bytes.Bytes {
     // Mono signed 16-bit PCM, 24 kHz. Leave room for the second piece.
     let count: u64 = if effect == .Castle { 4320 } else { 2880 }
     let bytes = (count * 2).to_u32()
@@ -43,19 +43,20 @@ priv fn Contact.wav(effect: Contact) -> std.bytes.Bytes {
     out.push_u16_le(16)
     out.push_str("data")
     out.push_u32_le(bytes)
-    let seed: u64 = 37
+    let seed: u64 = 37 + variation % 997
+    let grain = 0.0
+    let speed = 0.97 + (variation % 4).to_f64() * 0.02
     for i in 0..count {
         seed = (seed * 48271) % 2147483647
-        let grain = seed.to_f64() / 1073741824.0 - 1.0
+        grain += 0.30 * (seed.to_f64() / 1073741824.0 - 1.0 - grain)
         let t = i.to_f64() / 24000.0
         let sample = match effect {
-            .Move => knock(t, 1.0, grain)
-            .Capture => 0.75 * knock(t, 1.76, grain) +
-                (if t >= 0.021 { knock(t - 0.021, 0.79, grain) } else { 0.0 })
-            .Castle => knock(t, 0.87, grain) +
-                (if t >= 0.078 { knock(t - 0.078, 1.13, grain) } else { 0.0 })
-            .Check => 1.18 * knock(t, 1.48, grain) +
-                (if t >= 0.009 { 0.45 * knock(t - 0.009, 1.19, grain) } else { 0.0 })
+            .Move => 0.55 * knock(t, speed, grain)
+            .Capture => 0.35 * knock(t, 1.4 * speed, grain) +
+                (if t >= 0.021 { 0.70 * knock(t - 0.021, 0.81 * speed, grain) } else { 0.0 })
+            .Castle => 0.62 * knock(t, 0.89 * speed, grain) +
+                (if t >= 0.065 { 0.48 * knock(t - 0.065, 1.07 * speed, grain) } else { 0.0 })
+            .Check => 0.64 * knock(t, 1.17 * speed, grain)
         }
         out.push_u16_le(((sample.to_i64() + 65536) % 65536).to_u16())
     }
@@ -66,13 +67,14 @@ priv fn Contact.wav(effect: Contact) -> std.bytes.Bytes {
 struct Landing {
     effect: Contact
     human: bool
+    variation: u64
 }
 
 fn Board.feedback(mut b: Board, before: Layout, previous_ply: u64, msg: Msg) needs { Feedback } {
     if !b.display.sounds { b.landing = .None; return }
     if b.landing is .Some(pending) {
         if msg is .Frame { .. } && b.progress >= 0.72 {
-            let wav = pending.effect.wav()
+            let wav = pending.effect.wav(pending.variation)
             Feedback.play(wav.view_of(), pending.human)
             b.landing = .None
         } else if b.game.glide.is_none() { b.landing = .None }
@@ -87,10 +89,10 @@ fn Board.feedback(mut b: Board, before: Layout, previous_ply: u64, msg: Msg) nee
     let .Some(m) = b.game.position.last else { return }
     let effect = contact(before, m, b.game.position.check)
     if b.game.glide.is_some() {
-        b.landing = .Some(Landing { effect, human })
+        b.landing = .Some(Landing { effect, human, variation: previous_ply })
         return
     }
-    let wav = effect.wav()
+    let wav = effect.wav(previous_ply)
     Feedback.play(wav.view_of(), human)
 }
 
@@ -105,8 +107,22 @@ test "wooden contacts distinguish check, castling and en passant" {
     before.ep = .Some(19)
     assert contact(before, Move { origin: 28, target: 19 }, false) == .Capture
     for effect in [Contact.Move, Contact.Capture, Contact.Castle, Contact.Check] {
-        let wav = effect.wav()
+        let wav = effect.wav(0)
+        let alternate = effect.wav(1)
         assert wav.len() <= 44 + 4320 * 2
         assert std.bytes.load_u32_le(wav.view_of(), 40).to_u64() == wav.len() - 44
+        assert std.bytes.load_u16_le(wav.view_of(), 44) == 0
+        let different: u64 = 0
+        let audible: u64 = 0
+        for i in 0..((wav.len() - 44) / 2) {
+            let sample = std.bytes.load_u16_le(wav.view_of(), 44 + i * 2).to_u64()
+            let other = std.bytes.load_u16_le(alternate.view_of(), 44 + i * 2).to_u64()
+            if sample != other { different += 1 }
+            if sample != 0 { audible += 1 }
+            // PCM samples stay well below full scale, including overlapping knocks.
+            assert sample < 16000 || sample > 65536 - 16000
+        }
+        assert audible > 100
+        assert different > 100
     }
 }

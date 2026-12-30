@@ -6,6 +6,16 @@ struct Pieces {
     white: ui.ImageId
     black: ui.ImageId
     vacant: ui.ImageId
+    undo: ui.ImageId = ui.ImageId.none()
+    hint: ui.ImageId = ui.ImageId.none()
+    flip: ui.ImageId = ui.ImageId.none()
+    settings: ui.ImageId = ui.ImageId.none()
+    chevron: ui.ImageId = ui.ImageId.none()
+}
+
+// Round-ended strokes on an 18-point grid, sampled at Retina density.
+priv fn line_icon(mut window: ui.Window, path: str) -> Option<ui.ImageId> needs { ui.WindowHost } {
+    texture(mut window, "<svg viewBox='0 0 18 18'><path d='$path' fill='none' stroke='#FFFCF4' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/></svg>", 36)
 }
 
 fn texture(mut window: ui.Window, source: str, size: u64) -> Option<ui.ImageId> needs { ui.WindowHost } {
@@ -32,7 +42,12 @@ fn Pieces.load(mut window: ui.Window, scale: f64) -> Option<Pieces> needs { ui.W
     let .Some(white) = texture(mut window, seat(true), 48) else { return .None }
     let .Some(black) = texture(mut window, seat(false), 48) else { return .None }
     let .Some(vacant) = texture(mut window, VACANT, 48) else { return .None }
-    .Some(Pieces { pieces: move pieces, white, black, vacant })
+    let .Some(undo) = line_icon(mut window, "M6.5 3L2.5 7L6.5 11M3 7H10.5C17 7 17 15 10.5 15H8") else { return .None }
+    let .Some(hint) = line_icon(mut window, "M7 13C7 10 4 10 4 6.5C4 0 14 0 14 6.5C14 10 11 10 11 13ZM7.5 16H10.5") else { return .None }
+    let .Some(flip) = line_icon(mut window, "M2 5.5H16L12.5 2M16 12.5H2L5.5 16") else { return .None }
+    let .Some(settings) = line_icon(mut window, "M2 5H5M9 5H16M2 13H9M13 13H16M5 5C5 2.3 9 2.3 9 5C9 7.7 5 7.7 5 5ZM9 13C9 10.3 13 10.3 13 13C13 15.7 9 15.7 9 13Z") else { return .None }
+    let .Some(chevron) = line_icon(mut window, "M4 7L9 12L14 7") else { return .None }
+    .Some(Pieces { pieces: move pieces, white, black, vacant, undo, hint, flip, settings, chevron })
 }
 
 fn Pieces.image(images: Pieces, piece: Piece, size: f64, set: ChessSet) -> ui.ImageId {

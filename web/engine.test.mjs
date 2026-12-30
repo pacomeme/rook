@@ -211,6 +211,47 @@ test('a Black seat starts with a computer move and undo returns to the Black tur
   assert.deepEqual(loaded.state(), before);
 });
 
+test('the Rook shortcut can recover the difficulty from a saved local game', async t => {
+  const game = await opening(t, 'Computer · Hard');
+  assert.ok(game.command('Options'));
+  assert.ok(game.choose(0));
+  const restored = await opening(t);
+  assert.ok(restored.loadRecord(game.record()));
+  assert.equal(restored.state().level, 'Local');
+  assert.equal(restored.state().difficulty, 'Hard');
+});
+
+test('play options list all modes and seats, and random always confirms replacing an active game', async t => {
+  for (const opponent of ['Two players', 'Computer · Normal']) {
+    const game = await opening(t, opponent);
+    assert.ok(game.command('Options'));
+    assert.deepEqual(game.state().choices, [
+      'Two players', 'Computer · Easy', 'Computer · Normal', 'Computer · Hard',
+      'Play as White…', 'Random side…', 'Play as Black…', 'New game',
+    ]);
+    assert.ok(game.choose(4));
+    assert.equal(game.state().level, 'Normal');
+    assert.equal(game.state().human, 'white');
+    assert.ok(game.move(52, 36));
+    assert.ok(game.command('Options'));
+    assert.ok(game.choose(5));
+    assert.equal(game.state().panel, 'ConfirmMode');
+    assert.equal(game.state().moves.length, 1);
+    assert.ok(game.choose(0));
+    assert.equal(game.state().moves.length, 1);
+    assert.ok(game.command('Options'));
+    assert.ok(game.choose(5));
+    assert.ok(game.choose(1));
+    const fresh = game.state();
+    assert.equal(fresh.level, 'Normal');
+    assert.ok(['white', 'black'].includes(fresh.human));
+    assert.equal(fresh.moves.length, 0);
+    assert.equal(fresh.bot, fresh.human === 'black');
+    assert.ok(game.command('New'));
+    assert.equal(game.state().human, fresh.human);
+  }
+});
+
 test('versioned save and restore keep difficulty and restart a pending computer reply', async t => {
   const game = await opening(t);
   assert.equal(game.save(), null);

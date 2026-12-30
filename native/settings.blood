@@ -40,10 +40,14 @@ fn Board.preview(b: Board) -> Display {
     if b.editor is .Some(editor) { editor.draft } else { b.display }
 }
 
+fn Board.can_edit(b: Board) -> bool {
+    b.game.panel == .Closed || b.game.panel == .More || b.game.panel == .Options
+}
+
 fn Board.edit(mut b: Board, control: Setting) {
     // Keep More open underneath the editor so the normal pause and timer rules apply.
     if control == .Open && b.editor.is_none() {
-        if b.game.panel != .Closed && b.game.panel != .More && b.game.panel != .Options { return }
+        if !b.can_edit() { return }
         let selection = b.game.selected()
         b.editor = .Some(Editor { draft: b.display, focus: b.display.set.index(), board_focus: b.game.focus })
         b.game.open_panel(.More)
@@ -79,18 +83,9 @@ fn Board.edit(mut b: Board, control: Setting) {
 const SETTINGS_W: f64 = 320.0
 const SETTINGS_H: f64 = 328.0
 
-fn Board.settings_width(b: Board, w: f64) -> f64 {
-    if w >= 480.0 && b.game.position.ply == 0 { 92.0 } else { 34.0 }
-}
-
-fn Board.settings_origin(b: Board, grid: Grid) -> Point {
-    let center = grid.x + settings_right(grid.side) - b.settings_width(grid.side) / 2.0
-    Point { x: (center - SETTINGS_W / 2.0).clamp(grid.x + 12.0, grid.x + grid.side - SETTINGS_W - 12.0),
+priv fn settings_origin(grid: Grid) -> Point {
+    Point { x: grid.x + grid.side - SETTINGS_W - 12.0,
         y: grid.y + grid.side - SETTINGS_H - 8.0 }
-}
-
-fn settings_right(w: f64) -> f64 {
-    if w < 406.0 { w - 105.0 } else { w - 209.0 }
 }
 
 fn Board.editor_input(mut b: Board, action: Action, grid: Grid, point: Point) {
@@ -101,7 +96,7 @@ fn Board.editor_input(mut b: Board, action: Action, grid: Grid, point: Point) {
         .Cancel => b.edit(.Cancel)
         .Down => {
             if editor.detached { return }
-            let p = b.settings_origin(grid)
+            let p = settings_origin(grid)
             if point.x < p.x || point.x >= p.x + SETTINGS_W || point.y < p.y || point.y >= p.y + SETTINGS_H {
                 b.edit(.Cancel)
             }
@@ -123,30 +118,9 @@ fn Board.editor_input(mut b: Board, action: Action, grid: Grid, point: Point) {
     }
 }
 
-fn settings_button(mut v: ui.View<Msg>, b: Board, w: f64) {
-    let palette = b.preview().set.palette()
-    let width = b.settings_width(w)
-    v.stack("settings", at(settings_right(w) - width, 7.0)) { mut v =>
-        let style = v.style(ui.Style {
-            bg: .Some(ui.Color.from_rgb(LABEL, if b.editor.is_some() { 0.12 } else { 0.0 })),
-            hover_bg: .Some(ui.Color.from_rgb(LABEL, 0.12)), radius: 6.0
-        })
-        v.button_box("open", "", .Fixed { pt: width.to_f32() }, .Fixed { pt: 34.0 }, style, .Settings { control: .Open })
-        v.describe_label("Settings")
-        for i in 0..4 {
-            let color = if i == 0 || i == 3 { palette.light } else { palette.dark }
-            block(mut v, "tile$i", 9.0 + (i % 2).to_f64() * 8.0, 9.0 + (i / 2).to_f64() * 8.0, 8.0, 8.0, solid(mut v, color))
-        }
-        if width > 34.0 {
-            label(mut v, "caption", 33.0, 8.0, "Settings", text_style(mut v, 13.0, ui.FACE_MEDIUM, LABEL))
-            v.decorative()
-        }
-    }
-}
-
 fn settings_panel(mut v: ui.View<Msg>, b: Board, grid: Grid, editor: Editor) {
     if editor.detached { return }
-    let p = b.settings_origin(grid)
+    let p = settings_origin(grid)
     let previews = [(ui.ImageId.none(), ui.ImageId.none()); 3]
     for set in SETS {
         previews[set.index()] = (b.images.image(Piece { side: .Black, kind: .Knight }, 44.0, set),
@@ -177,15 +151,15 @@ priv fn settings_contents(mut v: ui.View<Msg>, p: Point, editor: Editor, preview
             }
         }
         label(mut v, "play", inset, if full { 320.0 } else { 119.0 }, "Play", heading)
-        let rule = solid(mut v, 0x3B3F44)
+        let rule = solid(mut v, PANEL_HOVER)
         let prefs = [draft.coordinates, draft.hints, draft.animate, draft.sounds]
         let titles = ["Show coordinates", "Show legal moves", "Animate moves", "Move sounds"]
         for i in 0..CONTROLS.len() {
             let focused = editor.focus == i
             let control = CONTROLS[i]
             let style = ui.Style {
-                bg: .Some(ui.Color.from_rgb(0x272A2E, 1.0)),
-                radius: 6.0, hover_bg: .Some(ui.Color.from_rgb(0x41464B, 1.0)),
+                bg: .Some(ui.Color.from_rgb(PANEL_BG, 1.0)),
+                radius: 6.0, hover_bg: .Some(ui.Color.from_rgb(PANEL_HOVER, 1.0)),
                 border: if focused { .Some(ui.Color.from_rgb(ACCENT, 1.0)) } else { .None },
                 border_w: if focused { 1.5 } else { 0.0 }
             }
@@ -232,7 +206,7 @@ priv fn settings_contents(mut v: ui.View<Msg>, p: Point, editor: Editor, preview
                     if focused { v.request_a11y_focus(focus) }
                     label(mut v, "label", pad, top, titles[row], text_style(mut v, 13.0, ui.FACE_MEDIUM, LABEL))
                     v.decorative()
-                    let track = v.style(ui.Style { transition, radius: 9.0, bg: .Some(ui.Color.from_rgb(if on { ACCENT } else { 0x68727C }, 1.0)) })
+                    let track = v.style(ui.Style { transition, radius: 9.0, bg: .Some(ui.Color.from_rgb(if on { ACCENT } else { 0x686F6A }, 1.0)) })
                     let knob = v.style(ui.Style { transition, radius: 7.0, bg: .Some(ui.Color.from_rgb(if on { INK } else { LABEL }, 1.0)) })
                     let track_x = width - pad - 32.0
                     block(mut v, "track", track_x, top, 32.0, 18.0, track)
@@ -250,8 +224,8 @@ priv fn settings_contents(mut v: ui.View<Msg>, p: Point, editor: Editor, preview
                     style.hover_bg = .Some(ui.Color.from_rgb(0xFFC999, 1.0))
                     if focused { style.border = .Some(ui.Color.from_rgb(INK, 1.0)) }
                 }
-                if control == .Cancel { style.bg = .Some(ui.Color.from_rgb(0x383C41, 1.0)) }
-                style.color = .Some(ui.Color.from_rgb(if primary { INK } else if control == .Reset { 0xB6BDC5 } else { LABEL }, 1.0))
+                if control == .Cancel { style.bg = .Some(ui.Color.from_rgb(0x393D39, 1.0)) }
+                style.color = .Some(ui.Color.from_rgb(if primary { INK } else if control == .Reset { 0xBCBFB9 } else { LABEL }, 1.0))
                 style.font = ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)
                 v.stack("action$i", at(x, if full { 570.0 } else { 282.0 })) { mut v =>
                     v.button_box("action", text, .Fixed { pt: width }, .Fixed { pt: 34.0 }, v.style(style), msg)
@@ -262,6 +236,8 @@ priv fn settings_contents(mut v: ui.View<Msg>, p: Point, editor: Editor, preview
         if !full { block(mut v, "divider", 0.0, 273.0, SETTINGS_W, 1.0, rule) }
     }
 }
+
+const SETTINGS_HEIGHT: f32 = 624.0
 
 // The preferences window owns its textures. Only the board owns the draft
 // and runs commands, including the next computer timer when editing ends.
@@ -277,8 +253,8 @@ impl ui.App<Msg> for SettingsView {
     fn draw(s: SettingsView, mut v: ui.View<Msg>) {
         let title = title_height().to_f64()
         let x = (v.width().to_f64() - WIDTH.to_f64()) / 2.0
-        let y = (v.height().to_f64() - HEIGHT.to_f64() + title) / 2.0
-        let bg = solid(mut v, 0x191B1E)
+        let y = (v.height().to_f64() - SETTINGS_HEIGHT.to_f64() + title) / 2.0
+        let bg = solid(mut v, 0x1D201F)
         v.stack("settings", ui.Box { h: .Fill, style: bg }) { mut v =>
             if title > 0.0 {
                 let style = v.style(ui.Style {
@@ -288,7 +264,7 @@ impl ui.App<Msg> for SettingsView {
                 v.stack("title", at(0.0, 11.0)) { mut v =>
                     v.text_box("name", "Settings", .Fill, .Hug, style)
                 }
-                block(mut v, "line", 0.0, title - 1.0, v.width().to_f64(), 1.0, solid(mut v, 0x383D43))
+                block(mut v, "line", 0.0, title - 1.0, v.width().to_f64(), 1.0, solid(mut v, PANEL_HOVER))
             }
             settings_contents(mut v, Point { x, y }, s.editor, s.previews, s.focus, s.transition)
         }
@@ -316,7 +292,7 @@ struct SettingsWindow {
 }
 
 fn SettingsWindow.open(b: Board, editor: Editor) -> Option<SettingsWindow> needs { ui.WindowHost } {
-    let height = HEIGHT + title_height()
+    let height = SETTINGS_HEIGHT + title_height()
     let window = ui.Window.open(WIDTH, height, "Settings", .Dark, .Standard {
         min_w_pt: WIDTH, min_h_pt: height
     })

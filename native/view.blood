@@ -60,11 +60,29 @@ priv fn moving_piece(mut v: ui.View<Msg>, key: str, c: Point, size: f64, id: ui.
     }
 }
 
+// Keep the dragged image mounted through release. Only the final alignment
+// uses a spring; the pointer and the game clock never wait for it.
+priv fn drop_piece(mut v: ui.View<Msg>, ply: u64, slot: u64, c: Point, size: f64, id: ui.ImageId, held: bool) {
+    let side = size.to_f32()
+    let style = v.style(ui.Style {
+        scale: if held { 1.065 } else { 1.0 },
+        transition: if held { .Snap } else { .Curve(motion.Spring { duration: 0.110, bounce: 0.0 }) }
+    })
+    v.stack("drop$ply-$slot-${size.to_u64()}", at(c.x - size / 2.0, c.y - size / 2.0)) { mut v =>
+        v.stack("body", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, style }) { mut v =>
+            v.image("icon", ui.Size.new(side, side), id)
+            v.decorative()
+        }
+    }
+}
+
 fn army(mut v: ui.View<Msg>, b: Board, grid: Grid) {
     let lifted: Option<u64> = .None
     let rook: Option<u64> = .None
     let center = Point { x: 0.0, y: 0.0 }
     let lift: f64 = 0.0
+    let contact: f64 = 0.0
+    let drop: Option<Square> = .None
     let size = grid.side / 9.0
     let set = b.preview().set
     let t = b.progress
@@ -73,7 +91,8 @@ fn army(mut v: ui.View<Msg>, b: Board, grid: Grid) {
         lifted = .Some(square)
         center = point
         if !b.reduced && b.display.animate { lift = 1.0 }
-        if b.display.hints && grid.hit(point) is .Some(target) && b.game.position.allows(square, target) {
+        drop = grid.hit(point)
+        if b.display.hints && drop is .Some(target) && b.game.position.allows(square, target) {
             let c = grid.center(target)
             let side = grid.side / 8.0
             let cue = v.style(ui.Style {
@@ -86,7 +105,10 @@ fn army(mut v: ui.View<Msg>, b: Board, grid: Grid) {
         if t < 1.0 && !b.reduced && b.display.animate {
             lifted = .Some(m.target)
             center = travel(grid, m.origin, m.target, t)
-            lift = 3.0 * t * (1.0 - t)
+            // Contact at 72% of elapsed time, followed by a small compression.
+            let arc = (t / 0.92).min(1.0)
+            lift = 4.0 * arc * (1.0 - arc)
+            contact = ((t - 0.74) / 0.18).clamp(0.0, 1.0).min(((0.98 - t) / 0.06).max(0.0))
             if b.prior is .Some(before) {
                 if before.capture(m.origin, m.target) {
                     // En passant removes the pawn on the moving pawn's original rank.
@@ -109,6 +131,10 @@ fn army(mut v: ui.View<Msg>, b: Board, grid: Grid) {
         if lifted == .Some(i) || rook == .Some(i) { continue }
         if b.game.position.layout.cells[i] is .Some(piece) {
             let c = piece_center(grid, i)
+            if !b.reduced && b.display.animate && b.game.position.last is .Some(last) && last.target == i {
+                drop_piece(mut v, b.game.position.ply, grid.orient(i), c, size, b.images.image(piece, size, set), false)
+                continue
+            }
             image(mut v, "piece$i", c.x - size / 2.0, c.y - size / 2.0, size, b.images.image(piece, size, set))
         }
     }
@@ -122,13 +148,17 @@ fn army(mut v: ui.View<Msg>, b: Board, grid: Grid) {
     let .Some(piece) = b.game.position.layout.cells[square] else { return }
     if lift > 0.0 {
         let shadow = v.style(ui.Style {
-            bg: .Some(ui.Color.from_rgb(INK, (0.09 * lift).to_f32())), radius: (size * 0.07).to_f32(),
-            shadow_blur: (size * 0.10).to_f32(), shadow_alpha: (0.40 * lift).to_f32()
+            bg: .Some(ui.Color.from_rgb(INK, (0.075 * lift).to_f32())), radius: (size * 0.07).to_f32(),
+            shadow_blur: (size * 0.09).to_f32(), shadow_alpha: (0.32 * lift).to_f32()
         })
         block(mut v, "cast", center.x - size * 0.32, center.y + size * 0.32, size * 0.64, size * 0.13, shadow)
     }
-    center.y -= size * 0.075 * lift
-    let raised = size * (1.0 + 0.09 * lift)
+    center.y -= size * (0.08 * lift - 0.01 * contact)
+    if drop is .Some(target) && lift > 0.0 {
+        drop_piece(mut v, b.game.position.ply + 1, grid.orient(target), center, size, b.images.image(piece, size, set), true)
+        return
+    }
+    let raised = size * (1.0 + 0.065 * lift - 0.014 * contact)
     let reveal: f64 = 1.0
     if pawn is .Some(original) {
         reveal = ((t - 0.74) / 0.24).clamp(0.0, 1.0)
@@ -161,23 +191,10 @@ fn marks(mut v: ui.View<Msg>, game: Game, grid: Grid, hints: bool) {
     let s = grid.side / 576.0
     let ink = ui.Color.from_rgb(INK, 1.0)
     if game.position.last is .Some(m) {
-        let style = solid(mut v, INK)
-        let a = grid.center(m.origin)
+        let style = v.style(ui.Style { bg: .Some(ink), corners: .Capsule })
         let b = grid.center(m.target)
-        // Leave the upper-left rank and lower-right file labels uncovered.
-        let origin = grid.orient(m.origin)
-        let labeled = origin % 8 == 0 || origin / 8 == 7
-        let left = a.x - 31.0 * s
-        let right = a.x + 31.0 * s
-        let top = a.y - 31.0 * s
-        let bottom = a.y + 31.0 * s
-        let arm = 14.0 * s
-        let line = 3.0 * s
-        block(mut v, "top", if labeled { right - arm } else { left }, top, arm, line, style)
-        block(mut v, "bottom", if labeled { left } else { right - arm }, bottom - line, arm, line, style)
-        block(mut v, "left", left, if labeled { bottom - arm } else { top }, line, arm, style)
-        block(mut v, "right", right - line, if labeled { top } else { bottom - arm }, line, arm, style)
-        block(mut v, "destination", b.x - arm, b.y + 28.0 * s, 2.0 * arm, line, style)
+        let line = (3.0 * s).max(2.0)
+        block(mut v, "destination", b.x - 12.0 * s, b.y + 32.0 * s - line, 24.0 * s, line, style)
     }
     if game.selected() is .Some(origin) {
         let side = 72.0 * s
@@ -268,6 +285,14 @@ priv fn paint(mut v: ui.View<Msg>, b: Board, grid: Grid) {
             v.describe_image(square_description(b.game, i))
             if b.game.focus == .Some(i) { v.request_a11y_focus(i + 1) }
         }
+        if b.game.position.last is .Some(m) && (i == m.origin || i == m.target) {
+            let wash = if (col + row) % 2 == 0 {
+                ui.Color.from_rgb(INK, if i == m.origin { 0.12 } else { 0.17 })
+            } else {
+                ui.Color.from_rgb(LABEL, if i == m.origin { 0.20 } else { 0.27 })
+            }
+            block(mut v, "wash$i", x, y, w, h, v.style(ui.Style { bg: .Some(wash) }))
+        }
         if checked_king(b.game.position, i) { check_corner = .Some(Point { x: x + w, y }) }
         if prefs.coordinates && col == 0 {
             label(mut v, "rank$row", x + 4.0 * s, y + 2.0 * s, "${8 - i / 8}", font)
@@ -276,9 +301,19 @@ priv fn paint(mut v: ui.View<Msg>, b: Board, grid: Grid) {
             label(mut v, "file$col", x + w - 11.0 * s, y + h - 18.0 * s, file_name(i), font)
         }
     }
-    v.stack("status", at(grid.x, grid.y + grid.side)) { mut v => strip(mut v, b, grid.side) }
+    v.stack("status", at(grid.x, grid.y + grid.side)) { mut v =>
+        if b.advice is .Some(a) && b.game.panel == .Closed {
+            coaching_strip(mut v, b, a, grid.side)
+        } else { strip(mut v, b, grid.side) }
+    }
+    if b.advice is .Some(a) && b.game.panel == .Closed {
+        coaching_source(mut v, grid, a.suggestion.origin)
+    }
     marks(mut v, b.game, grid, prefs.hints)
     army(mut v, b, grid)
+    if b.advice is .Some(a) && b.game.panel == .Closed && !(b.game.gesture is .Dragging { .. }) {
+        coaching_arrow(mut v, grid, a.suggestion)
+    }
     if check_corner is .Some(corner) { check_badge(mut v, corner, grid.side / 8.0) }
     if b.game.panel != .Closed {
         let reveal = v.style(ui.Style { fade_enter: !b.reduced, transition: tool_transition(b) })
@@ -329,7 +364,7 @@ impl ui.App<Msg> for Board {
         let grid = Grid.fit(width.to_f64(), v.height().to_f64() - title_inset, b.scale)
         grid.flipped = b.flipped()
         grid.y += title_inset
-        let bg = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x191B1E, 1.0)) })
+        let bg = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x191B1A, 1.0)) })
         v.stack("board", ui.Box { h: .Fill, style: bg }) { mut v =>
             if title_inset > 0.0 {
                 let title = v.style(ui.Style {

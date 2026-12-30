@@ -138,7 +138,7 @@ priv fn computer_finish(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mu
     assert board.game.position.notation() == "1... b1=N#"
     assert board.game.position.outcome == .Won { side: .Black, reason: .Mate }
     snapshot(mut window, mut scene, board, "build/computer-mate.png")
-    click(mut scene, mut board, 526.0, 600.0)
+    click(mut scene, mut board, 410.0, 648.0)
     assert board.game.position.ply == 0
     assert board.game.mode == .Computer
 }
@@ -154,7 +154,7 @@ priv fn computer_black(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut
     }
     assert board.game.level == .Easy
     scene.input(mut board, .Key { key: .Char { ch: 'p' } })
-    for key in [ui.KeyIn.Up, .Up, .Enter] {
+    for key in [ui.KeyIn.Up, .Up, .Up, .Enter] {
         scene.input(mut board, .Key { key })
     }
     assert board.game.human == .Black
@@ -178,28 +178,28 @@ priv fn two_players(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut bo
     needs { ui.WindowHost, std.sys.Stdio } {
     board.reduced = false
     let _ = scene.step_host(board, mut window)
-    click(mut scene, mut board, 320.0, 600.0)
+    click(mut scene, mut board, 440.0, 648.0)
     assert board.editor.is_some()
     scene.input(mut board, .Key { key: .Right })
     assert board.preview().set == .Prism
     settle_tool(mut window, mut scene, mut board)
     snapshot(mut window, mut scene, board, "build/settings.png")
-    click(mut scene, mut board, 421.0, 320.0)
+    click(mut scene, mut board, 504.0, 315.0)
     assert board.preview().set == .Atelier
     snapshot(mut window, mut scene, board, "build/atelier.png")
-    click(mut scene, mut board, 445.0, 413.0)
+    click(mut scene, mut board, 445.0, 401.0)
     assert !board.preview().coordinates
     settle_tool(mut window, mut scene, mut board)
-    click(mut scene, mut board, 445.0, 413.0)
-    click(mut scene, mut board, 434.0, 538.0)
+    click(mut scene, mut board, 445.0, 401.0)
+    click(mut scene, mut board, 517.0, 539.0)
     assert board.display.set == .Atelier
     board.reduced = true
     snapshot(mut window, mut scene, board, "build/atelier-board.png")
     scene.input(mut board, .Key { key: .Char { ch: ',' }, mods: ui.Mods { cmd: true } })
     assert board.editor.is_some()
     let _ = scene.step_host(board, mut window)
-    click(mut scene, mut board, 220.0, 538.0)
-    click(mut scene, mut board, 434.0, 538.0)
+    click(mut scene, mut board, 318.0, 539.0)
+    click(mut scene, mut board, 517.0, 539.0)
     assert board.display == rook.Display {}
     let _ = scene.step_host(board, mut window)
     click(mut scene, mut board, 500.0, 600.0)
@@ -211,7 +211,7 @@ priv fn two_players(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut bo
     assert board.game.panel == .Closed
     resize(mut window, mut scene, mut board, rook.MIN_WIDTH, rook.MIN_HEIGHT)
     snapshot(mut window, mut scene, board, "build/computer-minimum.png")
-    click(mut scene, mut board, 230.0, 376.0)
+    click(mut scene, mut board, 278.0, 424.0)
     assert board.editor.is_some()
     scene.input(mut board, .Key { key: .Right })
     snapshot(mut window, mut scene, board, "build/settings-minimum.png")
@@ -266,7 +266,10 @@ priv fn settle_tool(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut bo
 priv fn study(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: rook.Board) needs { ui.WindowHost } {
     board.reduced = true
     let original = board.game.record()
-    click(mut scene, mut board, 204.0, 600.0)
+    click(mut scene, mut board, 288.0, 600.0)
+    assert board.review.is_some()
+    let _ = scene.step_host(board, mut window)
+    click(mut scene, mut board, 540.0, 652.0)
     assert board.shelf == .Moves
     snapshot(mut window, mut scene, board, "build/moves.png")
     scene.input(mut board, .Key { key: .Left })
@@ -278,13 +281,14 @@ priv fn study(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: r
     click(mut scene, mut board, 396.0, 396.0)
     assert board.game.position.notation() == "2. Nf3"
     snapshot(mut window, mut scene, board, "build/variation.png")
-    click(mut scene, mut board, 452.0, 600.0)
+    click(mut scene, mut board, 410.0, 600.0)
     assert board.game.mode == .Computer && board.game.human == .Black
     snapshot(mut window, mut scene, board, "build/practice.png")
     click(mut scene, mut board, 532.0, 600.0)
     assert board.game.record() == original && board.review.is_none()
-    scene.input(mut board, .Key { key: .Char { ch: 'h' } })
-    assert board.shelf == .Advice && board.advice.is_some()
+    let _ = scene.step_host(board, mut window)
+    click(mut scene, mut board, 130.0, 648.0)
+    assert board.game.panel == .Closed && board.advice.is_some()
     snapshot(mut window, mut scene, board, "build/hint.png")
     scene.input(mut board, .Key { key: .Escape })
     for i in 0..4 {
@@ -340,7 +344,7 @@ priv fn study(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: r
 priv fn rules(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: rook.Board) needs { ui.WindowHost } {
     let title = rook.title_height()
     board.reduced = true
-    click(mut scene, mut board, 392.0, 600.0)
+    click(mut scene, mut board, 530.0, 648.0)
     assert board.game.panel == .More
     snapshot(mut window, mut scene, board, "build/more.png")
     scene.input(mut board, .Key { key: .Escape })
@@ -376,25 +380,33 @@ priv fn rules(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: r
     click(mut scene, mut board, 540.0, 324.0)
     assert board.game.position.notation() == "2... Qh4#"
     snapshot(mut window, mut scene, board, "build/mate.png")
-    click(mut scene, mut board, 330.0, 600.0)
+    assert board.insight.is_some()
+    click(mut scene, mut board, 120.0, 648.0)
     assert board.review.is_some()
-    let _ = scene.step_host(board, mut window)
-    click(mut scene, mut board, 452.0, 600.0)
-    assert board.shelf == .Advice && board.advice.is_some()
+    assert board.game.panel == .Closed && board.advice.is_some()
     snapshot(mut window, mut scene, board, "build/turning-point.png")
-    scene.input(mut board, .Key { key: .Enter })
-    assert board.game.position.ply < 4
+    assert board.game.position.ply == 3
+    scene.input(mut board, .Key { key: .Escape })
+    assert board.advice.is_none() && board.review.is_some()
+    scene.input(mut board, .Key { key: .Char { ch: 'h' } })
+    assert board.advice.is_some()
+    let _ = scene.step_host(board, mut window)
+    click(mut scene, mut board, 252.0, 36.0)
+    click(mut scene, mut board, 540.0, 324.0)
+    assert board.variation.is_some() && board.advice.is_none()
+    assert board.game.position.notation() == "2... Qh4#"
+    snapshot(mut window, mut scene, board, "build/variation-mate.png")
     scene.input(mut board, .Key { key: .Escape })
     assert board.review.is_none() && board.game.position.ply == 4
     let _ = scene.step_host(board, mut window)
-    click(mut scene, mut board, 526.0, 600.0)
+    click(mut scene, mut board, 410.0, 648.0)
     assert board.game.position.ply == 0
     for pair in [(62u64, 45u64), (6, 21), (45, 62), (21, 6), (62, 45), (6, 21), (45, 62)] {
         assert board.game.position.play(pair.0, pair.1)
     }
     scene.invalidate()
     let _ = scene.step_host(board, mut window)
-    click(mut scene, mut board, 392.0, 600.0)
+    click(mut scene, mut board, 530.0, 648.0)
     assert board.game.panel == .More
     snapshot(mut window, mut scene, board, "build/claim.png")
     click(mut scene, mut board, 392.0, 425.0)
@@ -412,7 +424,7 @@ priv fn continue_game(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut 
     board.pending_resume = .Some(move saved)
     scene.invalidate()
     let _ = scene.step_host(board, mut window)
-    click(mut scene, mut board, 392.0, 600.0)
+    click(mut scene, mut board, 530.0, 648.0)
     assert board.game.panel == .More
     assert board.game.resume_available
     snapshot(mut window, mut scene, board, "build/continue.png")

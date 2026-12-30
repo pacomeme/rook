@@ -35,6 +35,7 @@ struct Board {
     tool_cursor: u64 = 0
     quick: Option<u64> = .None
     advice: Option<Advice> = .None
+    insight: Option<Advice> = .None
     analyzing: bool = false
     notice: str = ""
     recent: Vec<Recent> = []
@@ -56,8 +57,15 @@ fn Board.can_continue(b: Board) -> bool {
 }
 
 fn Board.menu_message(b: Board, msg: Msg) -> Msg {
+    if b.review.is_some() {
+        if msg is .Choose { command: .More } || msg is .Choose { command: .Options } {
+            return .Tool { tool: .Tools }
+        }
+        if b.game.panel == .ConfirmNew && b.game.cursor == 1 && msg is .Input { action: .Confirm, .. } {
+            return .Choose { command: .Restart }
+        }
+    }
     if b.editor.is_some() { return msg }
-    if b.review.is_some() && msg is .Choose { command: .More } { return .Tool { tool: .Tools } }
     if msg is .Input { action, .. } {
         if b.study_key(action) is .Some(tool) { return .Tool { tool } }
     }
@@ -103,8 +111,10 @@ fn Board.update_realtime(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>) -> Msg 
 fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_ns: u64,
     advance: |mut Search, u64| -> bool) {
     let now = now_ns.to_f64() / 1000000000.0
+    let random_side: Side = if (now_ns / 1000000) % 2 == 0 { .White } else { .Black }
     let previous = b.game.glide
     let previous_ply = b.game.position.ply
+    let was_playing = b.game.position.outcome == .Playing
     let layout = b.game.position.layout.clone()
     let old_human = b.game.human
     let promoting = b.game.panel is .Promotion { .. }
@@ -122,15 +132,25 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
             else if b.shelf != .Closed || b.quick.is_some() {
                 if action == .Down || action == .Cancel { b.dismiss() }
             }
-            else { b.game.input(action, grid, point, now) }
+            else { b.game.input(action, grid, point, now, random_side) }
         }
         .Choose { command } => {
             if b.editor.is_some() { b.edit(.Cancel) }
             b.close_shelf()
-            if b.review.is_some() && (command == .New || command == .Options) {
-                b.leave_review()
+            if b.review.is_some() && command == .New {
+                // The displayed position may be ply zero or a finished trial.
+                // Leave both lines intact until the player confirms.
+                b.game.open_panel(.ConfirmNew)
+            } else {
+                if b.review.is_some() && command == .Restart && b.game.panel == .ConfirmNew {
+                    b.leave_review()
+                    b.game.open_panel(.ConfirmNew)
+                    b.game_id = 0
+                    b.dirty_document = true
+                    b.rotated = false
+                }
+                b.game.command(command, random_side)
             }
-            b.game.command(command)
         }
         .Continue => {
             if !b.can_continue() { return }
@@ -160,6 +180,16 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
                     b.schedule_think(mut cmds)
                 }
             }
+        }
+    }
+    if b.game.position.ply != previous_ply && !(msg is .Tool { tool: .Analyze }) {
+        b.advice = .None
+    }
+    if b.review.is_none() {
+        if b.game.position.outcome == .Playing {
+            b.insight = .None
+        } else if was_playing || msg is .Tool { tool: .Open { .. } } {
+            b.insight = b.game.position.turning_point()
         }
     }
     if old_human != b.game.human && b.review.is_none() && !(msg is .Tool { tool: .Return }) {

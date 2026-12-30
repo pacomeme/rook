@@ -8,6 +8,21 @@ import { createHistory, createStudy } from '../site/study.mjs';
 const bytes = readFileSync('build/rook.wasm');
 const mate = '1. f3 e5 2. g4 Qh4# 0-1';
 
+test('coach arrows identify a playable move in the exact position shown', async t => {
+  const { game, study } = await tab(t);
+  const hint = game.advice(false);
+  assert.ok(game.state().legal.some(([a, b]) => a === hint.from && b === hint.to));
+  assert.ok(game.importPgn(mate));
+  const result = game.record();
+  const tactic = game.advice(true);
+  assert.deepEqual([tactic.ply, tactic.from, tactic.to], [3, 3, 39]);
+  assert.ok(study.seek(tactic.ply));
+  assert.ok(game.move(tactic.from, tactic.to));
+  assert.ok(game.state().over);
+  assert.ok(study.leave());
+  assert.equal(game.record(), result);
+});
+
 async function tab(t) {
   const game = await createEngine(bytes);
   t.after(() => game.dispose());

@@ -3,7 +3,7 @@
 
 :root {
   color-scheme: dark;
-  background: #191b1e;
+  background: #191b1a;
   color: #fffcf4;
   font: 81.25%/1.385 system-ui, sans-serif;
 }
@@ -18,12 +18,12 @@ body {
   place-items: center;
   background:
     radial-gradient(ellipse at 28% 0%, #ffb57714, transparent 52%),
-    radial-gradient(ellipse at 70% 68%, #79889118, transparent 64%),
-    #101316;
+    radial-gradient(ellipse at 70% 68%, #81908f18, transparent 64%),
+    #111312;
 }
 main {
   container: game-window / inline-size;
-  width: min(100vw, 576px, max(352px, 100svh - 176px));
+  width: min(100vw, 576px, max(352px, 100svh - 224px));
   padding-block: 8px;
 }
 header, footer, h1, .tool {
@@ -65,11 +65,17 @@ h1 svg { width: 24px; height: 26px; }
   stroke-width: 1.8;
 }
 #expand { margin-right: -6px; }
-.tool:hover { color: #fffcf4; background: #272a2e; }
+.tool:hover { color: #fffcf4; background: #292c2a; }
 .tool:focus-visible, dialog a:focus-visible { outline: 2px solid #ffb577; outline-offset: 1px; }
 .tool:disabled { color: #b6bdc5; cursor: default; }
 #game { position: relative; }
-#strip { min-height: 48px; }
+#strip { min-height: 96px; }
+#strip.study { min-height: 48px; }
+#strip.study .controls { display: none; }
+#strip .bar.over { grid-template-columns: 1fr auto auto; }
+#strip .bar.over .turn img { display: none; }
+#strip .bar.over + .controls { grid-template-columns: repeat(4, 1fr); }
+#strip .bar.over + .controls .hint { display: none; }
 .rail {
   display: flex;
   flex-wrap: wrap;
@@ -80,18 +86,67 @@ h1 svg { width: 24px; height: 26px; }
   padding: 6px 10px;
 }
 .rail .tool { min-height: 34px; }
+#review .tool { gap: 0; }
+#review .tool span { white-space: pre; }
+#game:has(#advice:not([hidden])) #review,
+#review[hidden] + #advice [data-action="return"] { display: none; }
 .rail .tool:enabled:hover { background: #ffffff14; }
 .rail .primary { margin-left: auto; }
 .tool.primary { background: #ffb577; color: #101316; }
 .tool.primary:enabled:hover { background: #ffca9d; }
 .rail strong { color: #ffb577; padding-inline: 4px; font-weight: 600; }
-.steps { display: flex; align-items: center; gap: 4px; }
-.steps .tool, [data-action="dismiss"], dialog form button:only-child { font-size: 18px; }
-#progress { color: #b6bdc5; font-variant-numeric: tabular-nums; }
+.steps { width: 100%; display: flex; align-items: center; gap: 2px; }
+.steps .tool { padding-inline: 4px; }
+.steps .tool:disabled { opacity: .4; }
+#scrub {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  cursor: ew-resize;
+  margin: 0 8px;
+  appearance: none;
+  accent-color: #ffb577;
+  background: linear-gradient(to right, #ffb577 var(--played), #fffcf440 var(--played)) center / 100% 3px no-repeat;
+}
+#scrub::-webkit-slider-thumb {
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  background: #ffb577;
+  border-radius: 50%;
+}
+#scrub::-moz-range-thumb { background: #ffb577; border: 0; }
+#scrub:focus-visible { outline: 2px solid #ffb577; outline-offset: 1px; }
+#ribbon {
+  list-style: none;
+  display: flex;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  position: relative;
+}
+#ribbon button {
+  white-space: nowrap;
+  border: 0;
+  min-height: 32px;
+  padding: 0 10px;
+  font: 1rem/1.3 ui-monospace, Menlo, monospace;
+  background: transparent;
+  color: #bcbfb9;
+  cursor: pointer;
+}
+#ribbon button:hover { color: #fffcf4; }
+#ribbon button:focus-visible { outline: 2px solid #ffb577; outline-offset: -2px; }
+#ribbon [aria-current] { color: #fffcf4; box-shadow: inset 0 -2px #ffb577; }
+#progress { color: #bcbfb9; font-variant-numeric: tabular-nums; margin-right: auto; }
+#insight { color: #e3dfd2; padding: 4px 8px; width: 100%; text-wrap: pretty; }
+[data-action="dismiss"], dialog form button:only-child { font-size: 18px; }
 #advice { padding-block: 10px; }
 #advice div { flex: 1 1 160px; padding-inline: 4px; line-height: 1.5; }
 #advice strong { display: block; padding: 0; }
-#advice span { color: #d1d7db; }
+#advice span { color: #e3dfd2; }
 @container game-window (width < 460px) {
   #games span { display: none; }
   .rail { padding-inline: 6px; gap: 2px; }
@@ -102,6 +157,10 @@ h1 svg { width: 24px; height: 26px; }
   header #new svg, footer #help svg { display: none; }
   header h1 { font-size: 18px; }
   header h1 svg { width: 18px; }
+}
+@container game-window (width < 385px) {
+  #review .tool span { display: none; }
+  #review .tool { padding-inline: 5px; }
 }
 footer {
   color: #b6bdc5;
@@ -130,7 +189,7 @@ dialog {
   max-height: calc(100svh - 24px);
   padding: 20px;
   color: #fffcf4;
-  background: #272a2e;
+  background: #292c2a;
   border: 0;
   box-shadow: 0 10px 36px #0006;
   border-radius: 10px;
@@ -217,28 +276,28 @@ kbd { font: 12px ui-monospace, Menlo, monospace; color: #fffcf4; }
   footer { margin-inline: 4px; }
 }
 @media (max-height: 560px) {
-  main { width: min(100vw, max(280px, 100svh - 96px)); padding: 0; }
+  main { width: min(100vw, max(280px, 100svh - 144px)); padding: 0; }
   header, footer { height: 48px; }
 }
 @media (display-mode: fullscreen) {
-  main { width: min(100vw, max(280px, 100svh - 96px)); padding: 0; }
+  main { width: min(100vw, max(280px, 100svh - 144px)); padding: 0; }
   header { height: 48px; padding-inline: 12px; }
   footer { display: none; }
 }
 @media (max-height: 375px) {
-  main { width: min(100vw, max(260px, 100svh - 80px)); }
+  main { width: min(100vw, max(260px, 100svh - 128px)); }
   header { height: 32px; }
   h1 { font-size: 18px; }
   h1 svg { width: 18px; height: 20px; }
 }
 @media (display-mode: fullscreen), (max-height: 560px) {
-  body > main:has(:is(#review, #finish):not([hidden])) { width: min(100vw, max(260px, 100svh - 182px)); }
+  body > main:has(:is(#review, #finish):not([hidden])) { width: min(100vw, max(260px, 100svh - 226px)); }
 }
 @media (max-height: 560px) and (min-width: 560px) and (orientation: landscape) {
   body > main:has(:is(#review, #finish):not([hidden])) { width: min(100vw, 100svh + 50px); }
   :is(body > main, #play:target) #game:has(:is(#review, #finish):not([hidden])) {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 146px;
+    grid-template-columns: minmax(0, 1fr) 198px;
   }
   #board, #strip { grid-column: 1; }
   :is(#finish, #review) {
@@ -251,5 +310,13 @@ kbd { font: 12px ui-monospace, Menlo, monospace; color: #fffcf4; }
     border-left: 1px solid #ffffff1f;
   }
   .rail .primary { margin-left: 0; }
+  .steps { flex-wrap: wrap; justify-content: center; }
+  #scrub { order: 1; flex-basis: 100%; }
+  #progress { margin-right: 0; }
   #advice { grid-column: 1 / -1; }
+  #game:has(#review:not([hidden])) #advice {
+    grid-area: 1 / 2 / 3;
+    align-content: center;
+    border-top: 0;
+  }
 }

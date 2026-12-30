@@ -1,16 +1,23 @@
 namespace rook
 
+@derive(Copy, Eq)
+enum StudyFace { Text, Notation, Transport }
+
 // All study controls use the same 32-point target and keyboard focus treatment.
 fn study_button(mut v: ui.View<Msg>, key: str, x: f64, y: f64, width: f64, text: str, tool: Tool,
-    focus: u64 = 0, primary: bool = false, name: str = "") {
-    let color = if primary { INK } else { LABEL }
+    focus: u64 = 0, primary: bool = false, name: str = "", face: StudyFace = .Text) {
+    let color = if primary { INK } else if face == .Notation { 0xBCBFB9 } else { LABEL }
     let style = v.style(ui.Style {
-        bg: .Some(ui.Color.from_rgb(if primary { ACCENT } else if focus > 0 { 0x41464B } else { 0x34383D }, 1.0)),
-        hover_bg: .Some(ui.Color.from_rgb(if primary { 0xFFC999 } else { 0x494E53 }, 1.0)),
-        color: .Some(ui.Color.from_rgb(color, 1.0)), radius: 6.0,
-        border: if focus > 0 { .Some(ui.Color.from_rgb(ACCENT, 1.0)) } else { .None },
+        bg: .Some(if primary { ui.Color.from_rgb(ACCENT, 1.0) } else { ui.Color.from_rgb(LABEL, if focus > 0 { 0.08 } else { 0.0 }) }),
+        hover_bg: .Some(if primary { ui.Color.from_rgb(0xFFC999, 1.0) } else { ui.Color.from_rgb(LABEL, 0.10) }),
+        color: .Some(ui.Color.from_rgb(color, 1.0)), radius: 5.0,
+        border: if focus > 0 { .Some(ui.Color.from_rgb(if primary { LABEL } else { ACCENT }, 1.0)) } else { .None },
         border_w: if focus > 0 { 1.0 } else { 0.0 },
-        font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)
+        font: match face {
+            .Text => ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)
+            .Notation => ui.Font.aligned(13.0, ui.FACE_MONO, .Center)
+            .Transport => ui.Font.aligned(20.0, ui.FACE_MEDIUM, .Center)
+        }
     })
     v.stack(key, at(x, y)) { mut v =>
         v.button_box("action", text, .Fixed { pt: width.to_f32() }, .Fixed { pt: 32.0 }, style, .Tool { tool })
@@ -19,28 +26,8 @@ fn study_button(mut v: ui.View<Msg>, key: str, x: f64, y: f64, width: f64, text:
     }
 }
 
-fn review_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
-    block(mut v, "strip", 0.0, 0.0, w, STRIP, solid(mut v, b.preview().set.palette().strip))
-    let p = b.game.position
-    let end = b.line().position.ply
-    let prev = std.num.min(p.ply.saturating_sub(1), end)
-    let next = std.num.min(p.ply + 1, end)
-    let caption = if b.game.bot_turn() { "Thinking…" } else if p.ply == 0 { "Start" } else { p.notation() }
-    study_button(mut v, "previous", 8.0, 8.0, 32.0, "←", .Seek { ply: prev }, 0, false, "Previous move")
-    study_button(mut v, "next", 44.0, 8.0, 32.0, "→", .Seek { ply: next }, 0, false, "Next move")
-    let wide = w >= 460.0
-    if wide {
-        let line = if b.game.mode == .Computer { "Practice" } else if b.variation.is_some() { "Variation" } else { "Review" }
-        label(mut v, "mode", 90.0, 15.0, line, text_style(mut v, 13.0, ui.FACE_SEMIBOLD, ACCENT))
-    }
-    let x = if wide { 164.0f64 } else { 80.0f64 }
-    study_button(mut v, "notation", x, 8.0, w - x - 174.0, caption, .Moves, 0, false, "Review moves: $caption")
-    if p.outcome == .Playing && b.game.mode == .Local {
-        study_button(mut v, "practice", w - 168.0, 8.0, 84.0, "Play Rook", .Practice)
-    } else {
-        study_button(mut v, "analysis", w - 168.0, 8.0, 84.0, "Analyze", .Analyze)
-    }
-    study_button(mut v, "return", w - 78.0, 8.0, 70.0, "Return", .Return, 0, true, "Return to game")
+fn study_rule(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(ui.Color.from_rgb(LABEL, 0.14)) })
 }
 
 priv fn Board.study_focus(b: Board, index: u64) -> u64 {
@@ -97,6 +84,11 @@ fn history_rows(mut v: ui.View<Msg>, b: Board, images: Pieces, start: u64, count
     }
 }
 
+// Page in White/Black pairs, reserving the empty White cell for a Black start.
+fn Position.sheet_indent(p: Position) -> u64 {
+    if p.ply > 0 && p.scoresheet[0].contains("...") { 1 } else { 0 }
+}
+
 priv fn move_rows(mut v: ui.View<Msg>, b: Board, start: u64) {
     let p = b.line().position
     if b.variation.is_some() {
@@ -105,50 +97,42 @@ priv fn move_rows(mut v: ui.View<Msg>, b: Board, start: u64) {
         study_button(mut v, "initial", 12.0, 52.0, 144.0, "Start position", .Seek { ply: 0 }, b.study_focus(0))
     }
     study_button(mut v, "analysis", 164.0, 52.0, 144.0, "Turning point", .Analyze)
-    for i in start..std.num.min(p.ply, start + 12) {
-        let x = 12.0 + (i % 2).to_f64() * 152.0
-        let y = 94.0 + ((i - start) / 2).to_f64() * 37.0
-        study_button(mut v, "move$i", x, y, 144.0, p.scoresheet[i], .Seek { ply: i + 1 }, b.study_focus(i + 1))
+    let indent = p.sheet_indent()
+    let rule = study_rule(mut v)
+    block(mut v, "divider", 160.0, 60.0, 1.0, 16.0, rule)
+    for slot in std.num.max(start, indent)..std.num.min(p.ply + indent, start + 12) {
+        let i = slot - indent
+        let x = 76.0 + (slot % 2).to_f64() * 118.0
+        let y = 94.0 + ((slot - start) / 2).to_f64() * 37.0
+        let entry = p.scoresheet[i].clone()
+        let parts = entry.split(" ")
+        if slot % 2 == 0 || i == 0 {
+            block(mut v, "rule$i", 16.0, y - 3.0, 288.0, 1.0, rule)
+            label(mut v, "number$i", 16.0, y + 8.0, parts[0].replace("...", "."),
+                text_style(mut v, 12.0, ui.FACE_MONO, 0xBCBFB9))
+        }
+        let current = i + 1 == b.game.position.ply
+        study_button(mut v, "move$i", x, y, 114.0, parts[1], .Seek { ply: i + 1 }, b.study_focus(i + 1),
+            current, if current { "Current move: $entry" } else { entry }, .Notation)
     }
     if p.ply == 0 {
-        label(mut v, "empty", 16.0, 104.0, "No moves yet.", text_style(mut v, 13.0, ui.FACE_MEDIUM, 0xB6BDC5))
-    }
-}
-
-priv fn coach_card(mut v: ui.View<Msg>, b: Board) {
-    if b.advice is .Some(a) {
-        label(mut v, "headline", 16.0, 56.0, a.title, text_style(mut v, 17.0, ui.FACE_SEMIBOLD, LABEL), true)
-        v.stack("explanation", at(16.0, 86.0)) { mut v =>
-            v.text_box("message", a.detail, .Fixed { pt: 288.0 }, .Hug, text_style(mut v, 13.0, ui.FACE_MEDIUM, 0xCFD5D4))
-            v.describe_live_polite()
-        }
-        let source = b.line().position
-        if b.analyzing && a.ply < source.ply {
-            study_button(mut v, "retry", 16.0, 154.0, 288.0, "Try again before ${source.scoresheet[a.ply]}",
-                .Seek { ply: a.ply }, b.game.panel_focus, true)
-        } else {
-            study_button(mut v, "done", 16.0, 154.0, 288.0, "Back to board", .Dismiss, b.game.panel_focus)
-        }
-    } else {
-        let message = if b.analyzing { "No clear tactic found." } else { "Step back to a playable position." }
-        label(mut v, "empty", 16.0, 62.0, message, text_style(mut v, 14.0, ui.FACE_MEDIUM, LABEL), true)
+        label(mut v, "empty", 16.0, 104.0, "No moves yet.", text_style(mut v, 13.0, ui.FACE_MEDIUM, 0xBCBFB9))
     }
 }
 
 fn study_panel(mut v: ui.View<Msg>, b: Board, grid: Grid) {
     let title = match b.shelf {
-        .Moves => "Moves"
+        .Moves => "Scoresheet"
         .Tools => "Board tools"
         .History => if b.partial_history { "Some games unreadable" } else { "Recent games" }
-        .Advice => if b.analyzing { "Turning point" } else { "Hint" }
         .Closed => return
     }
     let height: f64 = match b.shelf {
         .Tools => 224.0
-        .Advice => if b.advice.is_some() { 202.0 } else { 102.0 }
         .History => if b.recent.is_empty() { 106.0 } else { 58.0 + std.num.min(3, b.recent.len()).to_f64() * 86.0 }
         .Moves => {
-            let rows = std.num.min(6, (b.line().position.ply + 1) / 2)
+            let p = b.line().position
+            let rows = std.num.min(6, (p.ply + p.sheet_indent() + 1) / 2)
             if rows == 0 { 140.0 } else { 102.0 + rows.to_f64() * 37.0 }
         }
         .Closed => return
@@ -162,21 +146,21 @@ fn study_panel(mut v: ui.View<Msg>, b: Board, grid: Grid) {
         let moves = b.shelf == .Moves
         let page: u64 = if moves { 12 } else { 3 }
         let offset: u64 = if moves { 1 } else { 0 }
-        let start = b.tool_cursor.saturating_sub(offset) / page * page
+        let indent = if moves { b.line().position.sheet_indent() } else { 0u64 }
+        let start = (b.tool_cursor + indent).saturating_sub(offset) / page * page
         if moves || b.shelf == .History {
             if start > 0 {
                 study_button(mut v, "previous", 198.0, 9.0, 32.0, "←",
-                    .Focus { index: start + offset - 1 }, 0, false, "Previous page")
+                    .Focus { index: start + offset - indent - 1 }, 0, false, "Previous page")
             }
-            if start + page + offset < b.study_count() {
+            if start + page + offset - indent < b.study_count() {
                 study_button(mut v, "next", 236.0, 9.0, 32.0, "→",
-                    .Focus { index: start + page + offset }, 0, false, "Next page")
+                    .Focus { index: start + page + offset - indent }, 0, false, "Next page")
             }
         }
         match b.shelf {
             .Moves => move_rows(mut v, b, start)
             .History => history_rows(mut v, b, b.images, start, 3)
-            .Advice => coach_card(mut v, b)
             .Tools => for i in 0..STUDY_TOOLS.len() {
                 let tool = STUDY_TOOLS[i]
                 study_button(mut v, "tool$i", 12.0 + (i % 2).to_f64() * 152.0, 54.0 + (i / 2).to_f64() * 41.0,
