@@ -46,13 +46,13 @@
         </svg>
         How to play
       </button>
-      <a class="tool" id="save" href="" download="Rook.html" title="Save Rook as a single HTML file. Open it in a browser to play offline.">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
-        Save for offline play
-      </a>
+      <button class="tool" id="download" aria-haspopup="dialog" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path id="download-icon" d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
+        Download Rook
+      </button>
     </footer>
   </main>
-  <dialog aria-labelledby="help-title">
+  <dialog id="instructions" aria-labelledby="help-title">
     <form method="dialog">
       <button class="tool" aria-label="Close" autofocus>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
@@ -72,6 +72,23 @@
     </dl>
     <p>Rook’s chess engine runs on this device. Each time you open the page, you start a fresh game.</p>
     <a href="https://blood-lang.org/" target="_blank" rel="noopener noreferrer">Written in Blood ↗</a>
+  </dialog>
+  <dialog id="downloads" aria-labelledby="download-title">
+    <form method="dialog">
+      <button class="tool" aria-label="Close" autofocus>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+    </form>
+    <h2 id="download-title">Download Rook</h2>
+    <section id="offline">
+      <h3>Offline play · All platforms</h3>
+      <p id="availability">Desktop apps aren’t available yet.</p>
+      <p>Open Rook.html in your browser to play offline. Each time you open it, you start a new game.</p>
+      <a class="tool" id="save" href="" download="Rook.html">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#download-icon"/></svg>
+        Download Rook.html
+      </a>
+    </section>
   </dialog>
   <script>/* script */</script>
 </body>

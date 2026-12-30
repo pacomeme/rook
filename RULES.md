@@ -49,7 +49,7 @@ FIDE asks whether **any** legal continuation could lead to mate, even with coope
 
 ## Share the browser game
 
-Send `build/Rook.html` to a tester, or serve `build/site/` on a static host. Both contain the same standalone page. Open it in a browser with JavaScript and WebAssembly enabled. **Save for offline play** downloads the game from the hosted page. Reopening the file starts a fresh game.
+Send `build/Rook.html` to a tester, or serve `build/site/` on a static host. Both contain the same standalone page. On the hosted page, choose **Download Rook → Download Rook.html**. Open the saved file in a browser with JavaScript and WebAssembly enabled to play offline. Each time you open it, you start a fresh game.
 
 To build and test the page, use the development shell described below:
 

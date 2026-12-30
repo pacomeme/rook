@@ -2,13 +2,73 @@ import wasm from './rook.wasm';
 import { createEngine } from './engine.mjs';
 import { createBoard } from './board.mjs';
 import { createStrip } from './strip.mjs';
+import { downloads } from './downloads.mjs';
 
-const help = document.querySelector('dialog');
+const help = document.querySelector('#instructions');
+const download = document.querySelector('#download');
+const downloadDialog = document.querySelector('#downloads');
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const preferences = { hints: true, coordinates: true, animate: true };
 const announcement = document.querySelector('#announce');
 const restart = document.querySelector('#new');
 const instructions = document.querySelector('#help');
+
+function desktopPlatform() {
+  const { userAgentData, userAgent, maxTouchPoints } = navigator;
+  if (userAgentData?.mobile || /Android|Mobile|iPhone|iPad|\bCrOS\b/i.test(userAgent)) return;
+  const os = userAgentData?.platform || userAgent;
+  if (/^Windows$|Windows NT/.test(os)) return 'windows';
+  // iPadOS can send a desktop Mac user agent.
+  if (/macOS|Macintosh/.test(os) && maxTouchPoints < 2) return 'macos';
+  if (/Linux/.test(os)) return 'linux';
+}
+
+function releaseLink(name, { platform, format, arch, url, bytes, version }) {
+  const link = document.createElement('a');
+  link.className = 'tool release';
+  link.href = url;
+  // Cross-origin hosts control whether a file downloads or opens in a tab.
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  const kind = { exe: 'Installer', zip: 'Portable', deb: 'Debian package', AppImage: 'Portable' };
+  const label = platform === 'macos'
+    ? `${arch === 'arm64' ? 'Apple silicon' : 'Intel'} · .${format}`
+    : `${kind[format]} · ${arch} · .${format}`;
+  const size = bytes < 1e6 ? `${Math.ceil(bytes / 1000)} KB` : `${(bytes / 1e6).toFixed(1)} MB`;
+  const details = document.createElement('span');
+  details.textContent = `${version} · ${size}`;
+  link.setAttribute('aria-label', `Download Rook for ${name}, ${label}, ${details.textContent}`);
+  link.append(label, details, document.querySelector('#save svg').cloneNode(true));
+  return link;
+}
+
+function prepareDownloads() {
+  const current = desktopPlatform();
+  const offline = document.querySelector('#offline');
+  document.querySelector('#availability').hidden = downloads.length > 0;
+  for (const [platform, name] of Object.entries({ macos: 'macOS 15+', windows: 'Windows', linux: 'Linux' })) {
+    const releases = downloads.filter(file => file.platform === platform);
+    if (!releases.length) continue;
+    if (platform === 'windows') releases.sort((a, b) => Number(b.format === 'exe') - Number(a.format === 'exe'));
+    const section = document.createElement('section');
+    const title = document.createElement('h3');
+    title.textContent = platform === current ? `${name} · Your platform` : name;
+    section.append(title, ...releases.map(file => releaseLink(name, file)));
+    if (platform === current) offline.before(section);
+    else downloadDialog.append(section);
+  }
+  download.hidden = false;
+}
+
+function connectDialog(button, dialog) {
+  button.addEventListener('click', () => dialog.showModal());
+  dialog.addEventListener('click', event => {
+    if (event.target !== dialog) return;
+    const bounds = dialog.getBoundingClientRect();
+    if (event.clientX < bounds.left || event.clientX > bounds.right ||
+        event.clientY < bounds.top || event.clientY > bounds.bottom) dialog.close();
+  });
+}
 
 function loadPreferences() {
   try {
@@ -52,7 +112,7 @@ function start(engine) {
   // synchronously, even when the replacement game reaches the same ply.
   function schedule(delay) {
     cancelAnimationFrame(frame);
-    if (!state.bot || state.panel !== 'Closed' || help.open || document.hidden) return;
+    if (!state.bot || state.panel !== 'Closed' || help.open || downloadDialog.open || document.hidden) return;
     const after = performance.now() + delay;
     function think(now) {
       if (now >= after && engine.step()) render();
@@ -93,17 +153,8 @@ function start(engine) {
     board.cancel();
     action('command', 'New');
   });
-  instructions.addEventListener('click', () => {
-    help.showModal();
-    schedule(0);
-  });
-  help.addEventListener('close', () => schedule(0));
-  help.addEventListener('click', event => {
-    if (event.target !== help) return;
-    const bounds = help.getBoundingClientRect();
-    if (event.clientX < bounds.left || event.clientX > bounds.right ||
-        event.clientY < bounds.top || event.clientY > bounds.bottom) help.close();
-  });
+  for (const button of [instructions, download]) button.addEventListener('click', () => cancelAnimationFrame(frame));
+  for (const dialog of [help, downloadDialog]) dialog.addEventListener('close', () => schedule(0));
   document.addEventListener('visibilitychange', () => schedule(0));
   window.addEventListener('pagehide', event => {
     if (!event.persisted) {
@@ -134,9 +185,11 @@ if (document.fullscreenEnabled) {
       : 'M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5');
   });
 }
-if (location.protocol === 'file:') document.querySelector('#save').hidden = true;
+connectDialog(instructions, help);
+connectDialog(download, downloadDialog);
 loadPreferences();
 createEngine(wasm.buffer).then(start).catch(error => {
   document.querySelector('#problem').hidden = false;
   console.error('Could not start Rook', error);
 });
+if (location.protocol !== 'file:') prepareDownloads();
