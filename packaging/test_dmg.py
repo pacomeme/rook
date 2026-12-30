@@ -1,12 +1,13 @@
 """Check the Finder assets survive staging and the macOS DMG round trip."""
 
 import os
+import plistlib
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from common import PackageError
+from common import PackageError, run
 from dmg import create, mounted, prepare, verify, verify_files
 
 
@@ -49,6 +50,12 @@ class DmgTests(unittest.TestCase):
             mount = stage / "mounted"
             mount.mkdir()
             create(volume, dmg, mount, os.environ)
+            info = plistlib.loads(
+                run("hdiutil", "imageinfo", "-plist", dmg, capture=True).encode()
+            )
+            self.assertEqual(info["Format"], "ULMO")
+            # This fixture has an empty app. Keep the installer artwork small.
+            self.assertLess(dmg.stat().st_size, 200_000)
             with mounted(dmg, mount, "-readonly"):
                 verify(mount, os.environ)
                 self.assertTrue((mount / "Rook.app").is_dir())

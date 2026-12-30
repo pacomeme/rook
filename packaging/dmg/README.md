@@ -7,6 +7,7 @@ files on macOS from the repository root:
 
 ```sh
 uv run --no-project --python 3.11 --with ds-store==1.3.4 --with mac-alias==2.2.4 \
+  --with resvg-py==0.2.6 --with Pillow==11.3.0 \
   python packaging/dmg/generate.py
 python3 -m unittest discover -s packaging -p 'test_dmg.py'
 ```

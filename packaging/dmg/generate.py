@@ -1,11 +1,11 @@
 """Regenerate the Finder template and artwork; see README.md for prerequisites."""
 
 import datetime
-import subprocess
-import tempfile
+import io
 from pathlib import Path
 from xml.etree import ElementTree
 
+import resvg_py
 from ds_store import DSStore
 from mac_alias import (
     ALIAS_EJECTABLE_DISK,
@@ -16,6 +16,7 @@ from mac_alias import (
     TargetInfo,
     VolumeInfo,
 )
+from PIL import Image
 
 HERE = Path(__file__).resolve().parent
 WIDTH, HEIGHT = 640, 396
@@ -33,38 +34,31 @@ def make_background():
     if mark is None or placement is None:
         raise ValueError("missing rook outline or background mark placement")
     placement.append(mark)
-    with tempfile.TemporaryDirectory() as scratch:
-        source = Path(scratch) / "background.svg"
-        images = []
-        for scale in (1, 2):
-            rendered = source.with_name("rendered.tiff")
-            compressed = source.with_name(f"background-{scale}x.tiff")
-            root = artwork.getroot()
-            root.set("width", str(WIDTH * scale))
-            root.set("height", str(HEIGHT * scale))
-            artwork.write(source, encoding="utf-8")
-            subprocess.run(
-                ["sips", "-s", "format", "tiff", source, "--out", rendered],
-                check=True,
-                timeout=30,
+    # sips dithers the gradients, making even the empty areas hard to compress.
+    source = ElementTree.tostring(artwork.getroot(), encoding="unicode")
+    images = []
+    for scale in (1, 2):
+        png = resvg_py.svg_to_bytes(svg_string=source, zoom=scale)
+        with Image.open(io.BytesIO(png)) as image:
+            if image.size != (WIDTH * scale, HEIGHT * scale):
+                raise ValueError(f"unexpected {scale}x background size: {image.size}")
+            # Preserve the text and accent colors as well as the dark gradients.
+            images.append(
+                image.convert("RGB").quantize(256, method=Image.Quantize.MAXCOVERAGE)
             )
-            subprocess.run(
-                ["tiffutil", "-lzw", rendered, "-out", compressed],
-                check=True,
-                timeout=30,
-            )
-            images.append(compressed)
-        subprocess.run(
-            ["tiffutil", "-cathidpicheck", *images, "-out", HERE / "background.tiff"],
-            check=True,
-            timeout=30,
-        )
+    images[0].save(
+        HERE / "background.tiff",
+        save_all=True,
+        append_images=images[1:],
+        compression="tiff_adobe_deflate",
+        dpi=(72, 72),
+    )
 
 
 def make_template():
     # A path-based alias resolves the leaf on the Rook HFS+ volume. Never store
     # the generation machine's mount path, creation dates, or target inode.
-    unknown_date = datetime.datetime(1904, 1, 1, tzinfo=datetime.timezone.utc)
+    unknown_date = datetime.datetime(1904, 1, 1, tzinfo=datetime.UTC)
     alias = Alias(
         volume=VolumeInfo(
             name="Rook",
@@ -90,8 +84,9 @@ def make_template():
         root = store["."]
         root["vSrn"] = ("long", 1)
         root["icvl"] = ("type", "icnv")
+        window_size = f"{{{WIDTH}, {HEIGHT + TITLE_BAR}}}"
         root["bwsp"] = {
-            "WindowBounds": "{{120, 200}, {%d, %d}}" % (WIDTH, HEIGHT + TITLE_BAR),
+            "WindowBounds": "{{120, 200}, " + window_size + "}",
             "ContainerShowSidebar": False,
             "PreviewPaneVisibility": False,
             "ShowStatusBar": False,

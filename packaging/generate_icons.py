@@ -14,7 +14,6 @@ from pathlib import Path
 
 from PIL import Image
 
-
 PACKAGING = Path(__file__).resolve().parent
 MAC_POINTS = (16, 32, 128, 256, 512)
 WINDOWS_PIXELS = (16, 20, 24, 32, 40, 48, 64, 128, 256)
@@ -133,6 +132,27 @@ def windows_icon(scratch: Path) -> bytes:
     return bytes(directory + images)
 
 
+def compress_icns(data: bytes) -> bytes:
+    """Recompress iconutil's PNGs losslessly, preserving its native small icons."""
+    output = bytearray(b"icns\0\0\0\0")
+    offset = 8
+    while offset < len(data):
+        tag, size = struct.unpack_from(">4sI", data, offset)
+        if size < 8 or offset + size > len(data):
+            raise ValueError(f"invalid ICNS element {tag!r} of size {size}")
+        payload = data[offset + 8 : offset + size]
+        if payload.startswith(b"\x89PNG\r\n\x1a\n"):
+            png = io.BytesIO()
+            with Image.open(io.BytesIO(payload)) as image:
+                image.save(png, format="PNG", optimize=True)
+            payload = png.getvalue()
+        output.extend(struct.pack(">4sI", tag, len(payload) + 8))
+        output.extend(payload)
+        offset += size
+    struct.pack_into(">I", output, 4, len(output))
+    return bytes(output)
+
+
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="rook-icons-") as temporary:
         scratch = Path(temporary)
@@ -152,7 +172,7 @@ def main() -> None:
             timeout=30,
         )
         ico = windows_icon(scratch)
-        (PACKAGING / "rook.icns").write_bytes(mac_icon.read_bytes())
+        (PACKAGING / "rook.icns").write_bytes(compress_icns(mac_icon.read_bytes()))
         (PACKAGING / "rook.ico").write_bytes(ico)
 
 
