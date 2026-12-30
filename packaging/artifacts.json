@@ -1,0 +1,7 @@
+[
+  {"filename": "Rook-macos-arm64.dmg", "platform": "macos", "format": "dmg", "arch": "arm64"},
+  {"filename": "Rook-windows-x64.zip", "platform": "windows", "format": "zip", "arch": "x64"},
+  {"filename": "Rook-windows-x64.exe", "platform": "windows", "format": "exe", "arch": "x64"},
+  {"filename": "Rook-linux-x64.AppImage", "platform": "linux", "format": "AppImage", "arch": "x64"},
+  {"filename": "Rook-linux-x64.deb", "platform": "linux", "format": "deb", "arch": "x64"}
+]

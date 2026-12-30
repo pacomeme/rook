@@ -1,11 +1,10 @@
 // Validate public download metadata before embedding it in the standalone page.
-export const packages = Object.freeze({
-  'Rook-macos-arm64.dmg': ['macos', 'dmg', 'arm64'],
-  'Rook-windows-x64.zip': ['windows', 'zip', 'x64'],
-  'Rook-windows-x64.exe': ['windows', 'exe', 'x64'],
-  'Rook-linux-x64.AppImage': ['linux', 'AppImage', 'x64'],
-  'Rook-linux-x64.deb': ['linux', 'deb', 'x64'],
-});
+import catalog from '../packaging/artifacts.json' with { type: 'json' };
+
+// Release manifest hashes depend on catalog order.
+export const packages = Object.freeze(Object.fromEntries(
+  catalog.map(({ filename, platform, format, arch }) => [filename, [platform, format, arch]]),
+));
 
 export const versionPattern = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 

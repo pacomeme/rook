@@ -1,5 +1,6 @@
 """Exercise the host, version and output contracts without native toolchains."""
 
+import json
 import os
 import plistlib
 import tempfile
@@ -87,6 +88,17 @@ class PackageTests(unittest.TestCase):
         ):
             with self.subTest(manifest=manifest), self.assertRaises(PackageError):
                 package_version(manifest)
+
+    def test_host_artifacts_follow_the_release_catalog_order(self):
+        catalog = json.loads((PACKAGING / "artifacts.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            [
+                (target.lower(), name)
+                for target, names in ARTIFACTS.items()
+                for name in names
+            ],
+            [(package["platform"], package["filename"]) for package in catalog],
+        )
 
     def test_delivery_leaves_only_current_host_artifacts(self):
         with tempfile.TemporaryDirectory() as scratch:

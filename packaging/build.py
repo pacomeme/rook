@@ -27,10 +27,14 @@ from common import (
     tool,
 )
 
+_catalog = json.loads((PACKAGING / "artifacts.json").read_text(encoding="utf-8"))
 ARTIFACTS = {
-    "macOS": ("Rook-macos-arm64.dmg",),
-    "Windows": ("Rook-windows-x64.zip", "Rook-windows-x64.exe"),
-    "Linux": ("Rook-linux-x64.AppImage", "Rook-linux-x64.deb"),
+    target: tuple(
+        package["filename"]
+        for package in _catalog
+        if package["platform"] == target.lower()
+    )
+    for target in ("macOS", "Windows", "Linux")
 }
 
 
