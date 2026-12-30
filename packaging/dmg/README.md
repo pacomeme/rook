@@ -3,14 +3,17 @@
 Edit `background.svg` for the artwork and `generate.py` for the Finder window
 and icon positions. The generator places the outline from `../rook.svg` into
 the artwork and renders a TIFF at 1× and 2× for Finder. Regenerate both checked-in
-files on macOS from the repository root:
+files on Apple silicon macOS from the repository root, using uv and Python 3.11
+from the `.#assets` shell:
 
 ```sh
-uv run --no-project --python 3.11 --with ds-store==1.3.4 --with mac-alias==2.2.4 \
-  --with resvg-py==0.2.6 --with Pillow==11.3.0 \
-  python packaging/dmg/generate.py
-python3 -m unittest discover -s packaging -p 'test_dmg.py'
+nix develop .#assets --command bash -c \
+  'uv run --locked --python "$(command -v python3.11)" --script packaging/dmg/generate.py'
+nix develop .#static --command python3 -B -m unittest discover -s packaging -p 'test_dmg.py'
 ```
+
+When changing a dependency in the script, refresh its lock with
+`nix develop .#assets --command uv lock --script packaging/dmg/generate.py`.
 
 `uv` and the Python libraries are only for regeneration. Packaging copies the
 finished assets and needs neither Finder nor a logged-in desktop. Keep the

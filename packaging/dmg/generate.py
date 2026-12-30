@@ -1,3 +1,13 @@
+# /// script
+# requires-python = "==3.11.*"
+# dependencies = [
+#   "ds-store==1.3.4",
+#   "mac-alias==2.2.4",
+#   "Pillow==11.3.0",
+#   "resvg-py==0.2.6",
+# ]
+# ///
+
 """Regenerate the Finder template and artwork; see README.md for prerequisites."""
 
 import datetime

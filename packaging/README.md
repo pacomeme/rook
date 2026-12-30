@@ -22,18 +22,24 @@ The script uses the `major.minor.patch` version in `package.blood` and verifies 
 - **Windows:** use an **x64 Native Tools Command Prompt** or a PowerShell session initialized for x64 Visual Studio C++ tools. Install or provision Visual Studio C++ Build Tools with a Windows 10/11 SDK, LLVM Clang 19+ and `lld-link`, and [Inno Setup 6](https://jrsoftware.org/isinfo.php) (6.3 or newer). The script looks for `ISCC.exe` on `PATH` and under `%ProgramFiles(x86)%\Inno Setup 6`; `ROOK_ISCC` can point at the exact compiler executable. The installer is unsigned and installs per user, with a Start menu shortcut and an uninstaller.
 - **Linux:** use Ubuntu 24.04 x64 as the CI build baseline. Build against the desktop libraries on that baseline; an AppImage built on a newer host can require a newer glibc. The script uses `clang` on `PATH` unless `BLOOD_CC` names another Clang. Use the matching LLVM shared library via `BLOOD_LIBLLVM` if Blood cannot find it.
 
-Linux CI dependencies (install in the CI runner or a disposable build environment):
+Install the Ubuntu 24.04 build dependencies and the pinned Blood archive from
+the repository root. Run the build in the host shell so it links against the
+Ubuntu desktop sysroot.
 
 ```sh
+sudo apt-get update
 sudo apt-get install --no-install-recommends \
-  python3 git clang-20 lld-20 libclang-rt-20-dev libllvm20 \
+  ca-certificates curl python3 git clang-20 lld-20 libclang-rt-20-dev libllvm20 \
   libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev \
   libfontconfig-dev libfreetype-dev libharfbuzz-dev libglib2.0-dev \
   dpkg-dev binutils patchelf desktop-file-utils pkg-config
+tool_dir=$(mktemp -d)
+python3 ci/install-blood.py "$tool_dir/blood"
+export BLOOD_STD_STORE="$tool_dir/blood/std-store"
 export BLOOD_CC=/usr/bin/clang-20
 export BLOOD_GIT=/usr/bin/git
 export BLOOD_LIBLLVM=/usr/lib/x86_64-linux-gnu/libLLVM.so.20.1
-export PATH="/usr/lib/llvm-20/bin:$PATH"
+export PATH="$tool_dir/blood:/usr/lib/llvm-20/bin:$PATH"
 python3 packaging/build.py
 ```
 
@@ -44,13 +50,17 @@ On Linux Rook also uses GIO/GObject from the host. The Clang wrapper forwards `p
 ## Update the desktop icons
 
 Edit [rook.svg](rook.svg), the Linux icon and source for both native icon sets.
-On macOS with Python 3.12 and [uv](https://docs.astral.sh/uv/), regenerate the
-files from the repository root:
+On Apple silicon macOS, use the `.#assets` shell from the repository root.
+It supplies uv and Python 3.12; macOS supplies `sips` and `iconutil`.
 
 ```sh
-uv run --no-project --python 3.12 --with Pillow==11.3.0 python packaging/generate_icons.py
-make package-check
+nix develop .#assets --command bash -c \
+  'uv run --locked --python "$(command -v python3.12)" --script packaging/generate_icons.py'
+nix develop .#static --command make package-check
 ```
+
+When changing a dependency in the script, refresh its lock with
+`nix develop .#assets --command uv lock --script packaging/generate_icons.py`.
 
 Review the smallest and largest sizes on light and dark backgrounds. If you
 change the mark, [regenerate the Finder artwork](dmg/README.md) too. Commit
