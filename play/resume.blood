@@ -15,6 +15,8 @@ const RESUME_MAX_BYTES: u64 = RESUME_HEADER_BYTES + RESUME_MOVE_BYTES * RESUME_M
 fn Game.save(g: Game) -> Option<std.bytes.Bytes> {
     let p = g.position
     if p.outcome != .Playing || p.ply == 0 || p.ply > RESUME_MAX_PLIES { return .None }
+    // V1 contains moves only and restore always starts from the standard opening.
+    if p.root().fen() != Position.opening().fen() { return .None }
     if g.mode == .Local && g.human != .White { return .None }
     if g.mode == .Computer && (p.offered || p.declined) { return .None }
     let out = std.bytes.Bytes.with_capacity(RESUME_HEADER_BYTES + RESUME_MOVE_BYTES * p.ply + RESUME_CHECKSUM_BYTES)

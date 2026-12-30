@@ -1,0 +1,67 @@
+namespace rook
+
+test "FEN opening and black-to-move counters round trip" {
+    let opening = Position.opening().fen()
+    assert opening == "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+    let fen = "rnbqkbnr/pppp1ppp/8/4p3/8/8/PPPPPPPP/RNBQKBNR w KQkq e6 0 12"
+    let .Some(p) = Position.from_fen(fen) else { assert false; return }
+    assert p.fen() == fen
+    assert p.ply == 0
+    assert p.play(52, 36)
+    assert p.root().fen() == fen
+    assert p.notation() == "12. e4"
+}
+
+test "PGN replay skips variations comments and NAG" {
+    let text = "[Result \"*\"]\n\n1. e4 {comment} e5 (1... c5 (1... e6)) 2.Nf3 $1 Nc6 *"
+    let .Some(p) = Position.from_pgn(text) else { assert false; return }
+    assert p.ply == 4
+    assert p.played.len() == 4
+    let .Some(q) = Position.from_pgn(p.pgn()) else { assert false; return }
+    assert q.fen() == p.fen()
+    assert q.ply == p.ply
+}
+
+test "PGN nonstandard start and black first" {
+    let fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 3 42"
+    let text = "[SetUp \"1\"]\n[FEN \"$fen\"]\n[Result \"*\"]\n\n42... e5 43. Nf3 *"
+    let .Some(p) = Position.from_pgn(text) else { assert false; return }
+    assert p.root().fen() == fen
+    assert p.scoresheet[0] == "42... e5"
+    assert p.scoresheet[1] == "43. Nf3"
+    let .Some(q) = Position.from_pgn(p.pgn()) else { assert false; return }
+    assert q.fen() == p.fen()
+}
+
+test "interchange rejects invalid setup and mainlines" {
+    assert Position.from_fen("8/8/8/8/8/8/8/8 w - - 0 1").is_none()
+    assert Position.from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq e6 0 1").is_none()
+    assert Position.from_pgn("1. e5 *").is_none()
+    assert Position.from_pgn("[Result \"1-0\"] 1. e4 0-1").is_none()
+    assert Position.from_pgn("1. e4 (1... e5 *").is_none()
+    assert Position.from_fen("4k3/8/8/8/8/8/8/4K12 w - - 0 1").is_none()
+    assert Position.from_pgn("1. f3 e5 2. g4 Qh4+ 0-1").is_none()
+    assert Position.from_pgn("1. f3 e5 2. g4 Qh4# *").is_none()
+}
+
+test "PGN mate and annotations round trip" {
+    let .Some(p) = Position.from_pgn("1. f3?! e5 2. g4 Qh4# 0-1") else { assert false; return }
+    assert p.outcome == .Won { side: .Black, reason: .Mate }
+    let .Some(q) = Position.from_pgn(p.pgn()) else { assert false; return }
+    assert q.fen() == p.fen()
+    assert q.outcome == p.outcome
+}
+
+test "PGN promotion castling and en passant replay" {
+    let .Some(castle) = Position.from_pgn("1. e4 e5 2. Nf3 Nc6 3. Bc4 Nf6 4. O-O *") else {
+        assert false
+        return
+    }
+    assert castle.layout.cells[62] == .Some(Piece { side: .White, kind: .King })
+    let .Some(ep) = Position.from_pgn("1. e4 a6 2. e5 d5 3. exd6 *") else { assert false; return }
+    assert ep.layout.cells[27].is_none()
+    let text = "[SetUp \"1\"]\n[FEN \"4k3/P7/8/8/8/8/8/4K3 w - - 0 1\"]\n[Result \"*\"]\n\n1. a8=Q+ *"
+    let .Some(promotion) = Position.from_pgn(text) else { assert false; return }
+    assert promotion.layout.cells[0] == .Some(Piece { side: .White, kind: .Queen })
+    assert Position.from_pgn(promotion.pgn()).is_some()
+}

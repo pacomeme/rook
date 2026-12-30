@@ -1,0 +1,194 @@
+namespace rook
+
+// R2 records are bounded, canonical text and contain no transient UI state.
+const LIBRARY_MAX_PLIES: u64 = 20000
+const LIBRARY_MAX_BYTES: u64 = 300000
+
+fn Game.record(g: Game) -> str {
+    let p = g.position
+    let mode = if g.mode == .Local { "L" } else { "C" }
+    let level = match g.level { .Easy => "E", .Normal => "N", .Hard => "H" }
+    let human = if g.human == .White { "W" } else { "B" }
+    let offer = if p.offered { "O" } else if p.declined { "D" } else { "-" }
+    let outcome = match p.outcome {
+        .Playing => "P"
+        .Won { side, reason } => {
+            let s = if side == .White { "W" } else { "B" }
+            let r = match reason { .Mate => "M", .Resignation => "R", .Time => "T" }
+            "$s$r"
+        }
+        .Drawn { reason } => match reason {
+            .Stalemate => "DS", .Dead => "DD", .Agreement => "DA"
+            .Threefold => "DT", .Fifty => "DF", .Fivefold => "DV"
+            .SeventyFive => "DS75", .NoMate => "DN"
+        }
+    }
+    let out = "R2|${p.root().fen()}|$mode|$level|$human|$offer|$outcome|"
+    for i in 0..p.played.len() {
+        if i > 0 { out.push(";") }
+        let m = p.played[i]
+        let promo: u64 = match m.promotion {
+            .None => 0, .Some(.Queen) => 1, .Some(.Rook) => 2
+            .Some(.Bishop) => 3, .Some(.Knight) => 4
+        }
+        let origin: u64 = m.origin
+        let target: u64 = m.target
+        out.push("$origin,$target,$promo")
+    }
+    out
+}
+
+priv fn library_claim(mut p: Position, reason: Draw) -> bool {
+    if p.claimable(.None) == .Some(reason) { return p.claim(.None) }
+    let moves = p.layout.moves()
+    for m in moves {
+        if p.claimable(.Some(m)) == .Some(reason) { return p.claim(.Some(m)) }
+    }
+    false
+}
+
+fn Game.load_record(text: str) -> Option<Game> {
+    if text.len() > LIBRARY_MAX_BYTES { return .None }
+    let parts = text.split("|")
+    if parts.len() != 8 || parts[0] != "R2" { return .None }
+    let .Some(p) = Position.from_fen(parts[1]) else { return .None }
+    let mode: Mode = match parts[2] { "L" => .Local, "C" => .Computer, _ => return .None }
+    let level: Level = match parts[3] { "E" => .Easy, "N" => .Normal, "H" => .Hard, _ => return .None }
+    let human: Side = match parts[4] { "W" => .White, "B" => .Black, _ => return .None }
+    if !parts[7].is_empty() {
+        let moves = parts[7].split(";")
+        if moves.len() > LIBRARY_MAX_PLIES { return .None }
+        for item in moves {
+            let fields = item.split(",")
+            if fields.len() != 3 { return .None }
+            let a = std.num.parse_u64(fields[0]) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+            let b = std.num.parse_u64(fields[1]) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+            let promotion: Option<Promotion> = match fields[2] {
+                "0" => .None, "1" => .Some(.Queen), "2" => .Some(.Rook)
+                "3" => .Some(.Bishop), "4" => .Some(.Knight), _ => return .None
+            }
+            let .Some(m) = Move.from_indices(a, b, promotion) else { return .None }
+            if !p.commit(m) { return .None }
+        }
+    }
+    let target: Outcome = match parts[6] {
+        "P" => .Playing
+        "WM" => .Won { side: .White, reason: .Mate }
+        "BM" => .Won { side: .Black, reason: .Mate }
+        "WR" => .Won { side: .White, reason: .Resignation }
+        "BR" => .Won { side: .Black, reason: .Resignation }
+        "WT" => .Won { side: .White, reason: .Time }
+        "BT" => .Won { side: .Black, reason: .Time }
+        "DS" => .Drawn { reason: .Stalemate }
+        "DD" => .Drawn { reason: .Dead }
+        "DA" => .Drawn { reason: .Agreement }
+        "DT" => .Drawn { reason: .Threefold }
+        "DF" => .Drawn { reason: .Fifty }
+        "DV" => .Drawn { reason: .Fivefold }
+        "DS75" => .Drawn { reason: .SeventyFive }
+        "DN" => .Drawn { reason: .NoMate }
+        _ => return .None
+    }
+    if parts[5] == "O" || parts[5] == "D" {
+        if !p.offer() { return .None }
+        if parts[5] == "D" && !p.reply(false) { return .None }
+    } else if parts[5] != "-" { return .None }
+    if p.outcome != target {
+        // PGN declares a result without recording a draw offer or the
+        // circumstances of resignation. A forced replay result cannot be
+        // overridden by such a declaration.
+        if p.outcome != .Playing { return .None }
+        match target {
+            .Won { reason: .Resignation, .. } | .Drawn { reason: .Agreement } => {
+                if p.offered || p.declined { return .None }
+                p.outcome = target
+            }
+            .Won { side, reason } => { if !p.concede(side.other(), reason) { return .None } }
+            .Drawn { reason: .Threefold } => { if !library_claim(mut p, .Threefold) { return .None } }
+            .Drawn { reason: .Fifty } => { if !library_claim(mut p, .Fifty) { return .None } }
+            .Drawn { reason: .NoMate } => {
+                let trial = p.clone()
+                if trial.concede(trial.layout.turn, .Time) && trial.outcome == target {
+                    p = move trial
+                } else if !p.concede(p.layout.turn.other(), .Time) || p.outcome != target {
+                    return .None
+                }
+            }
+            .Playing | .Drawn { .. } => return .None
+        }
+    }
+    if p.outcome != target { return .None }
+    let g = Game { position: move p, mode, level, human }
+    if g.record() != text { return .None }
+    .Some(g)
+}
+
+// Analysis rewinds by replaying legal moves from the original position.
+fn Game.seek(mut g: Game, ply: u64) -> bool {
+    if ply > g.position.played.len() { return false }
+    let moves = g.position.played.clone()
+    let p = g.position.root()
+    for i in 0..ply {
+        if !p.commit(moves[i]) { return false }
+    }
+    g.position = move p
+    g.mode = .Local
+    g.human = .White
+    g.gesture = .Idle
+    g.focus = .None
+    g.glide = .None
+    g.panel = .Closed
+    g.cursor = 0
+    g.panel_focus = 64
+    true
+}
+
+fn Game.can_undo(g: Game) -> bool {
+    if g.position.ply == 0 { return false }
+    if g.mode == .Computer && g.position.ply == 1 &&
+        g.position.layout.turn == g.human { return false }
+    true
+}
+
+fn Game.undo(mut g: Game) -> bool {
+    if !g.can_undo() { return false }
+    let mode = g.mode
+    let human = g.human
+    let target = g.position.ply - 1
+    if mode == .Computer {
+        let root = g.position.root()
+        let turn = if target % 2 == 0 { root.layout.turn } else { root.layout.turn.other() }
+        if turn != human && target > 0 { target -= 1 }
+    }
+    if !g.seek(target) { return false }
+    g.mode = mode
+    g.human = human
+    true
+}
+
+fn Game.practice(mut g: Game) -> bool {
+    if g.position.outcome != .Playing { return false }
+    g.mode = .Computer
+    g.human = g.position.layout.turn
+    // A draw offer belongs to the original two-player game.
+    g.position.offered = false
+    g.position.declined = false
+    g.gesture = .Idle
+    g.focus = .None
+    g.glide = .None
+    g.panel = .Closed
+    true
+}
+
+fn Game.rematch(mut g: Game) -> bool {
+    if g.position.outcome == .Playing { return false }
+    g.position = Position.opening()
+    if g.mode == .Computer { g.human = g.human.other() }
+    g.gesture = .Idle
+    g.focus = .None
+    g.glide = .None
+    g.panel = .Closed
+    g.cursor = 0
+    g.panel_focus = 64
+    true
+}

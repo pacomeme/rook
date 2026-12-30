@@ -1,0 +1,130 @@
+namespace rook
+
+test "coach finds a legal mate in one" {
+    let p = Position.opening()
+    assert p.play(53, 45)
+    assert p.play(12, 28)
+    assert p.play(54, 38)
+    let .Some(advice) = p.hint() else {
+        assert false
+        return
+    }
+    assert advice.ply == 3
+    assert advice.title == "Mate in one"
+    assert advice.detail == "Qh4# ends the game."
+    assert p.commit(advice.suggestion)
+    assert p.outcome is .Won { reason: .Mate, .. }
+    assert p.hint().is_none()
+}
+
+test "coach finds an unattacked capture but not a defended one" {
+    let board = Layout {}
+    board.cells[60] = .Some(Piece { side: .White, kind: .King })
+    board.cells[4] = .Some(Piece { side: .Black, kind: .King })
+    board.cells[56] = .Some(Piece { side: .White, kind: .Rook })
+    board.cells[48] = .Some(Piece { side: .Black, kind: .Queen })
+    let p = Position { layout: board.clone(), ply: 7, history: [] }
+    let .Some(advice) = p.hint() else {
+        assert false
+        return
+    }
+    assert advice.title == "Free capture"
+    assert advice.detail == "Rxa2 captures on an unattacked square."
+    assert advice.ply == 7
+    board.cells[40] = .Some(Piece { side: .Black, kind: .Rook })
+    let defended = Position { layout: board, history: [] }
+    let .Some(other) = defended.hint() else {
+        assert false
+        return
+    }
+    assert other.title != "Free capture"
+    assert defended.layout.after(other.suggestion).is_some()
+}
+
+test "coach suggests development without marking a quiet game as tactical" {
+    let p = Position.opening()
+    let .Some(advice) = p.hint() else {
+        assert false
+        return
+    }
+    assert advice.title == "Develop a piece"
+    assert advice.detail.contains("knight")
+    assert p.commit(advice.suggestion)
+    assert p.turning_point().is_none()
+}
+
+test "review shows the reply after walking into mate" {
+    let p = Position.opening()
+    assert p.play(53, 45)
+    assert p.play(12, 28)
+    assert p.play(54, 38)
+    assert p.play(3, 39)
+    let .Some(advice) = p.turning_point() else {
+        assert false
+        return
+    }
+    assert advice.ply == 3
+    assert advice.detail == "2. g4 allowed Qh4#, ending the game."
+}
+
+test "review explains the move that hung a rook" {
+    let .Some(p) = Position.from_fen("q3k3/8/8/8/8/8/1R6/4K3 w - - 0 1") else {
+        assert false
+        return
+    }
+    assert p.play(49, 48)
+    assert p.play(0, 48)
+    let .Some(advice) = p.turning_point() else {
+        assert false
+        return
+    }
+    assert advice.ply == 1
+    assert advice.title == "Loose piece"
+    assert advice.detail.contains("Ra2")
+    assert advice.detail.contains("Qxa2")
+}
+
+test "coach keeps suggesting legal moves across a quiet opening" {
+    let p = Position.opening()
+    for ply in 0..12 {
+        let .Some(advice) = p.hint() else {
+            assert false
+            return
+        }
+        assert advice.ply == ply
+        assert advice.detail.len() <= 100
+        assert advice.title.len() <= 28
+        assert p.commit(advice.suggestion)
+        if p.outcome != .Playing { break }
+    }
+}
+
+test "review finds missed mate at the position before the move" {
+    let p = Position.opening()
+    assert p.play(53, 45)
+    assert p.play(12, 28)
+    assert p.play(54, 38)
+    assert p.play(8, 16)
+    let .Some(advice) = p.turning_point() else {
+        assert false
+        return
+    }
+    assert advice.ply == 3
+    assert advice.title == "Missed mate"
+    assert advice.detail == "Qh4# ends the game."
+}
+
+test "review starts at the imported position" {
+    let .Some(p) = Position.from_fen("4k3/8/8/8/8/8/q7/R3K3 w - - 0 1") else {
+        assert false
+        return
+    }
+    assert p.play(56, 57)
+    let .Some(advice) = p.turning_point() else {
+        assert false
+        return
+    }
+    assert advice.ply == 0
+    assert advice.title == "Missed capture"
+    assert advice.detail == "Rxa2 captures on an unattacked square."
+}

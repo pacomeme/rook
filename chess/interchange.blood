@@ -1,0 +1,371 @@
+namespace rook
+
+// FEN and the main line of PGN are bounded before any parsing or replay.
+priv const INTERCHANGE_MAX: u64 = 262144
+priv const INTERCHANGE_PLIES: u64 = 4096
+
+priv fn fen_piece(c: u8) -> Option<Piece> {
+    let side: Side = if c >= 65 && c <= 90 { .White } else { .Black }
+    let lower = if side == .White { c + 32 } else { c }
+    let kind: Kind = match lower {
+        112 => .Pawn
+        110 => .Knight
+        98 => .Bishop
+        114 => .Rook
+        113 => .Queen
+        107 => .King
+        _ => return .None
+    }
+    .Some(Piece { side, kind })
+}
+
+priv fn piece_fen(p: Piece) -> str {
+    let s = match p.kind {
+        .Pawn => "p"
+        .Knight => "n"
+        .Bishop => "b"
+        .Rook => "r"
+        .Queen => "q"
+        .King => "k"
+    }
+    if p.side == .White {
+        match p.kind {
+            .Pawn => "P"
+            .Knight => "N"
+            .Bishop => "B"
+            .Rook => "R"
+            .Queen => "Q"
+            .King => "K"
+        }
+    } else { s }
+}
+
+priv fn fen_number(s: str) -> Option<u64> {
+    if s.is_empty() || s.len() > 7 { return .None }
+    for i in 0..s.len() {
+        if s.byte(i) < 48 || s.byte(i) > 57 { return .None }
+    }
+    let n = std.num.parse_u64(s) catch {
+        std.Malformed { .. } => return .None
+        std.Overflow { .. } => return .None
+    }
+    .Some(n)
+}
+
+fn Position.from_fen(text: str) -> Option<Position> {
+    if text.len() > 256 { return .None }
+    let fields = text.split(" ")
+    if fields.len() != 6 { return .None }
+    let ranks = fields[0].split("/")
+    if ranks.len() != 8 { return .None }
+    let layout = Layout {}
+    let kings: [u64; 2] = [0; 2]
+    let counts: [u64; 2] = [0; 2]
+    let pawns: [u64; 2] = [0; 2]
+    for r in 0..8 {
+        let rank = ranks[r]
+        let file: u64 = 0
+        let digit = false
+        for i in 0..rank.len() {
+            let c = rank.byte(i)
+            if c >= 49 && c <= 56 {
+                if digit { return .None }
+                digit = true
+                file += (c - 48).to_u64()
+            }
+            else {
+                digit = false
+                let .Some(piece) = fen_piece(c) else { return .None }
+                if file >= 8 { return .None }
+                let side: u64 = if piece.side == .White { 0 } else { 1 }
+                counts[side] += 1
+                if piece.kind == .King { kings[side] += 1 }
+                if piece.kind == .Pawn {
+                    if r == 0 || r == 7 { return .None }
+                    pawns[side] += 1
+                }
+                layout.cells[r * 8 + file] = .Some(piece)
+                file += 1
+            }
+            if file > 8 { return .None }
+        }
+        if file != 8 { return .None }
+    }
+    if kings != [1, 1] || counts[0] > 16 || counts[1] > 16 || pawns[0] > 8 || pawns[1] > 8 {
+        return .None
+    }
+    layout.turn = match fields[1] {
+        "w" => .White
+        "b" => .Black
+        _ => return .None
+    }
+    if layout.checked(layout.turn.other()) { return .None }
+    let rights = fields[2]
+    if rights != "-" {
+        if rights.is_empty() || rights.len() > 4 { return .None }
+        for i in 0..rights.len() {
+            let (index, king, rook, side): (u64, u64, u64, Side) = match rights.byte(i) {
+                75 => (3, 60, 63, .White)
+                81 => (2, 60, 56, .White)
+                107 => (1, 4, 7, .Black)
+                113 => (0, 4, 0, .Black)
+                _ => return .None
+            }
+            if layout.rights[index] || layout.cells[king] != .Some(Piece { side, kind: .King }) ||
+                layout.cells[rook] != .Some(Piece { side, kind: .Rook }) { return .None }
+            layout.rights[index] = true
+        }
+    }
+    if fields[3] != "-" {
+        let ep = fields[3]
+        if ep.len() != 2 || ep.byte(0) < 97 || ep.byte(0) > 104 { return .None }
+        let rank: u64 = if layout.turn == .White { 2 } else { 5 }
+        if ep.byte(1) != (56 - rank.to_u8()) { return .None }
+        let sq = rank * 8 + (ep.byte(0) - 97).to_u64()
+        let pawn = if layout.turn == .White { sq + 8 } else { sq - 8 }
+        let origin = if layout.turn == .White { sq - 8 } else { sq + 8 }
+        if layout.cells[sq].is_some() || layout.cells[origin].is_some() ||
+            layout.cells[pawn] != .Some(Piece { side: layout.turn.other(), kind: .Pawn }) { return .None }
+        layout.ep = .Some(sq)
+    }
+    let .Some(quiet) = fen_number(fields[4]) else { return .None }
+    let .Some(fullmove) = fen_number(fields[5]) else { return .None }
+    if fullmove == 0 || fullmove > 1000000 { return .None }
+    if layout.ep.is_some() && quiet != 0 { return .None }
+    let p = Position.start(layout)
+    p.quiet = quiet
+    p.fullmove = fullmove
+    if quiet >= 150 && p.outcome == .Playing { p.outcome = .Drawn { reason: .SeventyFive } }
+    .Some(p)
+}
+
+fn Position.fen(p: Position) -> str {
+    let s = ""
+    for r in 0..8 {
+        if r > 0 { s.push("/") }
+        let empty: u64 = 0
+        for f in 0..8 {
+            if p.layout.cells[r * 8 + f] is .Some(piece) {
+                if empty > 0 { s.push("$empty") }
+                empty = 0
+                s.push(piece_fen(piece))
+            } else { empty += 1 }
+        }
+        if empty > 0 { s.push("$empty") }
+    }
+    s.push(if p.layout.turn == .White { " w " } else { " b " })
+    let rights = ""
+    if p.layout.rights[3] { rights.push("K") }
+    if p.layout.rights[2] { rights.push("Q") }
+    if p.layout.rights[1] { rights.push("k") }
+    if p.layout.rights[0] { rights.push("q") }
+    s.push(if rights.is_empty() { "-" } else { rights })
+    s.push(" ")
+    if p.layout.ep is .Some(ep) { s.push("${file_name(ep)}${8 - ep / 8}") }
+    else { s.push("-") }
+    s.push(" ${p.quiet} ${p.fullmove}")
+    s
+}
+
+fn Position.root(p: Position) -> Position {
+    if p.root_fen is .Some(fen) {
+        if Position.from_fen(fen) is .Some(root) { return root }
+    }
+    if p.played.is_empty() {
+        if Position.from_fen(p.fen()) is .Some(root) { return root }
+    }
+    let root = Position.start(p.layout)
+    root.quiet = p.quiet
+    root.fullmove = p.fullmove
+    root
+}
+
+priv fn position_result(p: Position) -> str {
+    match p.outcome {
+        .Playing => "*"
+        .Drawn { .. } => "1/2-1/2"
+        .Won { side, .. } => if side == .White { "1-0" } else { "0-1" }
+    }
+}
+
+fn Position.pgn(p: Position) -> str {
+    let root = p.root()
+    let result = position_result(p)
+    let s = "[Result \"$result\"]\n"
+    if root.fen() != Position.opening().fen() {
+        s.push("[SetUp \"1\"]\n[FEN \"${root.fen()}\"]\n")
+    }
+    s.push("\n")
+    for entry in p.scoresheet { s.push("$entry ") }
+    s.push(result)
+    s
+}
+
+priv fn pgn_space(c: u8) -> bool { c == 32 || c == 9 || c == 10 || c == 13 }
+
+// Tags and movetext share one scanner; variations are skipped without recursion.
+fn Position.from_pgn(text: str) -> Option<Position> {
+    if text.len() > INTERCHANGE_MAX { return .None }
+    let at: u64 = 0
+    let fen: Option<str> = .None
+    let setup: Option<str> = .None
+    let tag_result: Option<str> = .None
+    for _ in 0..text.len() {
+        if at >= text.len() || !pgn_space(text.byte(at)) { break }
+        at += 1
+    }
+    for _ in 0..text.len() {
+        if at >= text.len() || text.byte(at) != 91 { break }
+        at += 1
+        let start = at
+        for _ in 0..text.len() {
+            if at >= text.len() || pgn_space(text.byte(at)) || text.byte(at) == 93 { break }
+            at += 1
+        }
+        if at == start || at >= text.len() { return .None }
+        let name = text[start..at]
+        for _ in 0..text.len() {
+            if at >= text.len() || !pgn_space(text.byte(at)) { break }
+            at += 1
+        }
+        if at >= text.len() || text.byte(at) != 34 { return .None }
+        at += 1
+        let value = ""
+        let value_start = at
+        for _ in 0..text.len() {
+            if at >= text.len() || text.byte(at) == 34 { break }
+            if text.byte(at) == 92 {
+                value.push(text[value_start..at])
+                at += 1
+                if at >= text.len() || (text.byte(at) != 34 && text.byte(at) != 92) { return .None }
+                value.push(text[at..at + 1])
+                at += 1
+                value_start = at
+                continue
+            }
+            at += 1
+        }
+        if at >= text.len() || text.byte(at) != 34 { return .None }
+        value.push(text[value_start..at])
+        at += 1
+        for _ in 0..text.len() {
+            if at >= text.len() || !pgn_space(text.byte(at)) { break }
+            at += 1
+        }
+        if at >= text.len() || text.byte(at) != 93 { return .None }
+        at += 1
+        if name == "FEN" {
+            if fen.is_some() { return .None }
+            fen = .Some(value.clone())
+        } else if name == "SetUp" {
+            if setup.is_some() { return .None }
+            setup = .Some(value.clone())
+        } else if name == "Result" {
+            if tag_result.is_some() { return .None }
+            tag_result = .Some(value.clone())
+        }
+        for _ in 0..text.len() {
+            if at >= text.len() || !pgn_space(text.byte(at)) { break }
+            at += 1
+        }
+    }
+    if setup is .Some(value) {
+        if value != "0" && value != "1" { return .None }
+        if (value == "1") != fen.is_some() { return .None }
+    } else if fen.is_some() { return .None }
+    let p = if fen is .Some(value) {
+        let .Some(start) = Position.from_fen(value) else { return .None }
+        start
+    } else { Position.opening() }
+    let depth: u64 = 0
+    let result: Option<str> = .None
+    for _ in 0..text.len() {
+        if at >= text.len() { break }
+        let c = text.byte(at)
+        if pgn_space(c) { at += 1 }
+        else if c == 123 || c == 59 {
+            at += 1
+            let end: u8 = if c == 123 { 125 } else { 10 }
+            for _ in 0..text.len() {
+                if at >= text.len() || text.byte(at) == end { break }
+                at += 1
+            }
+            if c == 123 && at >= text.len() { return .None }
+            if at < text.len() { at += 1 }
+        } else if c == 40 {
+            depth += 1
+            if depth > 128 { return .None }
+            at += 1
+        } else if c == 41 {
+            if depth == 0 { return .None }
+            depth -= 1
+            at += 1
+        } else {
+            let start = at
+            for _ in 0..text.len() {
+                if at >= text.len() { break }
+                let b = text.byte(at)
+                if pgn_space(b) || b == 123 || b == 59 || b == 40 || b == 41 { break }
+                at += 1
+            }
+            if depth > 0 { continue }
+            let token = text[start..at]
+            if token.starts_with("$") {
+                if fen_number(token[1..token.len()]).is_none() { return .None }
+                continue
+            }
+            if result.is_some() { return .None }
+            if token == "*" || token == "1-0" || token == "0-1" || token == "1/2-1/2" {
+                result = .Some(token.clone())
+                continue
+            }
+            let pos: u64 = 0
+            for _ in 0..token.len() {
+                if pos >= token.len() || token.byte(pos) < 48 || token.byte(pos) > 57 { break }
+                pos += 1
+            }
+            if pos > 0 && pos < token.len() && token.byte(pos) == 46 {
+                let .Some(number) = fen_number(token[0..pos]) else { return .None }
+                let dots_start = pos
+                for _ in 0..3 {
+                    if pos >= token.len() || token.byte(pos) != 46 { break }
+                    pos += 1
+                }
+                if number != p.fullmove || pos - dots_start != (if p.layout.turn == .White { 1 } else { 3 }) {
+                    return .None
+                }
+                if pos == token.len() { continue }
+            } else { pos = 0 }
+            let end = token.len()
+            for _ in 0..token.len() {
+                if end <= pos || (token.byte(end - 1) != 33 && token.byte(end - 1) != 63) { break }
+                end -= 1
+            }
+            let san = token[pos..end]
+            if p.played.len() >= INTERCHANGE_PLIES { return .None }
+            let chosen: Option<Move> = .None
+            for m in p.layout.moves() {
+                let .Some(piece) = p.layout.cells[m.origin] else { return .None }
+                let candidate = p.layout.algebraic(m, piece)
+                let .Some(next) = p.layout.after(m) else { return .None }
+                if next.checked(next.turn) { candidate.push(if next.has_move() { "+" } else { "#" }) }
+                if candidate == san {
+                    if chosen.is_some() { return .None }
+                    chosen = .Some(m)
+                }
+            }
+            let .Some(m) = chosen else { return .None }
+            if !p.commit(m) { return .None }
+        }
+    }
+    if depth != 0 { return .None }
+    let .Some(end) = result else { return .None }
+    if tag_result is .Some(tag) && tag != end { return .None }
+    let actual = position_result(p)
+    if actual != "*" && actual != end { return .None }
+    if actual == "*" && end != "*" {
+        p.outcome = if end == "1/2-1/2" { .Drawn { reason: .Agreement } }
+            else { .Won { side: if end == "1-0" { .White } else { .Black }, reason: .Resignation } }
+    }
+    .Some(p)
+}
