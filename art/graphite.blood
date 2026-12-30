@@ -1,76 +1,83 @@
 namespace rook
 
-// Rook.bleed / Before the first move / Pieces. Original 64 × 64 paths with
-// each child layer's translation applied. Both armies share the same cuts.
-const TOWER: str = "M10 10H20V19H27V10H37V19H44V10H54V26L47 31V47L54 51V57H10V51L17 47V31L10 26Z"
+// Graphite: broad satin faces, a lit chamfer on the left and a recessed
+// shoulder above the foot. The two alloys come off the same lathe.
+const KINDS: [Kind; 6] = [.Pawn, .Knight, .Bishop, .Rook, .Queen, .King]
 
-fn body(kind: Kind) -> str {
-    match kind {
-        .Rook => TOWER
-        .Knight => "M9 57V51L28 33 24 32 14 39 7 33 18 17 27 13 25 5 43 12 53 26V57Z"
-        .Bishop => "M10 57V51L22 45V37Q12 31 20 19L32 6 38 13 28 28 41 17Q51 29 42 37V45L54 51V57Z"
-        .Queen => "M10 57V51L17 46 7 16 21 27V12L29 23 32 6 35 23 43 12V27L57 16 47 46 54 51V57Z"
-        .King => "M28 5H36V12H43V19H36V24L52 19 56 29 46 45 54 51V57H10V51L18 45 8 29 12 19 28 24V19H21V12H28Z"
-        .Pawn => "M14 57V51L24 43V36C12 25 23 15 32 15 41 15 52 25 40 36V43L50 51V57Z"
+fn graphite(kind: Kind, white: bool) -> (str, str) {
+    let glint = if white { "#FFFFFF" } else { "#A6B8C5" }
+    let cut = if white { "#364450" } else { "#080D13" }
+    let eye = if white { "#101316" } else { "#F6FAFF" }
+    let (path, facets) = match kind {
+        .Rook => (
+            "M11 12H20V21H27.5V12H36.5V21H44V12H53V28L45 33V46L53 51V58.5H11V51L19 46V33L11 28Z",
+            """
+            <path d="M11 12H20V15H14V26H11ZM27 12H37V15H27ZM44 12H53V15H44ZM19 33H23V45L15 50H12L19 46Z"/>
+            <path d="M11 26H53V28L45 33H19L11 28Z" fill="$cut" opacity=".52"/>
+            <path d="M18 31H46V34H18Z" fill="$cut"/>
+            <path d="M13 25H51V26.5H13ZM20 34H44V35.5H20Z"/>
+            """
+        )
+        .Knight => (
+            "M11 58.5V51L29 34 26 31 15 39 7 33 18 18 26 15 25 7 41 13 50 24 53 42 50 48 53 51V58.5Z",
+            """
+            <path d="M26 8L40 14 49 25 52 42 48 45 44 27 36 17Z" fill="$cut" opacity=".84"/>
+            <path d="M27 11L39 17 46 27 49 43 46 45 41 28ZM9 33L19 19 29 16 21 22 12 35Z"/>
+            <path d="M31 25L37 34 22 46H17L32 34Z" fill="$cut" opacity=".55"/>
+            <path d="M20 25L28 20 26 25 21 27Z" fill="$eye"/>
+            """
+        )
+        .Bishop => (
+            "M11 58.5V51L22 45V39Q11 30 22 19L32 9 38 15 27 30 42 20Q52 31 42 39V45L53 51V58.5Z",
+            """
+            <path d="M20 32Q18 26 25 20L32 13 24 26 22 34ZM23 41H27L26 46 17 50H14L23 45Z"/>
+            <path d="M20 36H44L42 41H22Z" fill="$cut" opacity=".85"/>
+            <path d="M21 35H43V36.5H21Z"/>
+            """
+        )
+        .Queen => (
+            "M11 58.5V51L19 46 7 19 20 29 18 13 28 25 32 8 36 25 46 13 44 29 57 19 45 46 53 51V58.5Z",
+            """
+            <path d="M10 23L20 32 25 40H19ZM20 18L28 28 30 39ZM32 14L34 26 32 36 30 26Z"/>
+            <path d="M38 40L44 31 53 24 45 40ZM16 40H48L46 44H18Z" fill="$cut" opacity=".8"/>
+            <path d="M17 39H47V40.5H17ZM19 44H45V45.5H19Z"/>
+            """
+        )
+        .King => (
+            "M28.5 6H35.5V12H42V18.5H35.5V27L49 22 55 30 45 46 53 51V58.5H11V51L19 46 9 30 15 22 28.5 27V18.5H22V12H28.5Z",
+            """
+            <path d="M29 7H35V9H31V16H23V13H29ZM11 30L16 24 31 30 18 28 15 31 21 43Z"/>
+            <path d="M17 32L32 38 47 32 32 43ZM46 28L49 25 53 30 44 44H40L49 31Z" fill="$cut" opacity=".85"/>
+            <path d="M19 35L32 43 45 35 32 46Z"/>
+            """
+        )
+        .Pawn => (
+            "M15 58.5V51L25 44V39C16 32 21 19.5 32 19.5C43 19.5 48 32 39 39V44L49 51V58.5Z",
+            """
+            <path d="M23 32Q22 22 33 22Q26 25 26 32ZM26 42H30L29 45 21 50H18L26 44Z"/>
+            <path d="M24 38Q32 40 40 38V42H24Z" fill="$cut" opacity=".86"/>
+            """
+        )
     }
+    let (left, right) = if kind == .Pawn { (16u64, 48u64) } else { (12u64, 52u64) }
+    let details = """
+        <g fill="$glint">
+          $facets
+          <path d="M$left 50H$right V53H$left Z" fill="$cut"/>
+          <path d="M$left 53H$right V54.5H$left Z"/>
+        </g>
+        """
+    (path, details)
 }
 
-fn detail(kind: Kind, white: bool) -> str {
-    match kind {
-        .Rook => {
-            let opacity = if white { ".26" } else { ".58" }
-            "<path d='M11 25H53L47 30H17Z' fill='#12191F' opacity='$opacity'/><path d='M17 30H47V32H17Z' opacity='.8'/>"
-        }
-        .Knight => {
-            let opacity = if white { ".45" } else { ".14" }
-            "<path d='M33 16L43 21 48 47H37L39 29Z' fill='#FFF' opacity='$opacity'/><path d='M20 22L27 19 24 23 20 24Z'/>"
-        }
-        .Bishop => "<path d='M20 37H44L41 40H23Z' opacity='.75'/>"
-        .Queen => "<path d='M16 39H48L47 42H17Z' opacity='.85'/>"
-        .King => "<path d='M18 29L32 35 46 29 32 39Z' opacity='.87'/>"
-        .Pawn => "<path d='M21 47H43L47 50H17Z' opacity='.8'/>"
-    }
-}
-
-fn graphite(kind: Kind, side: Side, compact: bool) -> str {
-    let white = side == .White
-    // Bleed's exported contour is heavier than its nominal 1.6-unit stroke.
-    // Keep the foot and crown at least 1.5 points thick at 44-point cells.
-    let stroke = if compact { "2.5" } else { "2.2" }
-    let (a, b, c, d, accent) = if white {
-        ("#FCFEFA", "#F8F9F4", "#E9EDEE", "#AFB9BF", "#12191F")
-    } else {
-        ("#353E45", "#1B2126", "#171D21", "#10161D", "#F6F5ED")
-    }
-    let (shadow, foot) = if kind == .Pawn {
-        ("cx='33.5' rx='18.5'", "")
-    } else {
-        ("cx='33' rx='23'", "<path d='M12 50H52V52H12Z' opacity='.85'/>")
-    }
-    """
-    <svg viewBox="0 0 64 64">
-      <defs><linearGradient id="alloy" x2="100%" y2="24%">
-        <stop offset="0" stop-color="$a"/><stop offset=".3333" stop-color="$b"/>
-        <stop offset=".6667" stop-color="$c"/><stop offset="1" stop-color="$d"/>
-      </linearGradient></defs>
-      <ellipse $shadow cy="56.5" ry="2.5" fill="#12191F" opacity=".23"/>
-      <path d="${body(kind)}" fill="url(#alloy)" stroke="#12191F" stroke-width="$stroke"/>
-      <g fill="$accent">${detail(kind, white)}$foot</g>
-    </svg>
-    """
-}
+// Use the same contour for all three states so filling the seat keeps
+// its edges fixed. Only the vacant state has a gap in the bottom edge.
+priv const SEAT_PATH: str = "M9 21H4V18L7 16V11L4 9V3H7.5V7H10.5V3H13.5V7H16.5V3H20V9L17 11V16L20 18V21H15"
 
 fn seat(white: bool) -> str {
-    let style = if white { "fill='#F8F9F4'" } else { "fill='#101316' stroke='#FFFCF4' stroke-width='3.5'" }
-    let foot = if white { "" } else { "<path d='M10 51H54V57H10Z' fill='#FFFCF4'/>" }
-    "<svg viewBox='0 0 64 64'><path d='$TOWER' $style/>$foot</svg>"
+    let body = if white { "#FFFCF4" } else { "#101316" }
+    let foot = if white { "" } else { "<path d='M4 18H20V21H4Z' fill='#FFFCF4'/>" }
+    "<svg viewBox='0 0 24 24'><path d='${SEAT_PATH}Z' fill='$body' stroke='#FFFCF4' stroke-width='1.6'/>$foot</svg>"
 }
 
-const VACANT: str = """
-    <svg viewBox="0 0 24 24">
-      <path d="M10 21H4V18L7 16V11L4 9V3H7.5V7H10.5V3H13.5V7H16.5V3H20V9L17 11V16L20 18V21H14"
-        fill="none" stroke="#B6BDC5" stroke-width="1.5"/>
-    </svg>
-    """
-
-const KINDS: [Kind; 6] = [.Pawn, .Knight, .Bishop, .Rook, .Queen, .King]
+const VACANT: str = "<svg viewBox='0 0 24 24'><path d='$SEAT_PATH' fill='none' stroke='#B6BDC5' stroke-width='1.25'/></svg>"

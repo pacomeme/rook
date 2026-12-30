@@ -1,0 +1,39 @@
+namespace rook
+
+// Sample the same straight RGBA pixels uploaded by the native texture loader.
+priv fn art_sample(surface: svg.Surface, x: u64, y: u64) -> (u8, u8, u8, u8) {
+    let i = (y * surface.width + x) * 4
+    (surface.pixels[i], surface.pixels[i + 1], surface.pixels[i + 2], surface.pixels[i + 3])
+}
+
+test "piece silhouettes have a dark foot, a transparent margin and an open mitre" {
+    for set in SETS {
+        for kind in KINDS {
+            for compact in [true, false] {
+                for side in [Side.White, .Black] {
+                    let .Some(piece) = (try svg.render(set.art(kind, side, compact), 64, 64)).ok() else {
+                        assert false
+                        return
+                    }
+                    let (r, g, b, a) = art_sample(piece, 32, 58)
+                    assert a == 255 && r < 64 && g < 64 && b < 90
+                    assert art_sample(piece, 32, 62).3 == 0
+                    assert art_sample(piece, 32, 3).3 == 0
+                    if kind == .Bishop {
+                        assert art_sample(piece, 39, 18).3 == 0
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "only the empty seat has an open foot" {
+    let .Some(open) = (try svg.render(VACANT, 24, 24)).ok() else { assert false; return }
+    assert art_sample(open, 12, 21).3 == 0
+    for white in [true, false] {
+        let .Some(filled) = (try svg.render(seat(white), 24, 24)).ok() else { assert false; return }
+        assert art_sample(filled, 12, 19) == (255, 252, 244, 255)
+        assert art_sample(filled, 12, 13).0 == if white { 255 } else { 16 }
+    }
+}
