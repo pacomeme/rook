@@ -1,0 +1,48 @@
+"""PR selection must never narrow the merge queue or hide a failed job."""
+
+import unittest
+
+from checks import check_results, docs_only, plan
+
+
+class CheckTests(unittest.TestCase):
+    def test_docs_only_excludes_release_inputs_and_renamed_code(self):
+        self.assertTrue(docs_only(["site/AGENTS.md", "web/AGENTS.md"]))
+        for paths in (
+            [],
+            ["release/notes/0.1.0.md"],
+            [".github/policy.md"],
+            ["README.md", "game.blood"],
+            ["new.md", "old.c"],
+            ["docs/unknown"],
+        ):
+            with self.subTest(paths=paths):
+                self.assertFalse(docs_only(paths))
+        self.assertEqual(plan("pull_request", ""), "code")
+
+    def test_only_pull_requests_can_skip_platforms(self):
+        docs = dict(
+            plan="success",
+            web="skipped",
+            linux="skipped",
+            windows="skipped",
+            macos="skipped",
+        )
+        code = dict(docs, web="success", linux="success", windows="success")
+        check_results("pull_request", "docs", docs)
+        check_results("pull_request", "code", code)
+        for event in ("push", "merge_group", "workflow_dispatch"):
+            self.assertEqual(plan(event, ""), "full")
+            check_results(event, "full", dict(code, macos="success"))
+            for mode in ("docs", "code", "full", ""):
+                with self.assertRaises(SystemExit):
+                    check_results(event, mode, code)
+        for job in code:
+            for status in ("failure", "cancelled", None):
+                with (
+                    self.subTest(job=job, status=status),
+                    self.assertRaises(SystemExit),
+                ):
+                    check_results("pull_request", "code", {**code, job: status})
+        with self.assertRaises(SystemExit):
+            check_results("pull_request", "code", docs)

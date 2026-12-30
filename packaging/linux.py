@@ -8,13 +8,13 @@ import shlex
 import shutil
 import urllib.request
 import zipfile
-from pathlib import Path
 
 from common import (
     NOTICE,
     PACKAGING,
     ROOT,
     build_executable,
+    build_info,
     check_payload,
     require,
     run,
@@ -40,11 +40,11 @@ def fetch_tools(directory):
 
 def toolchain(directory, clang, env):
     with zipfile.ZipFile(directory / "wgpu.zip") as archive:
-        # Rook uses the headers and the shared library, not the static archive.
+        # Expose only the archive. Blood's isolated native tests clear LD_LIBRARY_PATH.
         for name in (
             "include/webgpu/webgpu.h",
             "include/webgpu/wgpu.h",
-            "lib/libwgpu_native.so",
+            "lib/libwgpu_native.a",
         ):
             archive.extract(name, directory)
     wrapper = directory / "bin" / "rook-clang"
@@ -68,25 +68,34 @@ def toolchain(directory, clang, env):
     return {**env, "BLOOD_CC": str(wrapper)}
 
 
-def validate_runtime(executable, library, env):
-    for path in (executable, library):
-        with path.open("rb") as stream:
-            header = stream.read(20)
-        require(
-            header[:6] == b"\x7fELF\x02\x01" and header[18:20] == b"\x3e\x00",
-            f"expected an x64 ELF binary: {path}",
-        )
-    rpath = "$ORIGIN/../lib/rook"
-    run("patchelf", "--set-rpath", rpath, executable)
+def validate_runtime(executable, env):
+    with executable.open("rb") as stream:
+        header = stream.read(20)
     require(
-        run("patchelf", "--print-rpath", executable, capture=True).strip() == rpath,
-        "wrong Linux runtime search path",
+        header[:6] == b"\x7fELF\x02\x01" and header[18:20] == b"\x3e\x00",
+        f"expected an x64 ELF binary: {executable}",
+    )
+    # Check the renderer before stripping, then inspect the actual shipped ELF.
+    symbols = run("nm", "--defined-only", executable, capture=True)
+    require(
+        re.search(r"(?m) [Tt] wgpuCreateInstance$", symbols),
+        "Linux executable must contain the statically linked wgpu-native renderer",
+    )
+    run("strip", "--strip-all", executable)
+    # Blood UI adds /usr/local/lib. The shipped binary needs only system paths.
+    run("patchelf", "--remove-rpath", executable)
+    require(
+        not run("patchelf", "--print-rpath", executable, capture=True).strip(),
+        "unexpected Linux runtime search path",
     )
     dependencies = run(
         "patchelf", "--print-needed", executable, capture=True
     ).splitlines()
+    require(
+        not any("libwgpu_native" in name for name in dependencies),
+        "Linux executable depends on shared wgpu-native",
+    )
     required = {
-        library.name,
         "libwayland-client.so.0",
         "libxcb.so.1",
         "libxcb-randr.so.0",
@@ -104,16 +113,13 @@ def validate_runtime(executable, library, env):
     )
     loader_env = {key: value for key, value in env.items() if not key.startswith("LD_")}
     linked = run("ldd", executable, env=loader_env, capture=True)
-    resolved = re.search(r"(?m)^\s*libwgpu_native\.so => (.+) \(0x[0-9a-f]+\)$", linked)
     require(
-        "not found" not in linked
-        and resolved
-        and Path(resolved[1]).resolve() == library.resolve(),
-        f"Linux runtime could not load the bundled GPU library and its dependencies:\n{linked}",
+        "not found" not in linked and "libwgpu_native" not in linked,
+        f"Unexpected Linux runtime dependencies:\n{linked}",
     )
 
 
-def debian_dependencies(stage, executable, library):
+def debian_dependencies(stage, executable):
     debian = stage / "debian"
     debian.mkdir()
     (debian / "control").write_text(
@@ -122,9 +128,7 @@ def debian_dependencies(stage, executable, library):
     result = run(
         "dpkg-shlibdeps",
         "-O",
-        f"-l{library.parent}",
         executable,
-        library,
         cwd=stage,
         capture=True,
     ).strip()
@@ -201,12 +205,14 @@ def build_appimage(stage, appdir, tools, artifact, version, env):
     check_payload(appdir, stage / "squashfs-root")
 
 
-def linux(stage, output, names, version, env):
+def linux(stage, output, names, version, env, check):
     for name in (
         "patchelf",
         "dpkg-deb",
         "dpkg-shlibdeps",
         "ldd",
+        "nm",
+        "strip",
         "desktop-file-validate",
         "pkg-config",
     ):
@@ -216,15 +222,17 @@ def linux(stage, output, names, version, env):
     fetch_tools(tools)
     appdir = stage / "Rook.AppDir"
     executable = appdir / "usr/bin/rook"
-    build_executable(executable, toolchain(tools, clang, env))
-
-    library = appdir / "usr/lib/rook/libwgpu_native.so"
-    library.parent.mkdir(parents=True)
-    shutil.copyfile(tools / "lib" / library.name, library)
-    validate_runtime(executable, library, env)
+    native = toolchain(tools, clang, env)
+    if check:
+        # Native Blood tests and the oracle link the desktop package, including UI.
+        run("blood", "pkg", "fetch", env=native)
+        run("make", "ci-native", env=native)
+    build_executable(executable, native, symbols=True)
+    validate_runtime(executable, env)
 
     docs = appdir / "usr/share/doc/rook"
     docs.mkdir(parents=True)
+    build_info(docs, version, env)
     shutil.copyfile(ROOT / "LICENSE", docs / "LICENSE")
     shutil.copyfile(ROOT / NOTICE, docs / NOTICE)
     for name in ("wgpu-native.LICENSE.APACHE", "wgpu-native.LICENSE.MIT"):
@@ -238,6 +246,6 @@ def linux(stage, output, names, version, env):
     run("desktop-file-validate", desktop_file)
 
     appimage, deb = (output / name for name in names)
-    depends = debian_dependencies(stage, executable, library)
+    depends = debian_dependencies(stage, executable)
     build_deb(stage, appdir, deb, version, depends)
     build_appimage(stage, appdir, tools, appimage, version, env)

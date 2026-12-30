@@ -1,0 +1,40 @@
+name: Set up Blood on Linux
+description: Install the pinned compiler and oracle, optionally with desktop libraries.
+inputs:
+  desktop:
+    description: Install the Linux UI and desktop packaging dependencies
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        DESKTOP: ${{ inputs.desktop }}
+      run: |
+        packages=(clang-20 lld-20 libclang-rt-20-dev libllvm20)
+        if [[ "$DESKTOP" == true ]]; then
+          packages+=(
+            libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev
+            libfontconfig-dev libfreetype-dev libharfbuzz-dev libglib2.0-dev pkg-config
+            libvulkan1 mesa-vulkan-drivers libfuse2t64
+            desktop-file-utils dpkg-dev binutils patchelf
+          )
+        fi
+        sudo apt-get -o Acquire::Retries=3 update
+        sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends "${packages[@]}"
+        python3 ci/install-blood.py "$RUNNER_TEMP/blood"
+        bash ci/linux-web.sh "$RUNNER_TEMP/web"
+        {
+          echo "$RUNNER_TEMP/web"
+          echo "/usr/lib/llvm-20/bin"
+          echo "$RUNNER_TEMP/blood"
+        } >> "$GITHUB_PATH"
+        {
+          echo "PYTHONPATH=$RUNNER_TEMP/web"
+          echo "BLOOD_STD_STORE=$RUNNER_TEMP/blood/std-store"
+          echo "BLOOD_CC=/usr/bin/clang-20"
+          echo "BLOOD_GIT=/usr/bin/git"
+          echo "BLOOD_LIBLLVM=/usr/lib/x86_64-linux-gnu/libLLVM.so.20.1"
+          echo "ROOK_WASM_CC=/usr/bin/clang-20"
+          echo "BLOOD_WASM_LD=/usr/lib/llvm-20/bin/wasm-ld"
+        } >> "$GITHUB_ENV"

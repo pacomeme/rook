@@ -3,14 +3,47 @@
 import os
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
-from common import PackageError, check_payload
+from common import PackageError, build_info, check_payload
+from linux import toolchain
 
 from build import ARTIFACTS, deliver, host_target, package_version, pe_header
 
 
 class PackageTests(unittest.TestCase):
+    def test_linux_linker_only_sees_the_static_gpu_archive(self):
+        # Blood runs isolated tests with LD_LIBRARY_PATH removed.
+        with tempfile.TemporaryDirectory() as scratch:
+            tools = Path(scratch)
+            with zipfile.ZipFile(tools / "wgpu.zip", "w") as archive:
+                for path in (
+                    "include/webgpu/webgpu.h",
+                    "include/webgpu/wgpu.h",
+                    "lib/libwgpu_native.a",
+                    "lib/libwgpu_native.so",
+                ):
+                    archive.writestr(path, b"from the pinned SDK")
+            with patch("linux.run", return_value="-I/gio"):
+                native = toolchain(tools, "/bin/clang", {})
+            self.assertEqual(
+                sorted(p.name for p in (tools / "lib").iterdir()), ["libwgpu_native.a"]
+            )
+            self.assertIn(f"-L{tools / 'lib'}", Path(native["BLOOD_CC"]).read_text())
+
+    def test_ci_packages_identify_the_exact_commit(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            folder = Path(scratch)
+            commit = "a" * 40
+            build_info(folder, "1.2.3", {"GITHUB_SHA": commit})
+            self.assertEqual(
+                (folder / "BUILD.txt").read_text(), f"Rook 1.2.3 {commit}\n"
+            )
+            with self.assertRaisesRegex(PackageError, "invalid GITHUB_SHA"):
+                build_info(folder, "1.2.3", {"GITHUB_SHA": "main"})
+
     def test_supported_hosts_are_native(self):
         self.assertEqual(host_target("Darwin", "arm64"), "macOS")
         self.assertEqual(host_target("Windows", "AMD64"), "Windows")

@@ -1,0 +1,81 @@
+name: Release Rook
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_run:
+        description: Successful Build and verify Rook push run ID for the current main commit
+        required: true
+        type: string
+  schedule:
+    - cron: '27 9 * * 1'
+
+permissions: {}
+
+concurrency:
+  group: rook-releases
+  cancel-in-progress: false
+
+jobs:
+  review:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'pacomeme/rook' && github.ref == 'refs/heads/main' && !github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      hash: ${{ steps.review.outputs.hash }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/candidate
+        with:
+          run: ${{ inputs.build_run }}
+      - id: review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ inputs.build_run }}
+        run: node release/github.mjs review
+
+  publish:
+    needs: review
+    environment: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/candidate
+        with:
+          run: ${{ inputs.build_run }}
+      - name: Recheck approval and publish the verified draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ inputs.build_run }}
+          MANIFEST_SHA256: ${{ needs.review.outputs.hash }}
+        run: node release/github.mjs publish
+
+  verify:
+    needs: [review, publish]
+    if: always() && github.repository == 'pacomeme/rook' && (github.event_name == 'schedule' || needs.publish.result == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/node
+      - name: Download and verify latest anonymously
+        env:
+          MANIFEST_SHA256: ${{ needs.review.outputs.hash }}
+        run: node release/github.mjs verify

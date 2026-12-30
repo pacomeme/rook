@@ -17,6 +17,7 @@ SolidCompression=yes
 [Files]
 Source: "payload\Rook.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "payload\VERSION.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "payload\BUILD.txt"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "payload\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "payload\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 

@@ -4,6 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { downloadsModule } from './downloads.mjs';
+import { buildIdentity } from '../release/identity.mjs';
 
 const { ROOK_WASM_CC, BLOOD_WASM_LD, ROOK_DOWNLOADS_JSON } = process.env;
 if (!ROOK_WASM_CC || !BLOOD_WASM_LD) {
@@ -38,7 +39,12 @@ try {
     '--opt', 'z', '-o', 'rook.wasm'], target);
   mkdirSync('build/site', { recursive: true });
   copyFileSync(join(stage, 'rook.wasm'), 'build/rook.wasm');
-  const art = execFileSync('blood', ['run', 'rook.art.main', '--release']);
+  // Reuse the engine sources with the native compiler, without desktop UI or GPU libraries.
+  rmSync(join(stage, 'bridge.blood'));
+  copyFileSync('graphite.blood', join(stage, 'graphite.blood'));
+  copyFileSync('web/art.blood', join(stage, 'art.blood'));
+  writeFileSync(join(stage, 'package.blood'), 'Package { name: "rook", caps: [.Stdio] }\n');
+  const art = execFileSync('blood', ['run', 'rook.art.main', '--release'], { cwd: stage });
   writeFileSync(join(stage, 'pieces.mjs'), art);
   writeFileSync(join(stage, 'downloads.mjs'), downloads);
   for (const name of ['app', 'board', 'strip', 'engine']) {
@@ -47,10 +53,11 @@ try {
   const js = execFileSync('esbuild', ['app.mjs', '--bundle', '--loader:.wasm=binary', '--minify'],
     { cwd: stage, encoding: 'utf8' });
   const css = execFileSync('esbuild', ['site/page.css', '--bundle', '--minify'], { encoding: 'utf8' });
+  const stamp = process.env.GITHUB_SHA ? `<!-- ${buildIdentity(process.env.GITHUB_SHA)} -->\n` : '';
   const page = readFileSync('site/index.html', 'utf8')
     .replace('/* styles */', () => css)
     .replace('/* script */', () => js)
-    .concat(`\n<!--\n${license}\n\n${notices}\n-->\n`);
+    .concat(`\n${stamp}<!--\n${license}\n\n${notices}\n-->\n`);
   writeFileSync('build/site/play.html', page);
   copyFileSync('build/site/play.html', 'build/Rook.html');
   console.log(`Built build/site/play.html (${Buffer.byteLength(page)} bytes)`);

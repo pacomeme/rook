@@ -2,6 +2,7 @@
 
 import filecmp
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -18,6 +19,14 @@ class PackageError(Exception):
 def require(condition, message):
     if not condition:
         raise PackageError(message)
+
+
+def build_info(directory, version, env):
+    commit = env.get("GITHUB_SHA")
+    if commit is None:
+        return
+    require(re.fullmatch("[0-9a-f]{40}", commit), "invalid GITHUB_SHA")
+    (directory / "BUILD.txt").write_text(f"Rook {version} {commit}\n", encoding="ascii")
 
 
 def run(*args, cwd=ROOT, env=None, capture=False, timeout=900):
@@ -45,12 +54,13 @@ def tool(name):
     return Path(path).absolute()
 
 
-def build_executable(output, env):
+def build_executable(output, env, *, symbols=False):
     output.parent.mkdir(parents=True, exist_ok=True)
     # Fetch the lockfile's exact dependencies before the frozen build (also on a cold cache).
     blood = tool("blood")
     run(blood, "pkg", "fetch", env=env)
-    run(blood, "--frozen", "build", "--release", "-o", output, env=env)
+    flags = ["--symbols"] if symbols else []
+    run(blood, "--frozen", "build", "--release", *flags, "-o", output, env=env)
     require(
         output.is_file() and output.stat().st_size > 0,
         f"Blood did not produce {output}",

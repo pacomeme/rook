@@ -20,6 +20,7 @@ from common import (
     ROOT,
     PackageError,
     build_executable,
+    build_info,
     check_payload,
     require,
     run,
@@ -72,10 +73,10 @@ def macos(stage, output, version, env, identity, notary_profile):
         run("lipo", "-archs", executable, capture=True).strip() == "arm64",
         "expected an arm64 Mach-O",
     )
-    build_info = run("otool", "-l", executable, capture=True)
+    load_commands = run("otool", "-l", executable, capture=True)
     require(
-        re.search(r"(?m)^\s+minos 15\.0\s*$", build_info),
-        f"expected a macOS 15.0 deployment target:\n{build_info}",
+        re.search(r"(?m)^\s+minos 15\.0\s*$", load_commands),
+        f"expected a macOS 15.0 deployment target:\n{load_commands}",
     )
 
     metadata = plistlib.loads((ROOT / "mac" / "Info.plist").read_bytes())
@@ -86,6 +87,7 @@ def macos(stage, output, version, env, identity, notary_profile):
     )
     (contents / "Info.plist").write_bytes(plistlib.dumps(metadata))
     (contents / "Resources").mkdir()
+    build_info(contents / "Resources", version, env)
     shutil.copyfile(ROOT / "LICENSE", contents / "Resources" / "LICENSE")
     shutil.copyfile(ROOT / NOTICE, contents / "Resources" / NOTICE)
 
@@ -197,6 +199,7 @@ def windows(stage, output, version, env):
     shutil.copyfile(ROOT / "LICENSE", payload / "LICENSE")
     shutil.copyfile(ROOT / NOTICE, payload / NOTICE)
     (payload / "VERSION.txt").write_text(f"{version}\n", encoding="ascii")
+    build_info(payload, version, env)
 
     portable, installer = (output / name for name in ARTIFACTS["Windows"])
     with zipfile.ZipFile(portable, "w", compression=zipfile.ZIP_DEFLATED) as archive:
@@ -254,6 +257,11 @@ def deliver(staged, destination, names):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
+        "--check-linux",
+        action="store_true",
+        help="run native CI checks with the Linux desktop toolchain before packaging",
+    )
+    parser.add_argument(
         "--mac-sign-identity", help="Developer ID Application identity (macOS only)"
     )
     parser.add_argument(
@@ -262,6 +270,9 @@ def main():
     args = parser.parse_args()
     try:
         target = host_target(platform.system(), platform.machine())
+        require(
+            not args.check_linux or target == "Linux", "--check-linux requires Linux"
+        )
         require(
             target == "macOS"
             or not (args.mac_sign_identity or args.mac_notary_profile),
@@ -294,7 +305,7 @@ def main():
             else:
                 from linux import linux
 
-                linux(stage, output, ARTIFACTS[target], version, env)
+                linux(stage, output, ARTIFACTS[target], version, env, args.check_linux)
             deliver(output, build / "dist", ARTIFACTS[target])
     except (
         PackageError,
