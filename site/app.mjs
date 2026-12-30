@@ -1,7 +1,8 @@
 import wasm from './rook.wasm';
 import { createEngine } from './engine.mjs';
 import { createBoard } from './board.mjs';
-import { createStrip } from './strip.mjs';
+import { createStrip, setPicker } from './strip.mjs';
+import { sets } from './pieces.mjs';
 import { downloads } from './downloads.mjs';
 import { desktopPlatform } from './platform.mjs';
 
@@ -9,7 +10,7 @@ const help = document.querySelector('#instructions');
 const download = document.querySelector('#download');
 const downloadDialog = document.querySelector('#downloads');
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-const preferences = { hints: true, coordinates: true, animate: true };
+const preferences = { set: 'Graphite', hints: true, coordinates: true, animate: true };
 const announcement = document.querySelector('#announce');
 const restart = document.querySelector('#new');
 const instructions = document.querySelector('#help');
@@ -91,7 +92,9 @@ function loadPreferences() {
   try {
     const saved = JSON.parse(localStorage.getItem('rook.display'));
     for (const key of Object.keys(preferences)) {
-      if (typeof saved?.[key] === 'boolean') preferences[key] = saved[key];
+      if (key === 'set') {
+        if (typeof saved?.set === 'string' && Object.hasOwn(sets, saved.set)) preferences.set = saved.set;
+      } else if (typeof saved?.[key] === 'boolean') preferences[key] = saved[key];
     }
   } catch {
     // Local files and private tabs can disallow storage. Play still works.
@@ -121,6 +124,22 @@ function start(engine) {
   const openings = document.querySelector('#openings');
   const moveHistory = document.querySelector('#history');
   const undo = document.querySelector('#undo');
+  const gallery = document.querySelector('#sets');
+  const picker = gallery && setPicker(set => {
+    if (state.panel !== 'Closed') return;
+    action('save', { set });
+  });
+  if (gallery) {
+    const materials = { Graphite: 'Anodized aluminum', Prism: 'Tinted resin', Atelier: 'Porcelain & walnut' };
+    for (const radio of picker.group.children) {
+      const material = document.createElement('span');
+      material.className = 'material';
+      material.textContent = materials[radio.dataset.set];
+      radio.append(material);
+    }
+    gallery.append(picker.group);
+    gallery.hidden = false;
+  }
   let flipped = false;
   let state;
   let frame;
@@ -195,6 +214,7 @@ function start(engine) {
 
   function preview(settings) {
     board.render(state, { ...settings, flipped, animate: false });
+    picker?.select(settings.set);
   }
 
   function renderSidebar(replaced) {
@@ -229,6 +249,7 @@ function start(engine) {
     renderGameSave();
     board.render(state, { ...preferences, flipped, animate });
     strip.render(state, { ...preferences, flipped });
+    picker?.select(preferences.set);
     if (openings && (!previous || replaced || changedSeat || previous.moves.length !== state.moves.length ||
         previous.over !== state.over)) {
       renderSidebar(replaced);
@@ -389,7 +410,7 @@ function start(engine) {
         } catch {
           // Retain the preference for this page when storage is disabled.
         }
-        engine.command('Cancel');
+        if (state.panel !== 'Closed') engine.command('Cancel');
         break;
       default: throw Error(`Unknown action: ${name}`);
     }

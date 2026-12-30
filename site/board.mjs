@@ -1,5 +1,5 @@
 // The engine owns the position. Only focus, selection and direct manipulation live here.
-import { pieces } from './pieces.mjs'
+import { sets } from './pieces.mjs'
 
 const names = { K: 'king', Q: 'queen', R: 'rook', B: 'bishop', N: 'knight', P: 'pawn' }
 const file = i => i % 8
@@ -31,8 +31,8 @@ function buildGrid(root) {
   return cells
 }
 
-function setPiece(cell, piece) {
-  if (cell.dataset.piece === piece) return
+function setPiece(cell, piece, pieces, changedSet) {
+  if (!changedSet && cell.dataset.piece === piece) return
   cell.dataset.piece = piece
   const previous = cell.querySelector('img')
   if (!piece) {
@@ -142,6 +142,9 @@ export function createBoard(root, play) {
     if (changed) cursor = state.turn === 'white' ? 52 : 12
     root.setAttribute('aria-disabled', String(!playable()))
     root.classList.toggle('coordinates', options.coordinates)
+    const game = root.parentElement
+    const changedSet = game.dataset.set !== options.set
+    if (changedSet) game.dataset.set = options.set
     const king = state.turn === 'white' ? 'K' : 'k'
     for (const [slot, cell] of cells.entries()) {
       const i = orient(slot)
@@ -154,7 +157,7 @@ export function createBoard(root, play) {
       cell.classList.toggle('check', state.check && state.cells[i] === king)
       cell.classList.toggle('origin', state.last?.from === i)
       cell.classList.toggle('destination', state.last?.to === i)
-      setPiece(cell, state.cells[i])
+      setPiece(cell, state.cells[i], sets[options.set], changedSet)
     }
     markSelection()
     if (focused && document.activeElement !== cellAt(cursor)) focus()

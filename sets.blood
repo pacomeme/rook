@@ -1,0 +1,123 @@
+namespace rook
+
+// Rook.bleed / Three sets. Paths are in the same 64-point space as Graphite.
+@derive(Copy, Eq)
+enum ChessSet { Graphite, Prism, Atelier }
+
+const SETS: [ChessSet; 3] = [.Graphite, .Prism, .Atelier]
+
+fn ChessSet.index(set: ChessSet) -> u64 {
+    match set { .Graphite => 0, .Prism => 1, .Atelier => 2 }
+}
+
+fn ChessSet.name(set: ChessSet) -> str {
+    match set { .Graphite => "Graphite", .Prism => "Prism", .Atelier => "Atelier" }
+}
+
+@derive(Copy)
+struct Palette {
+    light: u32
+    dark: u32
+    strip: u32
+}
+
+fn ChessSet.palette(set: ChessSet) -> Palette {
+    match set {
+        .Graphite => Palette { light: 0xCFD5D4, dark: 0x798891, strip: 0x15191D }
+        .Prism => Palette { light: 0xD8CDFA, dark: 0x9382BA, strip: 0x1C1237 }
+        .Atelier => Palette { light: 0xE9D1A8, dark: 0xB58662, strip: 0x35241C }
+    }
+}
+
+priv fn prism(kind: Kind, white: bool) -> (str, str) {
+    let eye = if white { "#260D57" } else { "#F8F4FF" }
+    match kind {
+        .Pawn => (
+            "M18 57C9 57 11 48 19 46Q27 42 24 37C13 28 20 15 32 15S51 28 40 37Q37 42 45 46C53 48 55 57 46 57Z",
+            "<path d='M22 27Q25 17 34 19Q26 22 26 27Z' opacity='.88'/>"
+        )
+        .Knight => (
+            "M15 57Q9 56 13 49Q15 44 27 37L29 31 17 37C11 42 3 34 10 27L19 18Q21 14 28 14L26 7Q27 4 32 6Q55 13 53 37L54 51Q55 57 48 57Z",
+            "<circle cx='24' cy='21' r='2.2' fill='$eye'/><path d='M31 10Q53 18 49 42Q47 19 31 10Z' opacity='.75'/>"
+        )
+        .Bishop => (
+            "M14 57C8 56 7 49 15 46Q26 44 22 38Q11 30 21 17L30 7Q32 5 35 8L39 13 29 28Q29 31 32 29L43 18Q52 30 42 38Q38 44 49 46C57 49 56 56 50 57Z",
+            "<path d='M20 29Q20 22 31 13L23 29Z' opacity='.8'/>"
+        )
+        .Rook => (
+            "M10 13Q10 9 14 9H18Q22 9 22 13V19Q25 22 27 19V13Q27 9 31 9H33Q37 9 37 13V19Q39 22 42 19V13Q42 9 46 9H50Q54 9 54 13V23Q54 29 46 32Q44 42 51 46C57 50 56 57 50 57H14C8 57 7 50 13 46Q20 42 18 32Q10 29 10 23Z",
+            "<path d='M14 13Q16 11 17 14L16 23Q13 24 14 13Z'/><path d='M19 31Q32 35 45 31L44 35Q32 39 20 35Z' fill='#260D57' opacity='.4'/><path d='M12 24Q18 30 50 25Q46 29 25 29Q13 29 12 24Z' opacity='.55'/>"
+        )
+        .Queen => (
+            "M14 57Q6 56 12 48L18 44 7 22Q5 14 12 17L21 25 18 15Q17 8 23 11L29 21V10Q32 2 35 10V21L41 11Q47 8 46 15L43 25 52 17Q59 14 57 22L46 44 52 48Q58 56 50 57Z",
+            "<path d='M11 22L21 34 20 38Z' opacity='.9'/>"
+        )
+        .King => (
+            "M28 9Q32 1 36 9V13H41Q48 17 41 21H36V26C51 15 61 27 51 39L46 45Q58 51 52 57H12Q6 51 18 45L13 39C3 27 13 15 28 26V21H23Q16 17 23 13H28Z",
+            "<path d='M14 32Q14 24 24 27L20 29Q17 28 17 33Z' opacity='.87'/>"
+        )
+    }
+}
+
+priv fn atelier(kind: Kind) -> (str, str) {
+    let edge_y: u64 = if kind == .Rook { 47 } else if kind == .Queen || kind == .King { 40 } else { 36 }
+    let details = "<rect x='21' y='$edge_y' width='22' height='2' opacity='.78'/>"
+    let path = match kind {
+        .Knight => return (
+            "M10 57L11 51 16 48Q14 43 27 38Q34 34 31 27Q29 32 22 32L14 38Q10 39 7 32L18 18 23 14 22 6 30 11 34 6 36 12Q52 14 54 40H48V48L53 51 54 57Z",
+            "<path d='M36 15Q50 21 51 36L46 34 44 37Q47 24 36 15Z' fill='#34190E' opacity='.75'/><circle cx='24' cy='21' r='1.85'/><circle cx='13' cy='31' r='1.3' fill='#34190E'/>"
+        )
+        .Pawn => "M14 57Q13 52 19 49Q26 45 25 39Q17 38 24 34C15 25 22 15 32 15S49 25 40 34Q47 38 39 39Q38 45 45 49Q51 52 50 57Z"
+        .Bishop => "M9 57Q10 51 16 50V47Q25 45 24 39Q16 38 21 35C11 27 21 17 29 12C25 6 39 6 35 12L39 16 29 29 32 31 43 20Q52 29 43 35Q48 38 40 39Q39 45 48 47V50Q54 51 55 57Z"
+        .Rook => {
+            details.push("<path d='M13 24H51L47 27H17Z' fill='#34190E' opacity='.59'/><path d='M19 29H45V31H19Z' fill='#F3BF76'/>")
+            "M11 10H21V17H27V10H37V17H43V10H53L52 25 46 28V31L43 32Q41 44 49 47L50 50Q55 51 54 57H10Q9 51 14 50L15 47Q23 44 21 32L18 31V28L12 25Z"
+        }
+        .Queen => {
+            for (x, y) in [(8u64, 18u64), (18, 12), (32, 8), (46, 12), (56, 18)] {
+                details.push("<circle cx='$x' cy='$y' r='2' fill='#F3BF76' stroke='#34190E' stroke-width='1.1'/>")
+            }
+            "M10 57Q10 51 15 50L16 48Q21 47 21 43Q14 42 19 39L8 18 21 27 18 12 28 22 32 8 36 22 46 12 43 27 56 18 45 39Q50 42 43 43Q43 47 48 48L49 50Q54 51 54 57Z"
+        }
+        .King => {
+            details.push("<path d='M30 31L32 26 34 31 32 37Z'/>")
+            "M29 4H35V11H41V17H35V24C49 12 62 27 45 39Q51 41 44 44Q44 48 50 49L51 51Q55 52 55 57H9Q9 52 13 51L14 49Q20 48 20 44Q13 41 19 39C2 27 15 12 29 24V17H23V11H29Z"
+        }
+    }
+    (path, details)
+}
+
+fn ChessSet.art(set: ChessSet, kind: Kind, side: Side, compact: bool) -> str {
+    if set == .Graphite { return graphite(kind, side, compact) }
+    let white = side == .White
+    let resin = set == .Prism
+    let (path, details) = if resin { prism(kind, white) } else { atelier(kind) }
+    let (outline, shine, foot) = if resin {
+        ("#260D57", if white { "#FFF6BE" } else { "#F8F4FF" },
+            "<path d='M15 52Q31 56 50 51Q47 56 24 55ZM15 50Q23 45 36 48Q28 48 15 50Z' opacity='.75'/>")
+    } else {
+        ("#34190E", if white { "#34190E" } else { "#F6F5ED" },
+            "<path d='M15 51Q32 52 49 51L50 53H14Z' fill='#34190E' opacity='.74'/><path d='M16 49Q32 50 48 49L49 51H15Z' fill='#F3BF76'/>")
+    }
+    let colors: Vec<str> = if resin {
+        if white { ["#FFDEB7", "#FF7A4A", "#FF4231", "#FC3359", "#D71A54", "#FF7946"] }
+        else { ["#9978FF", "#5928D4", "#31068C", "#2F0875", "#5116C4", "#BB85F8"] }
+    } else {
+        if white { ["#E0B57E", "#FFF6DA", "#FFF5DF", "#F2DCB9", "#C79764"] }
+        else { ["#915B35", "#6B3A1D", "#492514", "#351609", "#683719"] }
+    }
+    let stops = ""
+    for i in 0..colors.len() {
+        stops.push("<stop offset='${i * 100 / (colors.len() - 1)}%' stop-color='${colors[i]}'/>")
+    }
+    let stroke = if compact { "2.5" } else { "2" }
+    let radius: u64 = if kind == .Pawn { 19 } else { 23 }
+    """
+    <svg viewBox="0 0 64 64">
+      <defs><linearGradient id="finish" x2="100%" y2="24%">$stops</linearGradient></defs>
+      <ellipse cx="33" rx="$radius" cy="56.5" ry="2.5" fill="$outline" opacity=".23"/>
+      <path d="$path" fill="url(#finish)" stroke="$outline" stroke-width="$stroke" stroke-linejoin="round"/>
+      <g fill="$shine">$details$foot</g>
+    </svg>
+    """
+}

@@ -19,6 +19,7 @@ extern service Preferences {
 enum Msg {
     Input { action: Action, point: Point, grid: Grid }
     Choose { command: Command }
+    Settings { control: Setting }
     Continue
     Frame { generation: u64, ply: u64 }
     Think { generation: u64, ply: u64 }
@@ -29,6 +30,8 @@ struct Board {
     images: Pieces
     scale: f64
     reduced: bool
+    display: Display = Display {}
+    editor: Option<Editor> = .None
     progress: f64 = 1.0
     frame_generation: u64 = 0
     search: Option<Search> = .None
@@ -82,20 +85,21 @@ fn Board.can_continue(b: Board) -> bool {
 }
 
 fn Board.load_save(mut b: Board, move slot: SaveSlot) needs { std.sys.Fs } {
+    b.display = slot.load_display()
     b.pending_resume = slot.load()
     b.game.resume_available = b.can_continue()
     b.save_slot = .Some(move slot)
 }
 
 priv fn Board.menu_message(b: Board, msg: Msg) -> Msg {
-    if b.game.panel != .More || !b.can_continue() { return msg }
+    if b.editor.is_some() || b.game.panel != .More || !b.can_continue() { return msg }
     match msg {
         .Choose { command: .Continue } => .Continue
         .Input { action: .Confirm, .. } => {
             let choices = b.game.choices()
             if choices[b.game.cursor] == .Continue { .Continue } else { msg }
         }
-        .Input { .. } | .Choose { .. } | .Continue | .Frame { .. } | .Think { .. } => msg
+        .Input { .. } | .Choose { .. } | .Settings { .. } | .Continue | .Frame { .. } | .Think { .. } => msg
     }
 }
 
@@ -126,8 +130,15 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
     let previous = b.game.glide
     let previous_ply = b.game.position.ply
     match msg {
-        .Input { action, point, grid } => b.game.input(action, grid, point, now)
-        .Choose { command } => b.game.command(command)
+        .Settings { control } => b.edit(control)
+        .Input { action, point, grid } => {
+            if b.editor.is_some() { b.editor_input(action, grid, point) }
+            else { b.game.input(action, grid, point, now) }
+        }
+        .Choose { command } => {
+            if b.editor.is_some() { b.edit(.Cancel) }
+            b.game.command(command)
+        }
         .Continue => {
             if !b.can_continue() { return }
             let pending = b.pending_resume.take()
@@ -162,7 +173,7 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
         b.pending_resume = .None
     }
     b.game.resume_available = b.can_continue()
-    b.progress = b.game.progress(now, b.reduced)
+    b.progress = b.game.progress(now, b.reduced || !b.display.animate)
     if b.game.glide.is_some() && (previous.is_none() || previous_ply != b.game.position.ply || msg is .Frame { .. }) {
         // Each callback owns one frame, even when the glide continues at the
         // same ply. Opening a panel can cancel a glide with a timer in flight.
@@ -185,6 +196,7 @@ fn keys(mut v: ui.View<Msg>, grid: Grid) {
     v.key(.Char { ch: 'n' }, ui.Mods { cmd: true }, .Choose { command: .New })
     v.key(.Char { ch: 'm' }, ui.Mods {}, .Choose { command: .More })
     v.key(.Char { ch: 'p' }, ui.Mods {}, .Choose { command: .Options })
+    v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .Settings { control: .Open })
     let bindings: [(ui.KeyIn, Action); 8] = [
         (.Escape, .Cancel), (.Tab, .Tab), (.Left, .Left), (.Right, .Right),
         (.Up, .UpArrow), (.Down, .DownArrow), (.Space, .Confirm), (.Enter, .Confirm)
@@ -229,6 +241,9 @@ impl ui.App<Msg> for Board {
             }
         }
         keys(mut v, grid)
+        if b.game.panel != .Closed {
+            v.key(.Tab, ui.Mods { shift: true }, .Input { action: .UpArrow, point: Point { x: 0.0, y: 0.0 }, grid })
+        }
     }
 
     fn on(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>) {
@@ -239,7 +254,12 @@ impl ui.App<Msg> for Board {
 fn Board.update_native(mut b: Board, raw: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
     let msg = b.menu_message(raw)
     let before = SavedState.from_game(b.game)
+    let display = b.display
     b.update_with_search(msg, mut cmds, std.perf.now_ns(), advance_search)
+    if display != b.display && b.save_slot is .Some(slot) {
+        // Keep the choice for this session even if the device is read-only.
+        slot.store_display(b.display) catch { std.sys.IoError { .. } => return }
+    }
     // Continue only applies a game that has already been saved. Remember
     // its bytes so ending it cannot clear a different game's slot.
     if msg is .Continue {

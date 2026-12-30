@@ -13,6 +13,43 @@ priv fn seed_slot(slot: SaveSlot, game: Game) needs { std.sys.Fs } fails { std.s
     assert previous.is_some()
 }
 
+test "settings preview pauses play, rolls back on cancel and persists separately from the game" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("rook-display")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let board = bot_board(true)
+        board.load_save(SaveSlot.in_directory(temp.path()))
+        let cmds = ui.Cmds.new<Msg>()
+        autosave_click(mut board, 52, mut cmds)
+        autosave_click(mut board, 36, mut cmds)
+        assert board.search.is_some()
+        let slot = SaveSlot.in_directory(temp.path())
+        let saved = std.sys.Fs.read(slot.path)?
+        for control in [Setting.Open, .Set { set: .Prism }, .Coordinates, .Hints, .Animate] {
+            board.update_native(.Settings { control }, mut cmds)
+        }
+        assert board.search.is_none()
+        let changed = Display { set: .Prism, coordinates: false, hints: false, animate: false }
+        assert board.preview() == changed
+        assert slot.load_display() == Display {}
+        board.update_native(.Settings { control: .Done }, mut cmds)
+        assert board.search.is_some()
+        assert board.display == changed
+        assert std.sys.Fs.read(slot.path)? == saved
+        let reopened = bot_board(false)
+        reopened.load_save(SaveSlot.in_directory(temp.path()))
+        assert reopened.display == changed
+        assert reopened.can_continue()
+        reopened.update_native(.Settings { control: .Open }, mut cmds)
+        reopened.update_native(.Settings { control: .Reset }, mut cmds)
+        assert reopened.preview() == Display {}
+        reopened.update_native(.Settings { control: .Cancel }, mut cmds)
+        assert reopened.preview() == changed
+        assert reopened.can_continue()
+        assert slot.load_display() == changed
+    }
+}
+
 test "native autosave replaces the pending game only after a move and clears on restart" {
     provide { std.sys.SystemEnv, std.sys.SystemFs } {
         let temp = std.test.TempDir.with_prefix("rook-autosave")?

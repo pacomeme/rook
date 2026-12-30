@@ -1,3 +1,7 @@
+[data-set="Graphite"] { --light: #cfd5d4; --dark: #798891; --strip: #15191d; }
+[data-set="Prism"] { --light: #d8cdfa; --dark: #9382ba; --strip: #1c1237; }
+[data-set="Atelier"] { --light: #e9d1a8; --dark: #b58662; --strip: #35241c; }
+
 #board {
   display: grid;
   grid-template-rows: repeat(8, minmax(0, 1fr));
@@ -23,7 +27,7 @@
 
 #board [role="gridcell"] {
   position: relative;
-  background-color: #cfd5d4;
+  background-color: var(--light);
   background-repeat: no-repeat;
   outline: none;
   font: 600 clamp(9px, 2.5cqw, 11px)/1.09 system-ui, sans-serif;
@@ -34,7 +38,7 @@
 }
 
 #board .dark {
-  background-color: #798891;
+  background-color: var(--dark);
 }
 
 #board [role="gridcell"] > *,

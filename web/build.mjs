@@ -42,6 +42,7 @@ try {
   // Reuse the engine sources with the native compiler, without desktop UI or GPU libraries.
   rmSync(join(stage, 'bridge.blood'));
   copyFileSync('graphite.blood', join(stage, 'graphite.blood'));
+  copyFileSync('sets.blood', join(stage, 'sets.blood'));
   copyFileSync('web/art.blood', join(stage, 'art.blood'));
   writeFileSync(join(stage, 'package.blood'), 'Package { name: "rook", caps: [.Stdio] }\n');
   const art = execFileSync('blood', ['run', 'rook.art.main', '--release'], { cwd: stage });

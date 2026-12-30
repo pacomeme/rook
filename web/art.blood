@@ -8,17 +8,21 @@ priv fn image(svg: str) -> str {
 
 pub fn main() fails { std.sys.IoError } {
     provide { std.sys.SystemStdio } {
-        let pieces = Map.new<str, str>()
-        for kind in rook.KINDS {
-            let letter = if kind == .Pawn { "P" } else { kind.letter() }
-            pieces.insert(std.text.ascii_lower_str(letter), image(rook.graphite(kind, .Black, false)))
-            pieces.insert(letter, image(rook.graphite(kind, .White, false)))
+        let sets = Map.new<str, Map<str, str>>()
+        for set in rook.SETS {
+            let pieces = Map.new<str, str>()
+            for kind in rook.KINDS {
+                let letter = if kind == .Pawn { "P" } else { kind.letter() }
+                pieces.insert(std.text.ascii_lower_str(letter), image(set.art(kind, .Black, false)))
+                pieces.insert(letter, image(set.art(kind, .White, false)))
+            }
+            sets.insert(set.name(), move pieces)
         }
         let seats = Map.new<str, str>()
         seats.insert("white", image(rook.seat(true)))
         seats.insert("black", image(rook.seat(false)))
         seats.insert("vacant", image(rook.VACANT))
-        std.sys.Stdio.write_out("export const pieces = ${std.json.encode(pieces)};\n")?
+        std.sys.Stdio.write_out("export const sets = ${std.json.encode(sets)};\n")?
         std.sys.Stdio.write_out("export const seats = ${std.json.encode(seats)};\n")?
     }
 }

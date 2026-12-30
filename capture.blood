@@ -176,6 +176,31 @@ priv fn computer_black(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut
 
 priv fn two_players(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: rook.Board)
     needs { ui.WindowHost, std.sys.Stdio } {
+    board.reduced = false
+    let _ = scene.step_host(board, mut window)
+    click(mut scene, mut board, 320.0, 600.0)
+    assert board.editor.is_some()
+    scene.input(mut board, .Key { key: .Right })
+    assert board.preview().set == .Prism
+    settle_tool(mut window, mut scene, mut board)
+    snapshot(mut window, mut scene, board, "build/settings.png")
+    click(mut scene, mut board, 421.0, 320.0)
+    assert board.preview().set == .Atelier
+    snapshot(mut window, mut scene, board, "build/atelier.png")
+    click(mut scene, mut board, 445.0, 413.0)
+    assert !board.preview().coordinates
+    settle_tool(mut window, mut scene, mut board)
+    click(mut scene, mut board, 445.0, 413.0)
+    click(mut scene, mut board, 434.0, 538.0)
+    assert board.display.set == .Atelier
+    board.reduced = true
+    snapshot(mut window, mut scene, board, "build/atelier-board.png")
+    scene.input(mut board, .Key { key: .Char { ch: ',' }, mods: ui.Mods { cmd: true } })
+    assert board.editor.is_some()
+    let _ = scene.step_host(board, mut window)
+    click(mut scene, mut board, 220.0, 538.0)
+    click(mut scene, mut board, 434.0, 538.0)
+    assert board.display == rook.Display {}
     let _ = scene.step_host(board, mut window)
     click(mut scene, mut board, 500.0, 600.0)
     snapshot(mut window, mut scene, board, "build/opponent.png")
@@ -186,6 +211,13 @@ priv fn two_players(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut bo
     assert board.game.panel == .Closed
     resize(mut window, mut scene, mut board, rook.MIN_WIDTH, rook.MIN_HEIGHT)
     snapshot(mut window, mut scene, board, "build/computer-minimum.png")
+    click(mut scene, mut board, 230.0, 376.0)
+    assert board.editor.is_some()
+    scene.input(mut board, .Key { key: .Right })
+    snapshot(mut window, mut scene, board, "build/settings-minimum.png")
+    scene.input(mut board, .Key { key: .Escape })
+    assert board.preview() == rook.Display {}
+    let _ = scene.step_host(board, mut window)
     click(mut scene, mut board, 198.0, 286.0)
     click(mut scene, mut board, 198.0, 198.0)
     assert board.game.position.notation() == "1. e4"
@@ -212,6 +244,23 @@ priv fn two_players(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut bo
     assert board.game.panel == .Closed
     resize(mut window, mut scene, mut board, rook.WIDTH, rook.HEIGHT)
     board.reduced = false
+}
+
+// Drive the reveal and switch through real display ticks; neither should keep
+// the scene rendering after the tool has settled.
+priv fn settle_tool(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: rook.Board) needs { ui.WindowHost } {
+    let empty = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
+    let events: [ui.engine.HostEvent; 32] = [empty; 32]
+    for i in 0..60 {
+        let frame = scene.step_host(board, mut window)
+        let _ = window.present(mut scene, frame, scene.wants_frame())
+        if !scene.wants_frame() {
+            assert i > 0
+            return
+        }
+        assert window.poll_inputs(50, mut events, mut scene, mut board, ui.OutlineText {})
+    }
+    assert false
 }
 
 priv fn rules(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: rook.Board) needs { ui.WindowHost } {
