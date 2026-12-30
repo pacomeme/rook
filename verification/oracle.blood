@@ -1,7 +1,6 @@
 namespace rook.oracle
 
-// Optional independent cross-check. Python supplies the expected legal move
-// set and SAN for every ply; no external library is linked into Rook.
+// Optional independent cross-check of legal moves, SAN, state and results.
 priv fn read_move(text: str) -> rook.Move fails { std.Malformed, std.Overflow } {
     let parts = text.split(":")
     if parts.len() != 3 { fail std.Malformed { at: 0 } }
@@ -14,6 +13,67 @@ priv fn read_move(text: str) -> rook.Move fails { std.Malformed, std.Overflow } 
         _ => fail std.Malformed { at: 0 }
     }
     rook.Move { origin: std.num.parse_u64(parts[0])?, target: std.num.parse_u64(parts[1])?, promotion }
+}
+
+priv fn placement(layout: rook.Layout) -> str {
+    let text = ""
+    for rank in 0..8 {
+        if rank != 0 { text.push("/") }
+        let empty: u64 = 0
+        for file in 0..8 {
+            let .Some(piece) = layout.cells[rank * 8 + file] else {
+                empty += 1
+                continue
+            }
+            if empty > 0 {
+                std.text.push_u64(mut text, empty)
+                empty = 0
+            }
+            let letter = if piece.kind == .Pawn { "P" } else { piece.kind.letter() }
+            text.push(if piece.side == .White { letter } else { std.text.ascii_lower_str(letter) })
+        }
+        if empty > 0 { std.text.push_u64(mut text, empty) }
+    }
+    text
+}
+
+// The first five FEN fields; the move number is already checked through SAN.
+priv fn snapshot(p: rook.Position) -> str {
+    let turn = if p.layout.turn == .White { "w" } else { "b" }
+    let rights = ""
+    if p.layout.rights[3] { rights.push("K") }
+    if p.layout.rights[2] { rights.push("Q") }
+    if p.layout.rights[1] { rights.push("k") }
+    if p.layout.rights[0] { rights.push("q") }
+    if rights.is_empty() { rights.push("-") }
+    let ep = if p.layout.ep is .Some(square) { "${rook.file_name(square)}${8 - square / 8}" } else { "-" }
+    "${placement(p.layout)} $turn $rights $ep ${p.quiet}"
+}
+
+priv fn result_name(p: rook.Position) -> str {
+    match p.outcome {
+        .Playing => "playing"
+        .Won { side, reason } => {
+            let winner = if side == .White { "white" } else { "black" }
+            let result = match reason {
+                .Mate => "checkmate"
+                .Resignation => "resignation"
+                .Time => "time"
+            }
+            "$result:$winner"
+        }
+        .Drawn { reason } => match reason {
+            .Stalemate => "stalemate"
+            // python-chess recognizes material draws, not Rook's other dead-position proofs.
+            .Dead => if p.layout.insufficient() { "insufficient_material" } else { "dead_position" }
+            .Fivefold => "fivefold_repetition"
+            .SeventyFive => "seventyfive_moves"
+            .Agreement => "agreement"
+            .Threefold => "threefold_repetition"
+            .Fifty => "fifty_moves"
+            .NoMate => "no_mate"
+        }
+    }
 }
 
 pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow } {
@@ -29,7 +89,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow } {
                 continue
             }
             let parts = line.split(" ")
-            if parts.len() != 6 { fail std.Malformed { at: plies } }
+            if parts.len() != 12 { fail std.Malformed { at: plies } }
             let legal = p.layout.moves()
             let expected = parts[5].split(",")
             let context = "game $games, ${parts[0]} ${parts[1]}"
@@ -48,13 +108,24 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow } {
                 std.sys.Stdio.eprintln("$context: got ${p.notation()}")
                 return 1
             }
+            let expected_state = "${parts[6]} ${parts[7]} ${parts[8]} ${parts[9]} ${parts[10]}"
+            let actual_state = snapshot(p)
+            if actual_state != expected_state {
+                std.sys.Stdio.eprintln("$context: state differs\n  expected $expected_state\n  got      $actual_state")
+                return 1
+            }
+            let actual_result = result_name(p)
+            if actual_result != parts[11] {
+                std.sys.Stdio.eprintln("$context: outcome differs (expected ${parts[11]}, got $actual_result)")
+                return 1
+            }
             plies += 1
         }
         if games != 50 || plies != 9801 {
             std.sys.Stdio.eprintln("Incomplete oracle run: $games games, $plies plies")
             return 1
         }
-        std.sys.Stdio.write_out("Matched legal moves and notation at $plies plies in $games games.\n")?
+        std.sys.Stdio.write_out("Matched legal moves, notation, state and outcomes at $plies plies in $games games.\n")?
         0
     }
 }

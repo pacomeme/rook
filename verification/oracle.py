@@ -14,8 +14,6 @@ for game in range(50):
     board = chess.Board()
     print("start")
     for _ in range(200):
-        if board.is_game_over():
-            break
         moves = list(board.legal_moves)
         move = rng.choice(moves)
         if game % 2:
@@ -26,10 +24,21 @@ for game in range(50):
             )
             move = next(special, move)
         dots = "." if board.turn else "..."
+        move_number = f"{board.fullmove_number}{dots}"
+        san = board.san(move)
+        board.push(move)
+        outcome = board.outcome()
+        result = outcome.termination.name.lower() if outcome else "playing"
+        if outcome and outcome.winner is not None:
+            result += ":white" if outcome.winner == chess.WHITE else ":black"
         print(
-            f"{board.fullmove_number}{dots}",
-            board.san(move),
+            move_number,
+            san,
             *encode(move).split(":"),
             ",".join(sorted(map(encode, moves))),
+            # Rook stores the target of every double push, even if no capture is legal.
+            *board.fen(en_passant="fen").split()[:5],
+            result,
         )
-        board.push(move)
+        if outcome:
+            break
