@@ -4,16 +4,16 @@ version: alpha
 description: "The Instrument: an offline chessboard for playing and studying games on desktop and in the browser."
 colors:
   primary: "#FFB577"
-  surface: "#191B1E"
-  panel: "#272A2E"
+  surface: "#191B1A"
+  panel: "#292C2A"
   text: "#FFFCF4"
-  secondary: "#B6BDC5"
+  secondary: "#BCBFB9"
   alert: "#FF9792"
   ink: "#101316"
   graphite:
-    light: "#CFD5D4"
-    dark: "#798891"
-    strip: "#15191D"
+    light: "#E3DFD2"
+    dark: "#81908F"
+    strip: "#1D201F"
   prism:
     light: "#D8CDFA"
     dark: "#9382BA"
@@ -63,7 +63,7 @@ spacing:
   edge: 12px
   panel: 16px
   target: 32px
-  strip: 48px
+  strip: 96px
 motion:
   move:
     duration: 110ms
@@ -169,7 +169,7 @@ The native desktop app and browser share the same offline game. Play Rook, pass 
 
 ## Colors
 
-**Graphite** opens with blue-gray squares, silver and black aluminum pieces and a charcoal strip. **Prism** pairs lavender squares with coral and violet resin. **Atelier** pairs parchment and clay squares with porcelain and walnut pieces. In each pair the first piece color plays White. Use the set’s strip color behind all turn controls. Keep Settings and popovers neutral across sets.
+**Graphite** pairs warm ivory and slate squares with ivory and matte ink pieces. A narrow highlight traces each piece’s contour. The strip is charcoal. **Prism** pairs lavender squares with coral and violet resin. **Atelier** pairs parchment and clay squares with porcelain and walnut pieces. In each pair the first piece color plays White. Use the set’s strip color behind all turn controls. Keep Settings and popovers neutral across sets.
 
 Use `ink` for coordinates and board markings on both square tones. Give pieces continuous dark outlines, including along the base. Reserve apricot for the primary action, active switches, selection, the turn marker and keyboard focus on dark surfaces.
 
@@ -185,22 +185,23 @@ Keep “White to move” together. Give move numbers tabular widths and preserve
 
 ### First frame
 
-Below the native title bar, start with **576 × 624 points** of content: eight 72-point squares across, eight down, then the 48-point strip. The board meets the content edges. In browser play, center the same pair beneath a compact header with Games and New game. White starts at the bottom, with a dark a1 at lower left. When playing Black, bring Black nearest. Keep every square flush with its neighbors.
+Below the native title bar, start with **576 × 672 points** of content: eight 72-point squares across, eight down, then two 48-point rows. The board meets the content edges. In browser play, center the same pair beneath a compact header with Games and New game. White starts at the bottom, with a dark a1 at lower left. When playing Black, bring Black nearest. Keep every square flush with its neighbors.
 
-Give the strip 12-point side insets and 8-point gaps. At left, a 24-point rook precedes the turn. At right, place the **Settings** swatch, **More** and **Play options**, whose label ends in the other rook. Leave the center quiet until the first move. Then make the notation itself a way into Moves.
+Give the strip 12-point side insets and 8-point gaps. At left, a 24-point rook precedes the turn. At right, the opponent label, chevron and other rook open **Play options**. Leave the center quiet until the first move. Then make the notation itself open the timeline. Separate the second row with a fine rule. Pair each action with a familiar icon.
 
 ```text
-Opening      [White] Your move                    ▦   …   Rook · Normal [Black]
-After e4     [White] Rook thinking     1. e4      ▦   …   Rook · Normal [Black]
-As Black     [Black] Your move         1. e4      ▦   …   Rook · Normal [White]
-Shared       [White] Black to move     1. e4      ▦   …     Two players [Black]
+Opening      [White] Your move                      Rook · Normal ⌄ [Black]
+After e4     [White] Rook thinking     1. e4 ⌄      Rook · Normal ⌄ [Black]
+As Black     [Black] Your move         1. e4 ⌄      Rook · Normal ⌄ [White]
+Shared       [White] Black to move     1. e4 ⌄        Two players ⌄ [Black]
+Actions        Undo      Hint       Flip                  Settings    More
 ```
 
 Against Rook, you sit on the left. In **Two players**, White sits on the left. Center an 18 × 2 apricot mark under the moving side’s rook, echoing the destination underline. Give the black miniature a continuous ivory keyline and a solid ivory foot so it stays distinct against charcoal. Retire the marker at game end.
 
 ### Resizing
 
-Support a 352 × 400 native content area (44-point squares). Fit the largest square above the strip and center the pair in excess space. In a narrow browser, let the pair fill the available width and wrap study actions below. Round shared grid edges once at display scale; use those same edges for hit testing.
+Support a 352 × 448 native content area (44-point squares). Fit the largest square above the strip and center the pair in excess space. In a narrow browser, let the pair fill the available width and wrap study actions below. Round shared grid edges once at display scale; use those same edges for hit testing.
 
 When labels collide, drop the Settings caption, shorten Play options to its rook and keep full notation available in **Moves**. Preserve both seats, the turn and accessible control names. Never crop an outer file or stretch squares. Center the native 320-point study panel just above the strip. Page long lists there; let browser lists scroll to keep the current move in sight.
 
@@ -223,7 +224,7 @@ Keep both colors uncropped on transparent 64 × 64 artboards. Reuse the playing 
 ## Motion & Micro-interaction
 
 - **Select e2.** Immediately outline the square with an inset ink stroke. Mark e3 and e4 with centered dots. Use a ring around a capturable piece. Show these cues on the first input frame.
-- **Move to e4.** On tap, click or keyboard confirmation, lift the pawn through a shallow arc over `move` (110 ms). On drag, track the pointer directly and settle on release. Replace selection with ink corners at e2 and an underline at e4. Show `1. e4`, “Rook thinking” and the marker under Black together. Keep the marks until the next move.
+- **Move to e4.** On tap, click or keyboard confirmation, lift the pawn through a shallow arc over `move` (110 ms). On drag, track the pointer directly and settle on release. Tint e2 and e4 gently and underline the destination. Show `1. e4`, “Rook thinking” and the marker under Black together. Keep the marks until the next move.
 - **Make contact.** A captured piece yields late in the glide, on its own square even for en passant. In castling the rook slides beneath the king. For promotion, wait for the choice, then let the pawn become the chosen piece as it lands.
 - **Interrupt.** Escape clears selection. An illegal drop returns the piece and leaves its legal targets visible. A new input finishes any in-flight glide immediately. Hit testing always uses the current position.
 - **Open a tool.** Use `reveal` (80 ms). Pause Rook while a menu or dialog needs attention. Say “Rook to move” while paused. Dismiss immediately, return focus to the opener and resume only if the same game still awaits a reply. Nothing pulses while waiting.
@@ -249,9 +250,9 @@ Place ranks at the upper left of the leftmost file and files at the lower right 
 
 ### Play and finish
 
-The right seat opens **Two players**, **Easy**, **Normal**, **Hard** and the choice of side. A difficulty change keeps the position. Confirm a switch that starts over. Undo takes back one move on a shared board; against Rook, return to the player’s decision, including taking back Rook’s reply when needed. Keep a draw offer visible beside the turn until answered. Confirm resignation.
+The right seat groups **Rook / Two players**, **Easy / Normal / Hard** and **White / Random / Black**. A difficulty change keeps the position. Confirm a switch that starts over, including a random draw that gives the player the same side. Undo takes back one move on a shared board; against Rook, return to the player’s decision, including taking back Rook’s reply when needed. Keep a draw offer visible beside the turn until answered. Confirm resignation.
 
-At the result, offer **Review**, **Rematch** and **New game**. Native uses the strip; the browser adds a row below it with **Turning point** and keeps New game in the header. Rematch changes sides against Rook. New game keeps the chosen side, opponent and difficulty.
+Show the result, reason and move count. Offer **Review**, **Rematch** and **New game**. When a tactic stands out, add one sentence and an **Explore** action labeled with the move number. Rematch changes sides against Rook. New game keeps the chosen side, opponent and difficulty.
 
 ### Moves, games and tools
 
@@ -263,7 +264,7 @@ Lead native **More** with **Moves / Games / Tools**. Moves is this scoresheet, G
 
 ### Study without losing the game
 
-**Review** borrows the board. Pause the live opponent. Step backward and forward one move at a time, preserving the rest of the scoresheet. Replace the native turn strip with arrows, notation, **Play Rook** or **Analyze**, and an apricot **Return**. In the browser, put the mode, move count, arrows and **Return to game** below the strip. Move these controls beside the board in short landscape windows.
+**Review** borrows the board. Pause the live opponent. Let the player drag through the line, jump to either end, step one move at a time or select a move by its notation. Keep the current move visible and the rest of the line intact. Show the mode, progress, **Play Rook** when available and **Return to game**. Replace the native strip with the timeline. In the browser, keep turn information above the timeline and move review controls beside the board in short landscape windows.
 
 **Variation** begins when the player tries another move. Let either color move in turn. Stepping back preserves the moves ahead. A different move replaces only the variation’s continuation. **Main line** restores the original score for review. On desktop, choose it in Moves to see the corresponding turn, or the end of the game if the variation ran longer. The browser returns to the fork.
 
@@ -273,9 +274,9 @@ Lead native **More** with **Moves / Games / Tools**. Moves is this scoresheet, G
 
 ### Coaching
 
-**Hint** suggests one legal move in the displayed position and explains its immediate purpose. Consider checks, captures, promotions and the opponent’s immediate replies. Leave the move to the player.
+**Hint** suggests one legal move in the displayed position. Mark its origin, draw an arrow to the destination and explain the idea below the board. Keep every legal move playable. Remove the arrow on a move, dismissal or change of position.
 
-**Turning point** looks through at most the first 120 half-moves for a mate in one or a capture on an unattacked square, played or missed. Show one concrete opportunity. **Try again** opens the position just before the suggested move. If no tactic qualifies, omit the retry action. Keep deeper evaluation and game-wide ratings out of this panel.
+**Turning point** looks through at most the first 120 half-moves for a mate in one or a capture on an unattacked square, played or missed. **Explore** opens the position just before the suggested move with the arrow already visible. If no tactic qualifies, omit Explore. Keep deeper evaluation and game-wide ratings out of this panel.
 
 ### Sharing
 
@@ -283,7 +284,7 @@ Use **PGN** for a game and **FEN** for the position on screen. Native Tools pair
 
 ### Settings
 
-The swatch opens Settings. Focus the selected set. Treat Graphite, Prism and Atelier as a radio group. Arrow keys change the preview. Mark the choice with an apricot outline and a check. Preview pieces, strip and square colors together on the current position.
+The sliders icon opens Settings. Focus the selected set. Treat Graphite, Prism and Atelier as a radio group. Arrow keys change the preview. Mark the choice with an apricot outline and a check. Preview pieces, strip and square colors together on the current position.
 
 **Show coordinates**, **Show legal moves** and **Animate moves** default on. **Move sounds** defaults off. Make each row clickable and expose its switch state to assistive technology. Hiding visual hints preserves keyboard focus, square names and legal move announcements. System Reduce Motion takes precedence over move animation.
 
