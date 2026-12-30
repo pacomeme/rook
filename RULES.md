@@ -1,28 +1,40 @@
 # Play and verify an offline game
 
-Open Rook and move a white piece. Rook plays Black by default and replies automatically. Both the computer opponent and two-player games are untimed and run entirely on your device.
+Open Rook and move a white piece. In a new game, Rook plays Black by default and replies automatically. An unfinished game resumes on launch when local storage is available. Both the computer opponent and two-player games are untimed and run entirely on your device.
 
 Rook uses the [FIDE Laws of Chess effective 1 January 2023](https://handbook.fide.com/chapter/E012023) for standard chess. See [Rule coverage](#rule-coverage) for the limits of automatic adjudication.
 
 ## Choose an opponent
 
-Click **CPU · Normal** below the board or press **P** to open **Play options**. Choose **Easy**, **Normal** or **Hard**, or select **Two players** to share the board. Use the arrow keys and Return to choose, or Escape to cancel.
+Click **Rook · Normal** below the board or press **P** to open **Play options**. Choose **Easy**, **Normal** or **Hard**, or select **Two players** to share the board. Use the arrow keys and Return to choose, or Escape to cancel.
 
 Changing difficulty keeps your position. To change color, choose **Play as Black…** or **Play as White…**. Changing opponents or color starts a fresh game, with confirmation if the current game is unfinished. Rook makes the opening move when you play Black. **New game** keeps your opponent, color and difficulty.
 
-The [search](chess/engine.blood) looks ahead up to 2, 3 or 5 half-moves respectively, with extra search for captures, promotions and escapes from check. It yields between short bursts of work so you can still use the menus. Opening a menu interrupts the search; closing it resumes play. The levels have no assigned Elo ratings.
+The [search](chess/engine.blood) looks ahead up to 2, 3 or 5 half-moves respectively, with extra search for captures, promotions and escapes from check. It searches progressively, varies some close choices and may stop before its depth limit. It yields between short bursts of work so you can still use the menus. Opening a menu interrupts the search; closing it resumes play. The levels have no assigned Elo ratings.
 
 ## Play a move
 
 Click the piece and its destination, drag it, or use Tab, the arrow keys and Space or Return. For castling, move the king two squares. For en passant, move to the empty square behind the pawn. To promote, choose Queen, Rook, Bishop or Knight. Escape cancels a selection or pending promotion. The board changes only after a complete legal move.
 
-Use **More** (the three dots, or **M**) to claim a draw, resign or start over. Choose **New game** above the board in the browser or press **⌘N** in the Mac app. Confirm before replacing an unfinished game. After reopening, choose **Continue game** in **More** to return to the locally saved board.
+Use **More** (the three dots, or **M**) to claim a draw, resign or start over. Choose **New game** above the board in the browser or press **⌘N** on Mac (**Ctrl+N** on Windows or Linux). Confirm before replacing an unfinished game.
 
-In the browser, **More** also opens the move list, flips the board and lets you undo a move (**⌘Z** or **Ctrl+Z**). Undo against the computer takes you back to your previous turn. Open **Settings** to preview coordinates, move hints and animation. **Done** keeps those choices in this browser when storage is available.
+Use **More** to undo a move, flip the board or get a hint. Undo against the computer takes you back to your previous turn. Open **Settings** to preview coordinates, legal-move markers, animation and move sounds; sounds are off by default. **Done** saves the choices when storage is available.
 
-To keep an unfinished game from a downloaded `Rook.html`, use **More → Save game**. Use **More → Open game…** to resume from that file, even in a browser that blocks storage for local pages.
+Desktop keeps up to 50 recent games on the device; open **More → Games** to revisit one. In the browser, **Games** lists locally stored games and launch resumes the latest unfinished one. If browser storage is blocked or full, games may only remain in the current tab. Export a PGN to keep a copy. A downloaded `Rook.html` can also use **More → Save game** and **Open game…** for a portable `.rook` file, even when storage for local pages is blocked.
 
 In two-player games, the player who just moved can offer a draw after both players have moved. The other player can accept, decline or play a move to decline. Resignation applies to the player whose turn it is.
+
+## Review, practice and share
+
+Open the scoresheet and select a move to review it. On desktop, press **R**, then select a move, or use **More → Moves**. In the browser, select the last move to open the scoresheet; Shift+Left or Shift+Right starts review from the board. Step through the line with Left and Right, try another move, or choose **Play Rook** to practice from that position. **Return to game** restores the original game; on desktop, Escape also returns when no piece is selected.
+
+A **Hint** suggests a move in the current position with a short explanation. The turning-point review looks for limited tactics, including missed mate or captures, in the first 120 half-moves; it is not a full game analysis and may find no clear turning point.
+
+On desktop, **More → Tools** offers undo, flip, hint, analysis, PGN and FEN actions. Shortcuts: **H** hint, **A** turning point, **Shift+P** practice, **G** games, **F** flip, **M** More and **P** play options. Use **⌘Z/O/S/C/V** on Mac, or **Ctrl+Z/O/S/C/V** on Windows and Linux, to undo, open PGN, export PGN, copy FEN or paste FEN. **⌘,** or **Ctrl+,** opens settings; **⌘Shift+N** or **Ctrl+Shift+N** opens another window.
+
+Desktop opens UTF-8 PGN files up to 256 KiB and copies or pastes FEN through the clipboard. The browser opens `.rook`, `.pgn` or `.fen` files, or pasted PGN/FEN; it exports PGN and copies FEN. PGN import supports up to 256 KiB and 4,096 half-moves; unsupported or invalid games are rejected. PGN is an interchange format, not a substitute for the portable `.rook` file’s game settings.
+
+PGN exchange keeps the main line, starting position and result. Comments, variations and player metadata are omitted. When the moves alone don’t establish the reported result, Rook displays a win as a resignation and a draw as an agreement. In review, export PGN to keep the line through the displayed move before returning. The Linux file picker needs Zenity or KDialog. On macOS you can also open a PGN with Rook from Finder.
 
 ## Claim a draw
 
@@ -42,7 +54,7 @@ The opening counts as an occurrence. Occurrences can be separated by other posit
 - **Articles 1–3:** [layout.blood](chess/layout.blood) separates attacks from legal moves. Pinned pieces still attack. The engine tests the moving king after all captures, rook movement and promotion. Castling also checks the start and transit squares.
 - **Articles 4 and 7:** selection and dragging are reversible digital gestures. Rook rejects illegal attempts before committing them. Physical touch-move, clock presses and arbiter penalties apply to other settings.
 - **Articles 5, 6.9 and 9:** [position.blood](chess/position.blood) tracks results, claims and offers. The engine accepts a flag-fall result for a specified side; the local app has no running clock. Resignation and flag fall produce a draw if the opponent cannot possibly mate.
-- **Article 8 and Appendix C:** [notation.blood](chess/notation.blood) generates English standard algebraic notation. The scoresheet stays in memory for the current game. The strip shows the last move when space allows.
+- **Article 8 and Appendix C:** [notation.blood](chess/notation.blood) generates English standard algebraic notation. The scoresheet is available for review and saved with game history when storage is available. The strip shows the last move when space allows.
 - **Articles 10–12, appendices and guidelines:** local results identify the winner or draw. Event scoring, conduct, arbitration, time controls, adjournment, Chess960 and other competition procedures are outside this mode. The separate [Online Chess Regulations](https://handbook.fide.com/chapter/OnlineChessRegulations) have different automatic draw thresholds (§5.4).
 
 ### Limit of dead-position detection
@@ -53,7 +65,7 @@ FIDE asks whether **any** legal continuation could lead to mate, even with coope
 
 Serve `build/site/` on a static host. Choose **Play in browser** on the homepage to focus on the board. Move a white piece or pick a suggested opening to play the first move. Returning to the homepage keeps the game in progress.
 
-For offline testing, open `build/Rook.html` directly in a browser with JavaScript and WebAssembly enabled. Each time you open it, you start a fresh game.
+For offline testing, open `build/Rook.html` directly in a browser with JavaScript and WebAssembly enabled. Whether games persist between visits depends on the browser's storage policy for local files.
 
 To build and test the page, use the development shell described below:
 
