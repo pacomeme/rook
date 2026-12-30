@@ -225,6 +225,7 @@ def linux(stage, output, names, version, env):
 
     docs = appdir / "usr/share/doc/rook"
     docs.mkdir(parents=True)
+    shutil.copyfile(ROOT / "LICENSE", docs / "LICENSE")
     shutil.copyfile(ROOT / NOTICE, docs / NOTICE)
     for name in ("wgpu-native.LICENSE.APACHE", "wgpu-native.LICENSE.MIT"):
         shutil.copyfile(tools / name, docs / name)

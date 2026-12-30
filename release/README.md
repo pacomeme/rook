@@ -1,4 +1,8 @@
-# Publish Rook from the private repository
+# Legacy Cloudflare release procedure for private repositories
+
+The public project uses [GitHub Pages](../ci/README.md#github-pages). This
+separate script requires a private repository and publishes the standalone
+game only. It does not deploy the project homepage.
 
 Build and review a private release candidate, then publish only its standalone `index.html` to Cloudflare Pages. Desktop publishing is optional: it uploads five verified packages to versioned R2 URLs before replacing the Pages site.
 

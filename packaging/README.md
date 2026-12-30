@@ -1,6 +1,6 @@
 # Build Rook’s native packages
 
-From the repository root, build the private test packages for this machine:
+From the repository root, build the test packages for this machine:
 
 ```sh
 python3 packaging/build.py
@@ -51,7 +51,7 @@ python3 packaging/build.py \
   --mac-notary-profile YOUR_PROFILE
 ```
 
-This signs the bundle and the disk image, submits the image to Apple and staples its accepted ticket before delivery. Omit both options for private CI. A Developer ID signature alone can be produced by supplying only `--mac-sign-identity`.
+This signs the bundle and the disk image, submits the image to Apple and staples its accepted ticket before delivery. Omit both options for CI. A Developer ID signature alone can be produced by supplying only `--mac-sign-identity`.
 
 ## Smoke-test the packaged app
 
@@ -74,4 +74,4 @@ dpkg-deb --extract build/dist/Rook-linux-x64.deb "$smoke_dir"
 
 ## Third-party notices
 
-Every package includes `THIRD-PARTY-NOTICES.txt`. Linux packages add the wgpu-native license texts; the AppImage also includes the runtime’s license and upstream component links under `usr/share/doc/rook`. These are private test packages. Before redistributing the Linux binaries, review the notices for the statically linked dependencies and the corresponding source requirements for the [AppImage runtime and its embedded libraries](https://github.com/AppImage/type2-runtime/blob/20251108/LICENSE).
+Every package includes `LICENSE` and `THIRD-PARTY-NOTICES.txt`. Linux packages add the wgpu-native license texts; the AppImage also includes the runtime’s license and upstream component links under `usr/share/doc/rook`. Before redistributing the Linux binaries, review the notices for the statically linked dependencies and the corresponding source requirements for the [AppImage runtime and its embedded libraries](https://github.com/AppImage/type2-runtime/blob/20251108/LICENSE).
