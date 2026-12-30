@@ -20,9 +20,10 @@ env:
 jobs:
   macos:
     name: macOS ARM64 and standalone WebAssembly
-    if: github.event.repository.private
     runs-on: macos-15
     timeout-minutes: 45
+    outputs:
+      site: ${{ steps.site.outputs.name }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -42,11 +43,12 @@ jobs:
             make harden differential app web-check package-check
             node --test web/downloads.test.mjs release/publish.test.mjs
             test -s build/Rook.html
-            cmp build/site/index.html build/Rook.html
+            cmp build/site/play.html build/Rook.html
           '
       - name: Build and verify disk image
         run: nix develop --no-update-lock-file --command python3 packaging/build.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event.repository.private
         with:
           name: rook-macos-arm64
           path: build/dist/Rook-macos-arm64.dmg
@@ -61,10 +63,16 @@ jobs:
           if-no-files-found: error
           overwrite: ${{ github.run_attempt > 1 }}
           retention-days: 7
+      - id: site
+        run: echo "name=github-pages-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        if: github.event_name == 'push' && github.repository == 'pacomeme/rook' && !github.event.repository.private
+        with:
+          path: build/site
+          name: ${{ steps.site.outputs.name }}
 
   windows:
     name: Windows x64
-    if: github.event.repository.private
     runs-on: windows-2025
     timeout-minutes: 35
     steps:
@@ -79,6 +87,7 @@ jobs:
         shell: pwsh
         run: ./ci/build-windows.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event.repository.private
         with:
           name: rook-windows-x64
           path: |
@@ -91,7 +100,6 @@ jobs:
 
   linux:
     name: Linux x64
-    if: github.event.repository.private
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     defaults:
@@ -127,6 +135,7 @@ jobs:
           blood --version
           python3 packaging/build.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event.repository.private
         with:
           name: rook-linux-x64
           path: |
@@ -136,3 +145,29 @@ jobs:
           overwrite: ${{ github.run_attempt > 1 }}
           compression-level: 0
           retention-days: 7
+
+  pages:
+    name: Publish GitHub Pages
+    needs: [macos, windows, linux]
+    if: github.event_name == 'push' && github.repository == 'pacomeme/rook' && !github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    concurrency:
+      group: github-pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Reject a superseded build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        id: deploy
+        with:
+          artifact_name: ${{ needs.macos.outputs.site }}

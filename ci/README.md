@@ -1,7 +1,8 @@
 # Build and download Rook in Actions
 
-Open **Actions → Build and verify Rook** and select a completed run. Artifacts are
-available for seven days to users with access to the private repository.
+Open **Actions → Build and verify Rook** and select a completed run. The web
+artifact lasts seven days. CI builds and checks the desktop packages on every
+run but only uploads those test binaries in private repositories.
 
 | Artifact | Download contents |
 | --- | --- |
@@ -11,12 +12,27 @@ available for seven days to users with access to the private repository.
 | `rook-web` | `Rook.html` — open directly in a browser |
 
 The [workflow](../.github/workflows/build.yml) runs on pull requests, merge
-queue entries, pushes to `main`, and manual dispatch. Its jobs run only while
-the repository is private. It uses Actions artifact storage and the default
-read-only checkout token; no configured secrets or release signing credentials
-are required. The macOS app bundle is ad hoc signed and the DMG is not
+queue entries, pushes to `main`, and manual dispatch. The build jobs use
+Actions artifact storage and read-only checkout tokens. No configured secrets
+or release signing credentials are required. The macOS app bundle is ad hoc
+signed and the DMG is not
 notarized. The Windows installer is unsigned. Rerunning a job replaces its
 named artifacts within that run.
+
+## GitHub Pages
+
+In `pacomeme/rook`, set **Settings → Pages → Build and deployment → Source**
+to **GitHub Actions**. Restrict the `github-pages` environment to `main`.
+After the repository is public, a push to `main` stages only `build/site/`.
+The deploy job waits for all three platforms, checks that the commit is still
+the tip of `main` and uses the Pages and OIDC permissions to deploy that run's
+artifact. Forks, pull requests and manual runs cannot deploy.
+
+Check [the homepage](https://pacomeme.github.io/rook/), play `e4` and confirm a
+reply. Download `Rook.html` and repeat offline. If the site fails, revert the
+offending change through a pull request and let the next `main` build redeploy.
+To retry a deployment after correcting Pages settings, rerun the failed job
+while its artifact is available (one day), or rerun all jobs on the same push.
 
 ## Reproduce the checks
 
@@ -29,7 +45,7 @@ nix develop --no-update-lock-file --command bash -euo pipefail -c '
   make harden differential app web-check package-check
   node --test web/downloads.test.mjs release/publish.test.mjs
   test -s build/Rook.html
-  cmp build/site/index.html build/Rook.html
+  cmp build/site/play.html build/Rook.html
 '
 nix develop --no-update-lock-file --command python3 packaging/build.py
 ```
@@ -37,7 +53,7 @@ nix develop --no-update-lock-file --command python3 packaging/build.py
 The native checks include the Metal capture and guarded chess tests. The web
 checks exercise the WebAssembly engine, compare it with the chess oracle, and
 verify that the tested engine is embedded in the page. The copy uploaded as
-`Rook.html` must match `build/site/index.html` byte for byte.
+`Rook.html` must match `build/site/play.html` byte for byte.
 
 See [the packaging instructions](../packaging/README.md) for local Windows and
 Linux build prerequisites. CI uses `windows-2025` with x64 Visual Studio Build
