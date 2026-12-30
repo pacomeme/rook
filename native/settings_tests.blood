@@ -1,0 +1,25 @@
+namespace rook
+
+test "settings preserve the selected square and keyboard cursor while changing hints" {
+    let board = bot_board(false)
+    let cmds = ui.Cmds.new<Msg>()
+    let grid = Grid.fit(576.0, 624.0, 1.0)
+    let point = grid.center(52)
+    for action in [Action.Tab, .Confirm, .UpArrow] {
+        board.update(.Input { action, grid, point }, mut cmds, 0)
+    }
+    assert board.game.selected() == .Some(52)
+    assert board.game.focus == .Some(44)
+    board.update(.Settings { control: .Open }, mut cmds, 0)
+    assert board.game.selected() == .Some(52)
+    assert board.game.focus.is_none()
+    for control in [Setting.Hints, .Animate, .Done] {
+        board.update(.Settings { control }, mut cmds, 0)
+    }
+    assert board.game.focus == .Some(44)
+    assert board.game.selected() == .Some(52)
+    assert !board.display.hints
+    board.update(.Input { action: .Confirm, grid, point }, mut cmds, 0)
+    assert board.game.position.notation() == "1. e3"
+    assert board.game.glide.is_none()
+}

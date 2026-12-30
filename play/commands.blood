@@ -253,21 +253,3 @@ fn Game.choose_mode(mut g: Game, mode: Mode, level: Level, human: Side) {
         g.position = Position.opening()
     }
 }
-
-fn Game.panel_input(mut g: Game, action: Action) {
-    let choices = g.choices()
-    if choices.is_empty() { return }
-    match action {
-        .Cancel | .Down => g.open_panel(.Closed)
-        .Confirm => g.command(choices[g.cursor])
-        .Left | .UpArrow => {
-            g.cursor = (g.cursor + choices.len() - 1) % choices.len()
-            g.panel_focus += 1
-        }
-        .Right | .DownArrow | .Tab => {
-            g.cursor = (g.cursor + 1) % choices.len()
-            g.panel_focus += 1
-        }
-        .Drag | .Up => {}
-    }
-}

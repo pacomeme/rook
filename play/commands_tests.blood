@@ -1,0 +1,109 @@
+namespace rook
+
+test "resign and replace game require confirmation and reject stale commands" {
+    let g = Game.opening()
+    assert g.position.play(52, 36)
+    g.command(.New)
+    assert g.panel == .ConfirmNew
+    g.command(.Cancel)
+    g.command(.Restart)
+    assert g.position.ply == 1
+    g.command(.More)
+    g.command(.Resign)
+    assert g.panel == .ConfirmResign
+    assert g.position.outcome == .Playing
+    g.command(.ConfirmResign)
+    assert g.position.outcome == .Won { side: .White, reason: .Resignation }
+    g.command(.New)
+    assert g.position.ply == 0
+    assert g.position.outcome == .Playing
+}
+
+test "play options work by keyboard and mode changes confirm over active play" {
+    let grid = Grid.fit(352.0, 400.0, 2.0)
+    let point = grid.center(0)
+    let g = Game.opening()
+    assert g.position.play(52, 36)
+    g.command(.More)
+    g.input(.Confirm, grid, point, 0.0)
+    assert g.panel == .Options
+    g.input(.Left, grid, point, 0.0)
+    g.input(.Confirm, grid, point, 0.0)
+    assert g.panel == .ConfirmMode { mode: .Computer, level: .Hard, human: .White }
+    g.input(.Cancel, grid, point, 0.0)
+    g.command(.ConfirmMode)
+    assert g.mode == .Local
+    assert g.level == .Normal
+    assert g.position.notation() == "1. e4"
+
+    g.command(.Options)
+    for action in [Action.Left, .Confirm, .Right, .Confirm] {
+        g.input(action, grid, point, 0.0)
+    }
+    assert g.mode == .Computer
+    assert g.level == .Hard
+    assert g.position.ply == 0
+    assert g.panel == .Closed
+    assert g.position.play(52, 36)
+    g.command(.Options)
+    assert g.cursor == 3
+    g.input(.UpArrow, grid, point, 0.0)
+    g.input(.Confirm, grid, point, 0.0)
+    assert g.level == .Normal
+    assert g.position.notation() == "1. e4"
+    assert g.panel == .Closed
+
+    g.command(.More)
+    g.input(.UpArrow, grid, point, 0.0)
+    g.input(.Confirm, grid, point, 0.0)
+    assert g.panel == .ConfirmNew
+    g.input(.Right, grid, point, 0.0)
+    g.input(.Confirm, grid, point, 0.0)
+    assert g.mode == .Computer
+    assert g.level == .Normal
+    assert g.position.ply == 0
+}
+
+test "More gates chess commands by mode and turn while preserving local action order" {
+    let g = Game.opening()
+    for pair in [(62u64, 45u64), (6, 21), (45, 62), (21, 6), (62, 45), (6, 21), (45, 62)] {
+        assert g.position.play(pair.0, pair.1)
+    }
+    let claim = Command.Claim { intended: .Some(Move { origin: 21, target: 6 }) }
+    g.command(.More)
+    let shared = g.choices()
+    assert shared.len() == 5
+    assert shared[0] == .Options
+    assert shared[1] == claim
+    assert shared[2] == .Offer
+    assert shared[3] == .New
+    assert shared[4] == .Resign
+    g.command(.Offer)
+    g.command(.More)
+    let offered = g.choices()
+    assert offered[1] == .Accept
+    assert offered[2] == .Decline
+    g.command(.Decline)
+    assert !g.position.offered
+    assert g.position.declined
+
+    g.mode = .Computer
+    g.command(.More)
+    let thinking = g.choices()
+    assert thinking.len() == 2
+    assert thinking[0] == .Options
+    assert thinking[1] == .New
+    g.command(claim)
+    g.command(.Resign)
+    g.command(.Offer)
+    assert g.panel == .More
+    assert g.position.outcome == .Playing
+    g.command(.Cancel)
+    assert g.bot_move(Move { origin: 21, target: 6 }, 1.0)
+    g.command(.More)
+    let human = g.choices()
+    assert human.len() == 4
+    assert human[1] == .Claim { intended: .None }
+    assert human[2] == .New
+    assert human[3] == .Resign
+}

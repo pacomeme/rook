@@ -9,9 +9,7 @@ priv struct WebGame {
 
 @export("rook_create")
 pub fn rook_create() -> u64 {
-    let game = Game.opening()
-    game.mode = .Computer
-    std.hot.box_new(WebGame { game: move game })
+    std.hot.box_new(WebGame { game: Game.computer_opening() })
 }
 
 @export("rook_dispose")

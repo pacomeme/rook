@@ -1,0 +1,48 @@
+namespace rook
+
+// Set up the native window, bootstrap preferences and run the event loop.
+const WIDTH: f32 = 576.0
+const HEIGHT: f32 = 624.0
+const MIN_WIDTH: f32 = 352.0
+const MIN_HEIGHT: f32 = 400.0
+const CAPACITY: u64 = 384
+
+extern service Preferences {
+    fn reduce_motion() -> bool = "rook_reduce_motion"
+}
+
+fn title_height() -> f32 {
+    // Only the AppKit content view extends under its native title bar.
+    if std.os.target() is .MacOs { 40.0 } else { 0.0 }
+}
+
+fn open_window() -> ui.Window needs { ui.WindowHost } {
+    let title = title_height()
+    ui.Window.open(WIDTH, HEIGHT + title, "Rook", .Dark, .Standard {
+        min_w_pt: MIN_WIDTH, min_h_pt: MIN_HEIGHT + title
+    })
+}
+
+fn Board.load(mut window: ui.Window, reduced: bool) -> Option<Board> needs { ui.WindowHost } {
+    let scale = if window.window_display() is .Some(display) { display.scale.to_f64() } else { 1.0 }
+    let .Some(images) = Pieces.load(mut window, scale) else { return .None }
+    .Some(Board { game: Game.computer_opening(), images: move images, scale, reduced })
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, Preferences, std.sys.SystemEnv, std.sys.SystemFs } {
+        let window = open_window()
+        if !window.is_open() { return 2 }
+        defer window.close()
+        let .Some(board) = Board.load(mut window, Preferences.reduce_motion()) else { return 3 }
+        if SaveSlot.for_user() is .Some(slot) { board.load_save(move slot) }
+        let scene = ui.Scene.open<Msg>(CAPACITY, WIDTH, HEIGHT + title_height())
+        window.run_with(mut scene, mut board, 1000,
+            |b, mut v| { ui.App.draw(b, mut v) },
+            |mut b, move msg, move cmds| {
+                b.update_native(msg, mut cmds)
+                move cmds
+            })
+        0
+    }
+}

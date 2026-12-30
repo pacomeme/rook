@@ -9,27 +9,6 @@ struct Display {
     animate: bool = true
 }
 
-priv fn SaveSlot.display_path(slot: SaveSlot) -> str {
-    std.path.join_in(std.path.host_flavor(), slot.directory, "display.save")
-}
-
-fn SaveSlot.load_display(slot: SaveSlot) -> Display needs { std.sys.Fs } {
-    let data = std.sys.Fs.read_regular_bounded_nofollow(slot.display_path(), 5) catch {
-        std.sys.IoError { .. } => return Display {}
-    }
-    let bytes = data.view_of()
-    if bytes.len() != 5 || bytes[0] != 1 || bytes[1].to_u64() >= SETS.len() { return Display {} }
-    for i in 2..5 { if bytes[i] > 1 { return Display {} } }
-    Display { set: SETS[bytes[1].to_u64()], coordinates: bytes[2] == 1, hints: bytes[3] == 1, animate: bytes[4] == 1 }
-}
-
-fn SaveSlot.store_display(slot: SaveSlot, prefs: Display) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let data: [u8; 5] = [1, prefs.set.index().to_u8(), if prefs.coordinates { 1 } else { 0 },
-        if prefs.hints { 1 } else { 0 }, if prefs.animate { 1 } else { 0 }]
-    std.sys.Fs.make_dir_all(slot.directory)?
-    std.sys.Fs.write_atomic(slot.display_path(), data)?
-}
-
 @derive(Copy, Eq)
 enum Setting {
     Open

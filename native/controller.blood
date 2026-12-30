@@ -1,0 +1,144 @@
+namespace rook
+
+// Translate native messages into game updates and schedule frames and replies.
+const THINK_NS: u64 = 4000000
+// The UI delivers timers on display ticks. Let fast machines spend the
+// available four milliseconds on search, with a separate upper bound on work.
+const THINK_NODES: u64 = 4096
+
+@derive(Copy)
+enum Msg {
+    Input { action: Action, point: Point, grid: Grid }
+    Choose { command: Command }
+    Settings { control: Setting }
+    Continue
+    Frame { generation: u64, ply: u64 }
+    Think { generation: u64, ply: u64 }
+}
+
+struct Board {
+    game: Game
+    images: Pieces
+    scale: f64
+    reduced: bool
+    display: Display = Display {}
+    editor: Option<Editor> = .None
+    progress: f64 = 1.0
+    frame_generation: u64 = 0
+    search: Option<Search> = .None
+    generation: u64 = 0
+    pending_resume: Option<Game> = .None
+    save_slot: Option<SaveSlot> = .None
+    saved_bytes: Option<std.bytes.Bytes> = .None
+}
+
+fn Board.can_continue(b: Board) -> bool {
+    b.pending_resume.is_some() && b.game.position.ply == 0 && b.game.position.outcome == .Playing
+}
+
+priv fn Board.menu_message(b: Board, msg: Msg) -> Msg {
+    if b.editor.is_some() || b.game.panel != .More || !b.can_continue() { return msg }
+    match msg {
+        .Choose { command: .Continue } => .Continue
+        .Input { action: .Confirm, .. } => {
+            let choices = b.game.choices()
+            if choices[b.game.cursor] == .Continue { .Continue } else { msg }
+        }
+        .Input { .. } | .Choose { .. } | .Settings { .. } | .Continue | .Frame { .. } | .Think { .. } => msg
+    }
+}
+
+priv fn Board.can_think(b: Board) -> bool {
+    b.game.bot_turn() && b.game.panel == .Closed && b.game.glide.is_none()
+}
+
+priv fn Board.schedule_think(mut b: Board, mut cmds: ui.Cmds<Msg>) {
+    // A timer token is valid for one slice, including when the search continues.
+    b.generation += 1
+    cmds.after(std.time.millis(1), .Think { generation: b.generation, ply: b.game.position.ply })
+}
+
+priv fn advance_search(mut search: Search, now: u64) -> bool {
+    search.advance(now + THINK_NS, THINK_NODES)
+}
+
+fn Board.update(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_ns: u64) {
+    let event = b.menu_message(msg)
+    b.update_with_search(event, mut cmds, now_ns, advance_search)
+}
+
+// Autosave needs the resolved event to distinguish Continue from new play.
+fn Board.update_realtime(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>) -> Msg {
+    let event = b.menu_message(msg)
+    b.update_with_search(event, mut cmds, std.perf.now_ns(), advance_search)
+    event
+}
+
+// The window gives each search slice a wall-clock budget; replay can supply
+// the slice result without depending on how much work fits in that budget.
+fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_ns: u64,
+    advance: |mut Search, u64| -> bool) {
+    let now = now_ns.to_f64() / 1000000000.0
+    let previous = b.game.glide
+    let previous_ply = b.game.position.ply
+    match msg {
+        .Settings { control } => b.edit(control)
+        .Input { action, point, grid } => {
+            if b.editor.is_some() { b.editor_input(action, grid, point) }
+            else { b.game.input(action, grid, point, now) }
+        }
+        .Choose { command } => {
+            if b.editor.is_some() { b.edit(.Cancel) }
+            b.game.command(command)
+        }
+        .Continue => {
+            if !b.can_continue() { return }
+            let pending = b.pending_resume.take()
+            let .Some(saved) = move pending else { return }
+            b.frame_generation += 1
+            b.generation += 1
+            b.search = .None
+            b.game = move saved
+        }
+        .Frame { generation, ply } => {
+            if generation != b.frame_generation || ply != previous_ply || previous.is_none() { return }
+        }
+        .Think { generation, ply } => {
+            if generation != b.generation || ply != previous_ply || b.search.is_none() { return }
+            if b.can_think() {
+                let pending = b.search.take()
+                let .Some(search) = move pending else { return }
+                if advance(mut search, now_ns) {
+                    let best = search.best()
+                    assert best.is_some()
+                    let .Some(reply) = best else { return }
+                    let played = b.game.bot_move(reply, now)
+                    assert played
+                } else {
+                    b.search = .Some(move search)
+                    b.schedule_think(mut cmds)
+                }
+            }
+        }
+    }
+    if b.game.position.ply != previous_ply && b.game.position.ply > 0 {
+        b.pending_resume = .None
+    }
+    b.game.resume_available = b.can_continue()
+    b.progress = b.game.progress(now, b.reduced || !b.display.animate)
+    if b.game.glide.is_some() && (previous.is_none() || previous_ply != b.game.position.ply || msg is .Frame { .. }) {
+        // Each callback owns one frame, even when the glide continues at the
+        // same ply. Opening a panel can cancel a glide with a timer in flight.
+        b.frame_generation += 1
+        cmds.after(std.time.millis(8), .Frame { generation: b.frame_generation, ply: b.game.position.ply })
+    }
+    if b.can_think() {
+        if b.search.is_none() {
+            b.search = .Some(Search.start(b.game.position, b.game.level, now_ns))
+            b.schedule_think(mut cmds)
+        }
+    } else if b.search.is_some() {
+        b.generation += 1
+        b.search = .None
+    }
+}

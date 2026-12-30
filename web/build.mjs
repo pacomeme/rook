@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { downloadsModule } from './downloads.mjs';
 import { buildIdentity } from '../release/identity.mjs';
 
@@ -24,9 +24,19 @@ if (!license) throw Error('LICENSE must not be empty.');
 
 // Keep the Mac UI and its native FFI out of the freestanding Wasm package.
 const stage = mkdtempSync(join(tmpdir(), 'rook-web-'));
+function stageSources(paths) {
+  for (const source of paths) {
+    mkdirSync(join(stage, dirname(source)), { recursive: true });
+    copyFileSync(source, join(stage, source));
+  }
+}
+
 try {
-  const sources = ['position', 'game', 'notation', 'endgame', 'evaluation', 'engine', 'input', 'grid', 'commands', 'resume'];
-  for (const name of sources) copyFileSync(`${name}.blood`, join(stage, `${name}.blood`));
+  stageSources([
+    'chess/layout.blood', 'chess/position.blood', 'chess/notation.blood',
+    'chess/endgame.blood', 'chess/evaluation.blood', 'chess/engine.blood',
+    'play/session.blood', 'play/input.blood', 'play/grid.blood', 'play/commands.blood', 'play/resume.blood',
+  ]);
   copyFileSync('web/bridge.blood.in', join(stage, 'bridge.blood'));
   writeFileSync(join(stage, 'package.blood'), `Package {
     name: "rook"
@@ -41,9 +51,7 @@ try {
   copyFileSync(join(stage, 'rook.wasm'), 'build/rook.wasm');
   // Reuse the engine sources with the native compiler, without desktop UI or GPU libraries.
   rmSync(join(stage, 'bridge.blood'));
-  copyFileSync('graphite.blood', join(stage, 'graphite.blood'));
-  copyFileSync('sets.blood', join(stage, 'sets.blood'));
-  copyFileSync('web/art.blood', join(stage, 'art.blood'));
+  stageSources(['art/graphite.blood', 'art/sets.blood', 'web/art.blood']);
   writeFileSync(join(stage, 'package.blood'), 'Package { name: "rook", caps: [.Stdio] }\n');
   const art = execFileSync('blood', ['run', 'rook.art.main', '--release'], { cwd: stage });
   writeFileSync(join(stage, 'pieces.mjs'), art);
