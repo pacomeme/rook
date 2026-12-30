@@ -1,0 +1,122 @@
+namespace rook
+
+// Rook.bleed / Before the first move / Pieces. Original 64 × 64 paths with
+// each child layer's translation applied. Both armies share the same cuts.
+const TOWER: str = "M10 10H20V19H27V10H37V19H44V10H54V26L47 31V47L54 51V57H10V51L17 47V31L10 26Z"
+
+fn body(kind: Kind) -> str {
+    match kind {
+        .Rook => TOWER
+        .Knight => "M9 57V51L28 33 24 32 14 39 7 33 18 17 27 13 25 5 43 12 53 26V57Z"
+        .Bishop => "M10 57V51L22 45V37Q12 31 20 19L32 6 38 13 28 28 41 17Q51 29 42 37V45L54 51V57Z"
+        .Queen => "M10 57V51L17 46 7 16 21 27V12L29 23 32 6 35 23 43 12V27L57 16 47 46 54 51V57Z"
+        .King => "M28 5H36V12H43V19H36V24L52 19 56 29 46 45 54 51V57H10V51L18 45 8 29 12 19 28 24V19H21V12H28Z"
+        .Pawn => "M14 57V51L24 43V36C12 25 23 15 32 15 41 15 52 25 40 36V43L50 51V57Z"
+    }
+}
+
+fn detail(kind: Kind, white: bool) -> str {
+    match kind {
+        .Rook => {
+            let opacity = if white { ".26" } else { ".58" }
+            "<path d='M11 25H53L47 30H17Z' fill='#12191F' opacity='$opacity'/><path d='M17 30H47V32H17Z' opacity='.8'/>"
+        }
+        .Knight => {
+            let opacity = if white { ".45" } else { ".14" }
+            "<path d='M33 16L43 21 48 47H37L39 29Z' fill='#FFF' opacity='$opacity'/><path d='M20 22L27 19 24 23 20 24Z'/>"
+        }
+        .Bishop => "<path d='M20 37H44L41 40H23Z' opacity='.75'/>"
+        .Queen => "<path d='M16 39H48L47 42H17Z' opacity='.85'/>"
+        .King => "<path d='M18 29L32 35 46 29 32 39Z' opacity='.87'/>"
+        .Pawn => "<path d='M21 47H43L47 50H17Z' opacity='.8'/>"
+    }
+}
+
+priv fn graphite(kind: Kind, white: bool, compact: bool) -> str {
+    // Bleed's exported contour is heavier than its nominal 1.6-unit stroke.
+    // Keep the foot and crown at least 1.5 points thick at 44-point cells.
+    let stroke = if compact { "2.5" } else { "2.2" }
+    let (a, b, c, d, accent) = if white {
+        ("#FCFEFA", "#F8F9F4", "#E9EDEE", "#AFB9BF", "#12191F")
+    } else {
+        ("#353E45", "#1B2126", "#171D21", "#10161D", "#F6F5ED")
+    }
+    let (shadow, foot) = if kind == .Pawn {
+        ("cx='33.5' rx='18.5'", "")
+    } else {
+        ("cx='33' rx='23'", "<path d='M12 50H52V52H12Z' opacity='.85'/>")
+    }
+    """
+    <svg viewBox="0 0 64 64">
+      <defs><linearGradient id="alloy" x2="100%" y2="24%">
+        <stop offset="0" stop-color="$a"/><stop offset=".3333" stop-color="$b"/>
+        <stop offset=".6667" stop-color="$c"/><stop offset="1" stop-color="$d"/>
+      </linearGradient></defs>
+      <ellipse $shadow cy="56.5" ry="2.5" fill="#12191F" opacity=".23"/>
+      <path d="${body(kind)}" fill="url(#alloy)" stroke="#12191F" stroke-width="$stroke"/>
+      <g fill="$accent">${detail(kind, white)}$foot</g>
+    </svg>
+    """
+}
+
+fn seat(white: bool) -> str {
+    let style = if white { "fill='#F8F9F4'" } else { "fill='#101316' stroke='#FFFCF4' stroke-width='3.5'" }
+    let foot = if white { "" } else { "<path d='M10 51H54V57H10Z' fill='#FFFCF4'/>" }
+    "<svg viewBox='0 0 64 64'><path d='$TOWER' $style/>$foot</svg>"
+}
+
+const VACANT: str = """
+    <svg viewBox="0 0 24 24">
+      <path d="M10 21H4V18L7 16V11L4 9V3H7.5V7H10.5V3H13.5V7H16.5V3H20V9L17 11V16L20 18V21H14"
+        fill="none" stroke="#B6BDC5" stroke-width="1.5"/>
+    </svg>
+    """
+
+// Upload once per window. Dragging, moving and resizing reuse the same textures.
+struct Pieces {
+    pieces: Vec<(ui.ImageId, ui.ImageId)>
+    white: ui.ImageId
+    black: ui.ImageId
+    vacant: ui.ImageId
+}
+
+fn texture(mut window: ui.Window, source: str, size: u64) -> Option<ui.ImageId> needs { ui.WindowHost } {
+    let surface = (try svg.render(source, size, size)).ok()
+    let .Some(pixels) = move surface else { return .None }
+    let id = window.upload_image(pixels.pixels, size, size)
+    if id.is_none() { .None } else { .Some(id) }
+}
+
+const KINDS: [Kind; 6] = [.Pawn, .Knight, .Bishop, .Rook, .Queen, .King]
+
+fn Pieces.load(mut window: ui.Window, scale: f64) -> Option<Pieces> needs { ui.WindowHost } {
+    // Blood UI's Metal images have no mipmaps. Sample at 2× the default
+    // physical piece size to retain diagonal edges on both 1× and 2× screens.
+    let density: u64 = if scale > 1.0 { 2 } else { 1 }
+    let pieces: Vec<(ui.ImageId, ui.ImageId)> = Vec.with_capacity(12)
+    for white in [true, false] {
+        for kind in KINDS {
+            let .Some(regular) = texture(mut window, graphite(kind, white, false), 128 * density) else { return .None }
+            let .Some(compact) = texture(mut window, graphite(kind, white, true), 78 * density) else { return .None }
+            pieces.push((regular, compact))
+        }
+    }
+    let .Some(white) = texture(mut window, seat(true), 48) else { return .None }
+    let .Some(black) = texture(mut window, seat(false), 48) else { return .None }
+    let .Some(vacant) = texture(mut window, VACANT, 48) else { return .None }
+    .Some(Pieces { pieces: move pieces, white, black, vacant })
+}
+
+fn Pieces.image(images: Pieces, piece: Piece, size: f64) -> ui.ImageId {
+    let base: u64 = if piece.side == .White { 0 } else { 6 }
+    let index: u64 = match piece.kind {
+        .Pawn => 0
+        .Knight => 1
+        .Bishop => 2
+        .Rook => 3
+        .Queen => 4
+        .King => 5
+    }
+    let pair = images.pieces[base + index]
+    if size < 44.0 { pair.1 } else { pair.0 }
+}

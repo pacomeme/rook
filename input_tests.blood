@@ -63,3 +63,15 @@ test "keyboard starts at the moving pawn and respects reduced motion" {
     g.input(.Tab, grid, grid.center(0), 1.1)
     assert g.focus == .Some(12)
 }
+
+test "square descriptions track selection and available targets" {
+    let grid = Grid.fit(576.0, 624.0, 2.0)
+    let g = Game.opening()
+    assert square_description(g, 4) == "e8, Black king"
+    g.input(.Down, grid, grid.center(52), 0.0)
+    assert square_description(g, 52) == "e2, White pawn, selected"
+    assert square_description(g, 36) == "e4, empty, destination"
+    assert square_description(g, 28) == "e5, empty"
+    g.input(.Cancel, grid, grid.center(52), 0.0)
+    assert square_description(g, 36) == "e4, empty"
+}
