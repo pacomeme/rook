@@ -2,7 +2,6 @@
 import { createHash } from 'node:crypto';
 import { appendFileSync, lstatSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createEngine } from '../site/engine.mjs';
 import { packages, versionPattern } from '../web/downloads.mjs';
 import { buildIdentity, version } from './identity.mjs';
 
@@ -29,14 +28,32 @@ function read(folder, name) {
   return readFileSync(path);
 }
 
-async function smoke(html) {
+export async function smoke(html, instantiate = WebAssembly.instantiate) {
   const matches = html.match(/AGFzbQ[A-Za-z0-9+/=]+/g);
   check(matches?.length === 1, 'Expected one embedded Wasm game in Rook.html');
-  const game = await createEngine(Buffer.from(matches[0], 'base64'));
+  // Scheduled checks run against published builds. Use the opening-move ABI
+  // shared with those builds, even if the current browser wrapper needs more.
+  const { instance } = await instantiate(Buffer.from(matches[0], 'base64'));
+  const wasm = instance.exports;
+  wasm.__wasm_call_ctors?.();
+  const game = wasm.rook_create();
   try {
-    check(game.move(52, 36) && game.state().moves[0] === '1. e4', 'Offline opening move failed');
+    check(wasm.rook_move(game, 52, 36, 0), 'Offline engine rejected e2–e4');
+    // With no output buffer, rook_state reports the required byte count.
+    const size = wasm.rook_state(game, 0, 0) >>> 0;
+    check(size > 0 && size <= 65_536, `Invalid opening state size: ${size}`);
+    const buffer = wasm.blood_alloc(size, 16) >>> 0;
+    check(buffer, `Could not allocate ${size} bytes for the opening state`);
+    try {
+      check(wasm.rook_state(game, buffer, size) === size, 'Offline opening state changed size');
+      const bytes = new Uint8Array(wasm.memory.buffer, buffer, size);
+      const state = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+      check(state.moves?.[0] === '1. e4', 'Offline opening move failed');
+    } finally {
+      wasm.blood_free(buffer, size);
+    }
   } finally {
-    game.dispose();
+    wasm.rook_dispose(game);
   }
 }
 
