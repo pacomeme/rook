@@ -1,9 +1,9 @@
-"""Regenerate the shipped icons from rook.svg on macOS.
+# /// script
+# requires-python = "==3.12.*"
+# dependencies = ["Pillow==11.3.0"]
+# ///
 
-Run `python3 packaging/generate_icons.py` with Pillow 11.3.0 installed
-(`python3 -m pip install Pillow==11.3.0` in an optional virtual environment).
-The script uses macOS sips for SVG rendering and iconutil for ICNS assembly.
-"""
+"""Regenerate the shipped icons from rook.svg on macOS; see README.md."""
 
 import io
 import struct

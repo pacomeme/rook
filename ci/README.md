@@ -9,7 +9,7 @@ artifacts expire after seven days. For published downloads, see
 | Markdown-only PR | Markdown files and local links, workflow lint, CI selection tests | None |
 | Other PR | Above plus Linux engine and packages, Windows build and installer, WebAssembly and offline game smoke test | `rook-web` |
 | Merge queue or manual build | All PR checks plus Mac app, Metal capture, DMG and complete manifest | All four platform artifacts |
-| Push to `main` | Same as merge queue | Platform artifacts, `candidate` with all six files and `manifest.json`, Pages site |
+| Push to `main` | Full checks or [verified queue reuse](#pilot-merge-queue-reuse) | `candidate` with all six files and `manifest.json`, Pages site, and separate platform artifacts on full builds |
 
 | Artifact | Download contents |
 | --- | --- |
@@ -44,7 +44,7 @@ superseded PR runs are cancelled.
 
 The lightweight path applies only to PRs changing `.md` files outside
 `.github/` and `release/notes/`. The comparison includes both paths of a
-rename. Every merge group, `main` push and manual run requires all platforms,
+rename. Every merge group, manual run, and full `main` build requires all platforms,
 including `Metal capture and DMG` on Blacksmith's `blacksmith-6vcpu-macos-15`
 runner. Linux, Windows and Pages use GitHub-hosted runners. If a PR
 predates the `Rook CI` check, update it with `main` after the workflow lands.
@@ -57,12 +57,12 @@ and consume Blacksmith minutes. Keep the Mac runner label in sync with
 
 In `pacomeme/rook`, set **Settings → Pages → Build and deployment → Source**
 to **GitHub Actions**. Restrict the `github-pages` environment to `main`.
-On a push to `main`, the Ubuntu web job tests the site and stages only
-`build/site/` for Pages. Deployment can proceed while desktop jobs are
-running. It checks that the commit is still the tip of `main` and uses the
-Pages and OIDC permissions to deploy that run's artifact. Forks, pull requests
-and manual runs cannot deploy. A release still requires the entire `main`
-workflow to succeed.
+On a push to `main`, the web job stages the tested `build/site/` for Pages,
+or the plan job stages that directory from a verified queue run. Deployment
+can proceed while desktop jobs are running. It checks that the commit is still
+the tip of `main` and uses Pages and OIDC permissions to deploy that run's
+artifact. Forks, pull requests and manual runs cannot deploy. A release still
+requires the entire `main` workflow to succeed.
 
 Check [the homepage](https://pacomeme.github.io/rook/), choose **Play in browser**,
 select `1. e4` and confirm a reply. Open `Rook.html` from the `rook-web`
@@ -77,22 +77,47 @@ Run these commands from the repository root on ARM64 macOS with Nix:
 
 ```sh
 nix develop --no-update-lock-file --command bash -euo pipefail -c '
+  bash ci/macos-tools.sh
   blood --version
   blood pkg fetch
-  make ci capture app package
+  make ci capture package
 '
 ```
 
-`make ci` runs `ci-static`, `ci-native` and `ci-web`. Linux CI runs
-`ci-native` inside `python3 packaging/build.py --check-linux` so Blood can
-find the pinned GPU library and desktop headers. `ci-web` builds the engine
-and generates piece artwork in a temporary package without desktop libraries.
-See the [Linux setup action](../.github/actions/linux/action.yml) for compiler
-paths and `ci/linux-web.sh` for the checksum-verified esbuild and chess archives.
-The native checks include guarded chess tests. The web
-checks exercise the WebAssembly engine, compare it with the chess oracle, and
-verify that the tested engine is embedded in the page. The copy uploaded as
-`Rook.html` must match `build/site/play.html` byte for byte.
+`make ci` runs `ci-static`, `ci-native` and `ci-web`. On Apple silicon or x64
+Linux, run just the portable browser checks with:
+
+```sh
+nix develop .#web --command make ci-web
+```
+
+The plan job generates the chess oracle fixtures with `make oracle-fixtures`
+in `.#static`. The parallel native Linux and web jobs test against that
+same-run artifact. Rerun all jobs if that artifact has expired. Local builds
+generate their own fixtures. `ci-web` builds
+the Wasm engine and piece artwork in a temporary package and checks that the
+tested engine is embedded in the page. `Rook.html` must match
+`build/site/play.html` byte for byte.
+
+On x64 Linux with Nix and a running Docker daemon, run the same command as CI:
+
+```sh
+nix run --no-update-lock-file .#linux
+```
+
+The flake generates local oracle fixtures unless `ROOK_ORACLE_DIR` points
+to an existing fixture directory, then runs
+`python3 packaging/build.py --check-linux` in the Ubuntu builder. This
+runs `ci-native` with the pinned GPU library and desktop headers, including
+guarded chess tests and both differential oracles. Ubuntu’s `dpkg-shlibdeps`
+generates the Debian dependencies.
+
+Before upload, [the launch test](linux/smoke.sh) starts two fresh Ubuntu
+24.04 containers. One installs the deb with APT. The other installs only the
+AppImage’s host libraries and test tools, then runs the AppImage without
+FUSE. Each must open a visible Rook window under Xvfb with software Vulkan.
+Neither container mounts the checkout, Nix store or build caches. Runtime
+tests use current Ubuntu 24.04 updates to exercise what users install.
 
 See [the packaging instructions](../packaging/README.md) for local Windows and
 Linux build prerequisites. CI uses `windows-2025` with x64 Visual Studio Build
@@ -103,16 +128,73 @@ Clang/LLD 20 (the UI uses C23 `#embed`), Wayland/XCB/XKB headers, the
 HarfBuzz/FreeType/Fontconfig text stack, GLib/GIO headers and `pkg-config` for
 reduced-motion preferences, and wgpu-native v29 with Vulkan.
 
-The macOS Blood archive is pinned in `flake.nix`. The Linux and Windows
-archives in [`install-blood.py`](install-blood.py) are SHA-256 pinned and must
-match the `package.blood` toolchain version. Update those pins alongside
-`flake.nix` and `package.lock` when bumping Blood. Linux links the
+The Mac job logs the runner OS, Nix SDK and Clang, and host Apple tools
+before Metal capture and DMG verification. The Windows job logs the selected
+Visual Studio, MSVC, Windows SDK, LLVM and Inno Setup versions. Compare those
+logs when diagnosing runner changes.
+
+[`blood-archives.json`](../blood-archives.json) pins every platform's Blood
+archive. Nix and [`install-blood.py`](install-blood.py) select it with the
+`package.blood` toolchain version. Update the archive catalog and
+`package.lock` when bumping Blood. Linux links the
 [pinned static wgpu-native archive](../packaging/linux-tools.json) into the
 native tests and app. Blood's isolated tests clear `LD_LIBRARY_PATH`. Packaging
 checks the renderer symbol and rejects a dependency on `libwgpu_native.so`.
 
-To check workflow syntax locally with actionlint 1.7.12:
+To check workflow syntax with the same actionlint as CI:
 
 ```sh
-actionlint .github/workflows/*.yml
+nix develop .#static --command actionlint .github/workflows/*.yml
 ```
+
+## Refresh the Ubuntu builder
+
+[ubuntu.json](linux/ubuntu.json) pins the amd64 Ubuntu base and UTC APT
+snapshot. The [Dockerfile](linux/Dockerfile) uses only that snapshot for
+the [package list](../packaging/linux-apt.txt). The flake supplies CA roots
+for the first HTTPS request. Ubuntu archive signature checks stay enabled.
+
+During the pilot, `builder: null` builds the recipe locally and runs the
+result by immutable Docker image ID. Docker can reuse layers on the same
+machine. To reuse a finished image across fresh runners:
+
+1. Run [Publish Ubuntu builder](../.github/workflows/builder.yml) manually
+   from canonical `main`. Review the commit before approving the `release`
+   environment. It runs `nix run .#linux -- --rebuild`, tests both packages,
+   then pushes the tested image to GHCR and checks the pull by digest.
+2. Confirm `ghcr.io/pacomeme/rook-builder` is public so read-only jobs and
+   local builds can pull it anonymously. Copy the full `@sha256:` reference
+   from the workflow summary into `builder` in a PR. Never use a tag or the
+   local Docker image ID as the registry pin.
+3. Check the PR’s Linux job. A failed pull or mismatched recipe label fails
+   the build. For a refresh, change the base, snapshot or package list and
+   set `builder` to `null` in the same PR, then repeat the publication steps.
+   To roll back, revert the recipe and pin together.
+
+## Dependency reuse
+
+Nix substitutes portable tools from its signed binary cache. Native Linux and
+Windows restore checksum-pinned archives outside the checkout under
+`ROOK_DOWNLOAD_CACHE`; both rehash each archive before using it. Native jobs
+also restore `BLOOD_PKG_CACHE` using exact platform, compiler, and lockfile
+inputs. Successful build jobs on canonical `main` seed the Actions caches.
+A miss runs the normal fetch. For local cold checks, use empty external
+directories or leave the cache variables unset.
+
+Compare setup, build and total runner time for full builds before and after
+warming the caches. Logs time Nix shell entry, builder setup, launch tests,
+the oracle generators, Blood checks, and Linux packaging separately.
+
+## Pilot merge-queue reuse
+
+Set the repository Actions variable `ROOK_REUSE_QUEUE_ARTIFACTS` to `1` to
+trial reuse, starting with the next full merge-queue run. A public canonical
+`main` push accepts only the exact SHA from a successful same-repository
+merge-group run, with a successful `Rook CI` verdict and a matching artifact
+digest. The bundle contains the six platform files and the full tested Pages
+site. A missing or ineligible bundle triggers a full platform build.
+
+On a hit, the push still runs `Rook CI`, smoke-tests the imported offline
+game, writes and uploads its own candidate manifest, and stages Pages.
+Release still requires the successful push run. Compare latency and runner
+minutes for hits and misses. Unset the variable to return to full builds.

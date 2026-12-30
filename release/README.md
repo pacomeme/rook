@@ -28,9 +28,12 @@ desktop packages and the offline game from one green `main` push. The
    Review redistribution requirements for the bundled Linux libraries.
    Skip the release if any result or the signing status is unacceptable.
 4. **Request approval.** In **Actions → Release Rook → Run workflow**, choose
-   `main` and enter the build's numeric `databaseId`. The review job checks
-   the source run, rehashes each file and prints the version, notes, SHA and
-   manifest digest. Compare them with the tested archive. Only approve the
+   `main` and enter the build's numeric `databaseId`. Review and publication
+   both require a successful `build.yml` push from this repository at the
+   selected commit. They download the candidate by artifact ID and verify
+   GitHub’s SHA-256 digest before extraction. The review job rehashes each
+   file and prints the version, notes, SHA and manifest digest. Compare
+   them with the tested archive. Only approve the
    `release` environment when you intend to publish those bytes publicly.
    The environment allows `main` only and requires `@Tomperez98`; self-review
    is enabled for the sole maintainer.
@@ -39,10 +42,10 @@ desktop packages and the offline game from one green `main` push. The
    at the frozen SHA. Only that job has `contents: write`. The separate
    verification job downloads the public files without credentials, checks
    the latest tag and hashes, and plays `1. e4` in the embedded engine.
-   It also runs on Mondays. To repeat it locally with Node 24.22.2:
+   It also runs on Mondays. To repeat it locally with the same Nix-provided Node:
 
    ```sh
-   node release/github.mjs verify
+   nix develop .#release --command node release/github.mjs verify
    ```
 
 ## Recover a failed release

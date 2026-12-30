@@ -32,13 +32,31 @@ git clone https://github.com/pacomeme/rook.git
 cd rook
 nix develop
 blood pkg fetch
-make web-check
-make web-serve
+make web-check web-serve
 ```
 
 Open <http://127.0.0.1:8080/> and move the pawn from e2 to e4. Rook plays Black. Stop the server with Ctrl+C.
 
 `make web-check` compares legal moves with [python-chess across 50 games](RULES.md#build-and-verify). It also builds `build/Rook.html`, a standalone game you can open offline. To run the native Mac app, use `make run`.
+
+## Find a component
+
+| To change… | Start here | Check it with |
+| --- | --- | --- |
+| Chess rules, notation, or opponent search | [`chess/`](chess/) | `make test differential` |
+| Opponent choice, commands, gestures, or portable saves | [`play/`](play/) | `make test web-check` |
+| Desktop window, board, settings, or autosave | [`native/`](native/) | `make app verify` |
+| Piece artwork | [`art/`](art/) | `make capture web-check` |
+| Browser interface or Wasm integration | [`site/`](site/) for the UI; [`web/`](web/) for the bridge and build | `make web-check` |
+| Independent chess oracles or native capture scenarios | [`verification/`](verification/) | `make differential capture` |
+| Tooling, packaging, or release | [`flake.nix`](flake.nix), [`ci/`](ci/), [`packaging/`](packaging/), [`release/`](release/) | `make ci-static ci-web package-check` |
+
+The Blood components share one package and keep tests beside the code they cover.
+On x64 Linux with a Haswell, Zen, or newer CPU, run
+`nix develop .#web --command make web-check` for the browser build.
+With a running Docker daemon, `nix run .#linux` builds and launches both
+Ubuntu packages. See the [desktop build guide](packaging/README.md) for
+requirements and the native Windows build.
 
 ## Docs
 

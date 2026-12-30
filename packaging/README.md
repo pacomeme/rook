@@ -1,39 +1,38 @@
 # Build Rook’s native packages
 
-From the repository root, build the test packages for this machine:
+From the repository root, choose the command for your machine. Each build
+replaces `build/dist/` with that platform’s files.
 
-```sh
-python3 packaging/build.py
-```
+| Build host | Command | Files in `build/dist/` |
+| --- | --- | --- |
+| Apple silicon Mac | `nix develop --command make package` | `Rook-macos-arm64.dmg` |
+| Windows 10/11 x64 | `python packaging/build.py` | `Rook-windows-x64.zip`, `Rook-windows-x64.exe` |
+| Linux x64 with Docker | `nix run .#linux` | `Rook-linux-x64.AppImage`, `Rook-linux-x64.deb` |
 
-Use `python packaging/build.py` on Windows. On macOS with the project’s Nix environment, use `direnv exec . make package` or `nix develop --command python3 packaging/build.py`.
-
-| Build host | Files in `build/dist/` |
-| --- | --- |
-| Apple silicon Mac | `Rook-macos-arm64.dmg` |
-| Windows 10/11 x64 | `Rook-windows-x64.zip`, `Rook-windows-x64.exe` |
-| Debian-family Linux x64 | `Rook-linux-x64.AppImage`, `Rook-linux-x64.deb` |
-
-The script uses the `major.minor.patch` version in `package.blood` and verifies the packages before replacing the previous output. It needs Python 3.9+, Git, the Blood toolchain pinned in `package.blood` already on `PATH`, and network access for uncached Blood dependencies. It does not publish the packages.
+The packager reads the `major.minor.patch` version from `package.blood` and verifies the packages before replacing the previous output. The Mac shell and Linux builder supply Python, Git and the pinned Blood toolchain. For a direct build, put Python 3.9+, Git and the Blood version from `package.blood` on `PATH`. Uncached dependencies need network access. These commands do not publish packages.
 
 ## Set up the build host
 
 - **macOS:** macOS 15+, Apple silicon, and Xcode Command Line Tools 16.3+ (`clang`, `lipo`, `otool`, `SetFile`, `GetFileInfo`). macOS supplies `codesign`, `iconutil` and `hdiutil`; the Nix shell supplies the project’s Blood and Clang configuration. The default bundle uses an ad hoc signature for local launch.
 - **Windows:** use an **x64 Native Tools Command Prompt** or a PowerShell session initialized for x64 Visual Studio C++ tools. Install or provision Visual Studio C++ Build Tools with a Windows 10/11 SDK, LLVM Clang 19+ and `lld-link`, and [Inno Setup 6](https://jrsoftware.org/isinfo.php) (6.3 or newer). The script looks for `ISCC.exe` on `PATH` and under `%ProgramFiles(x86)%\Inno Setup 6`; `ROOK_ISCC` can point at the exact compiler executable. The installer is unsigned and installs per user, with a Start menu shortcut and an uninstaller.
-- **Linux:** use Ubuntu 24.04 x64 as the CI build baseline. Build against the desktop libraries on that baseline; an AppImage built on a newer host can require a newer glibc. The script uses `clang` on `PATH` unless `BLOOD_CC` names another Clang. Use the matching LLVM shared library via `BLOOD_LIBLLVM` if Blood cannot find it.
+- **Linux:** use Nix with flakes and a local Docker daemon accessible to your user. The flake supplies the client and generates the oracle fixtures. The [Ubuntu 24.04 x64 builder](../ci/README.md#refresh-the-ubuntu-builder) installs Blood and links Rook against Ubuntu libraries. Building on a newer host can raise the minimum glibc version. CI also launches each package in its own clean container.
 
-Linux CI dependencies (install in the CI runner or a disposable build environment):
+### Debug packaging directly on Ubuntu 24.04
+
+For a local host build without Docker, install the [build dependencies](linux-apt.txt)
+and the pinned Blood archive. These commands use the host’s current APT sources.
+Use `nix run .#linux` to reproduce CI’s snapshot and launch tests.
 
 ```sh
-sudo apt-get install --no-install-recommends \
-  python3 git clang-20 lld-20 libclang-rt-20-dev libllvm20 \
-  libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev \
-  libfontconfig-dev libfreetype-dev libharfbuzz-dev libglib2.0-dev \
-  dpkg-dev binutils patchelf desktop-file-utils pkg-config
+sudo apt-get update
+xargs sudo apt-get install -y --no-install-recommends < packaging/linux-apt.txt
+tool_dir=$(mktemp -d)
+python3 ci/install-blood.py "$tool_dir/blood"
+export BLOOD_STD_STORE="$tool_dir/blood/std-store"
 export BLOOD_CC=/usr/bin/clang-20
 export BLOOD_GIT=/usr/bin/git
 export BLOOD_LIBLLVM=/usr/lib/x86_64-linux-gnu/libLLVM.so.20.1
-export PATH="/usr/lib/llvm-20/bin:$PATH"
+export PATH="$tool_dir/blood:/usr/lib/llvm-20/bin:$PATH"
 python3 packaging/build.py
 ```
 
@@ -44,13 +43,17 @@ On Linux Rook also uses GIO/GObject from the host. The Clang wrapper forwards `p
 ## Update the desktop icons
 
 Edit [rook.svg](rook.svg), the Linux icon and source for both native icon sets.
-On macOS with Python 3.12 and [uv](https://docs.astral.sh/uv/), regenerate the
-files from the repository root:
+On Apple silicon macOS, use the `.#assets` shell from the repository root.
+It supplies uv and Python 3.12; macOS supplies `sips` and `iconutil`.
 
 ```sh
-uv run --no-project --python 3.12 --with Pillow==11.3.0 python packaging/generate_icons.py
-make package-check
+nix develop .#assets --command bash -c \
+  'uv run --locked --python "$(command -v python3.12)" --script packaging/generate_icons.py'
+nix develop .#static --command make package-check
 ```
+
+When changing a dependency in the script, refresh its lock with
+`nix develop .#assets --command uv lock --script packaging/generate_icons.py`.
 
 Review the smallest and largest sizes on light and dark backgrounds. If you
 change the mark, [regenerate the Finder artwork](dmg/README.md) too. Commit
@@ -67,7 +70,7 @@ python3 packaging/build.py \
   --mac-notary-profile YOUR_PROFILE
 ```
 
-This signs the bundle and the disk image, submits the image to Apple and staples its accepted ticket before delivery. Omit both options for CI. A Developer ID signature alone can be produced by supplying only `--mac-sign-identity`.
+This signs the bundle and the disk image, submits the image to Apple and staples its accepted ticket before delivery. Omit both options for CI. A Developer ID signature alone can be produced by supplying only `--mac-sign-identity`. For a signed public distribution, perform this [Apple distribution step](https://developer.apple.com/documentation/xcode/distributing-your-app-outside-the-app-store) separately and verify the signed, stapled bytes before creating the release manifest. Never replace an approved DMG in place.
 
 ## Smoke-test the packaged app
 

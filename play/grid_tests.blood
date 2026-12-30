@@ -1,0 +1,17 @@
+namespace rook
+
+test "draw and hit edges agree at minimum, default and fractional cell sizes" {
+    for grid in [Grid.fit(352.0, 400.0, 1.0), Grid.fit(576.0, 624.0, 2.0),
+                 Grid.fit(697.0, 501.0, 2.0), Grid.fit(481.0, 731.0, 1.0)] {
+        for i in 0..64 {
+            let x = grid.x + grid.edge(i % 8)
+            let y = grid.y + grid.edge(i / 8)
+            for point in [grid.center(i), Point { x, y }] {
+                let .Some(hit) = grid.hit(point) else { assert false; return }
+                assert hit == i
+            }
+        }
+        assert grid.hit(Point { x: grid.x - 0.1, y: grid.y }).is_none()
+        assert grid.hit(Point { x: grid.x, y: grid.y + grid.side }).is_none()
+    }
+}

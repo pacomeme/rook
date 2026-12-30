@@ -85,6 +85,8 @@ def build_executable(output, env, *, symbols=False, flags=()):
 
 
 def check_payload(source, extracted):
+    # Even deep comparisons cache results by path, size and modification time.
+    filecmp.clear_cache()
     for original in sorted(source.rglob("*")):
         copy = extracted / original.relative_to(source)
         if original.is_symlink():

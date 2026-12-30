@@ -3,7 +3,10 @@ description: Use the same runtime for WebAssembly checks and release verificatio
 runs:
   using: composite
   steps:
-    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-      with:
-        node-version: '24.22.2'
-        package-manager-cache: false
+    - uses: ./.github/actions/nix
+    - name: Realize the release Node runtime
+      shell: bash
+      run: |
+        node_runtime=$(nix build --no-update-lock-file --no-link --print-out-paths .#node)
+        echo "$node_runtime/bin" >> "$GITHUB_PATH"
+        "$node_runtime/bin/node" --version

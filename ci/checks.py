@@ -53,20 +53,25 @@ def validate_docs():
     print(f"Checked {len(paths)} Markdown files")
 
 
-def check_results(event, mode, results):
+def check_results(event, mode, results, *, reused=False):
     allowed = ("docs", "code") if event == "pull_request" else ("full",)
     if mode not in allowed:
         sys.exit(f"Unexpected check selection for {event}: {mode!r}")
+    if reused and (event != "push" or mode != "full"):
+        sys.exit(
+            f"Only a full main push may reuse a verified build, got {event}/{mode}"
+        )
+    skip_platforms = mode == "docs" or reused
     expected = {
         "plan": "success",
-        "linux": "skipped" if mode == "docs" else "success",
-        "windows": "skipped" if mode == "docs" else "success",
-        "web": "skipped" if mode == "docs" else "success",
-        "macos": "success" if mode == "full" else "skipped",
+        "linux": "skipped" if skip_platforms else "success",
+        "windows": "skipped" if skip_platforms else "success",
+        "web": "skipped" if skip_platforms else "success",
+        "macos": "success" if mode == "full" and not reused else "skipped",
     }
     if results != expected:
         sys.exit(f"Required results for {mode}: {expected}; received {results}")
-    print(f"All required jobs passed ({mode})")
+    print(f"All required jobs passed ({'reused full build' if reused else mode})")
 
 
 if __name__ == "__main__":
@@ -79,8 +84,13 @@ if __name__ == "__main__":
         print("mode=" + plan(os.environ["GITHUB_EVENT_NAME"], os.environ["BASE_SHA"]))
     else:
         needs = json.loads(os.environ["NEEDS"])
+        outputs = needs["plan"]["outputs"]
+        reused = outputs.get("reused")
+        if reused not in ("true", "false"):
+            sys.exit(f"Unexpected artifact reuse result: {reused!r}")
         check_results(
             os.environ["GITHUB_EVENT_NAME"],
-            needs["plan"]["outputs"].get("mode"),
+            outputs.get("mode"),
             {name: job["result"] for name, job in needs.items()},
+            reused=reused == "true",
         )

@@ -10,7 +10,7 @@ Click **CPU · Normal** below the board or press **P** to open **Play options**.
 
 Changing difficulty keeps your position. To change color, choose **Play as Black…** or **Play as White…**. Changing opponents or color starts a fresh game, with confirmation if the current game is unfinished. Rook makes the opening move when you play Black. **New game** keeps your opponent, color and difficulty.
 
-The [search](engine.blood) looks ahead up to 2, 3 or 5 half-moves respectively, with extra search for captures, promotions and escapes from check. It yields between short bursts of work so you can still use the menus. Opening a menu interrupts the search; closing it resumes play. The levels have no assigned Elo ratings.
+The [search](chess/engine.blood) looks ahead up to 2, 3 or 5 half-moves respectively, with extra search for captures, promotions and escapes from check. It yields between short bursts of work so you can still use the menus. Opening a menu interrupts the search; closing it resumes play. The levels have no assigned Elo ratings.
 
 ## Play a move
 
@@ -39,15 +39,15 @@ The opening counts as an occurrence. Occurrences can be separated by other posit
 
 ## Rule coverage
 
-- **Articles 1–3:** [position.blood](position.blood) separates attacks from legal moves. Pinned pieces still attack. The engine tests the moving king after all captures, rook movement and promotion. Castling also checks the start and transit squares.
+- **Articles 1–3:** [layout.blood](chess/layout.blood) separates attacks from legal moves. Pinned pieces still attack. The engine tests the moving king after all captures, rook movement and promotion. Castling also checks the start and transit squares.
 - **Articles 4 and 7:** selection and dragging are reversible digital gestures. Rook rejects illegal attempts before committing them. Physical touch-move, clock presses and arbiter penalties apply to other settings.
-- **Articles 5, 6.9 and 9:** [game.blood](game.blood) tracks results, claims and offers. The engine accepts a flag-fall result for a specified side; the local app has no running clock. Resignation and flag fall produce a draw if the opponent cannot possibly mate.
-- **Article 8 and Appendix C:** [notation.blood](notation.blood) generates English standard algebraic notation. The scoresheet stays in memory for the current game. The strip shows the last move when space allows.
+- **Articles 5, 6.9 and 9:** [position.blood](chess/position.blood) tracks results, claims and offers. The engine accepts a flag-fall result for a specified side; the local app has no running clock. Resignation and flag fall produce a draw if the opponent cannot possibly mate.
+- **Article 8 and Appendix C:** [notation.blood](chess/notation.blood) generates English standard algebraic notation. The scoresheet stays in memory for the current game. The strip shows the last move when space allows.
 - **Articles 10–12, appendices and guidelines:** local results identify the winner or draw. Event scoring, conduct, arbitration, time controls, adjournment, Chess960 and other competition procedures are outside this mode. The separate [Online Chess Regulations](https://handbook.fide.com/chapter/OnlineChessRegulations) have different automatic draw thresholds (§5.4).
 
 ### Limit of dead-position detection
 
-FIDE asks whether **any** legal continuation could lead to mate, even with cooperation. For example, two knights against a bare king can still mate. [endgame.blood](endgame.blood) checks material, bishop square colours, sealed pawn walls and constrained continuations. It explores up to eight plies and 48 branching positions, stopping at more than three replies or a promotion. An inconclusive search leaves play open. Rare dead positions can therefore continue, and a resignation or flag fall in a position with no mating sequence can incorrectly award a win. This is a limit on full adjudication.
+FIDE asks whether **any** legal continuation could lead to mate, even with cooperation. For example, two knights against a bare king can still mate. [endgame.blood](chess/endgame.blood) checks material, bishop square colours, sealed pawn walls and constrained continuations. It explores up to eight plies and 48 branching positions, stopping at more than three replies or a promotion. An inconclusive search leaves play open. Rare dead positions can therefore continue, and a resignation or flag fall in a position with no mating sequence can incorrectly award a win. This is a limit on full adjudication.
 
 ## Share the browser game
 
@@ -81,9 +81,9 @@ make differential
 
 `make run` builds and opens `build/Rook.app`. The first build needs network access to cache the Blood dependencies pinned in `package.lock`.
 
-`make harden` runs checking, lint, tests, native interactions, guarded release tests and 64 seeds of generated games. The native checks open a window and write screenshots to `build/`. [rules_tests.blood](rules_tests.blood) counts legal move trees, including 197,281 leaves at depth four from the start and 97,862 at depth three from Kiwipete. [verify_tests.blood](verify_tests.blood) checks a 26-state, 78-transition repetition model using a fixed four-ply cycle.
+`make harden` runs checking, lint, tests, native interactions, guarded release tests and 64 seeds of generated games. The native checks open a window and write screenshots to `build/`. [rules_tests.blood](chess/rules_tests.blood) counts legal move trees, including 197,281 leaves at depth four from the start and 97,862 at depth three from Kiwipete. [verify_tests.blood](chess/verify_tests.blood) checks a 26-state, 78-transition repetition model using a fixed four-ply cycle.
 
-[timer_tests.blood](timer_tests.blood) checks 1,040 states and 8,017 transitions against the native board's timer handling. The model allows old and duplicate callbacks in any order and bounds each trace to one restart, one menu visit, one partial search slice, and one intermediate frame per glide. It supplies deterministic search-slice results; the native capture checks exercise the real search and window on macOS.
+[timer_tests.blood](native/timer_tests.blood) checks 1,040 states and 8,017 transitions against the native board's timer handling. The model allows old and duplicate callbacks in any order and bounds each trace to one restart, one menu visit, one partial search slice, and one intermediate frame per glide. It supplies deterministic search-slice results; the native capture checks exercise the real search and window on macOS.
 
 `make differential` compares every legal move, the played move's notation, and the resulting board state and automatic outcome against Python's `chess` 1.11.2 at 9,801 plies in 50 deterministic games. The board check includes the side to move, castling rights, en passant target, and halfmove clock. Six additional scenarios cover intended threefold, automatic fivefold, claims at 99 and 100 halfmoves, and the automatic draw at 150 halfmoves with checkmate precedence. Claims leave the board and scoresheet unchanged. Python generates test data; the app runs offline.
 

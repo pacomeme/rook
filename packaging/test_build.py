@@ -1,5 +1,6 @@
 """Exercise the host, version and output contracts without native toolchains."""
 
+import json
 import os
 import plistlib
 import tempfile
@@ -88,6 +89,17 @@ class PackageTests(unittest.TestCase):
             with self.subTest(manifest=manifest), self.assertRaises(PackageError):
                 package_version(manifest)
 
+    def test_host_artifacts_follow_the_release_catalog_order(self):
+        catalog = json.loads((PACKAGING / "artifacts.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            [
+                (target.lower(), name)
+                for target, names in ARTIFACTS.items()
+                for name in names
+            ],
+            [(package["platform"], package["filename"]) for package in catalog],
+        )
+
     def test_delivery_leaves_only_current_host_artifacts(self):
         with tempfile.TemporaryDirectory() as scratch:
             stage, dist = Path(scratch) / "staged", Path(scratch) / "dist"
@@ -123,12 +135,15 @@ class PackageTests(unittest.TestCase):
             extracted.mkdir()
             (source / "rook").write_bytes(b"binary")
             (extracted / "rook").write_bytes(b"binary")
+            stamp = (extracted / "rook").stat().st_mtime_ns
             check_payload(source, extracted)
             if os.name != "nt":
                 (source / "rook").chmod(0o755)
                 with self.assertRaisesRegex(PackageError, "lost executable bit"):
                     check_payload(source, extracted)
             (extracted / "rook").write_bytes(b"broken")
+            # A same-size replacement can land within one filesystem clock tick.
+            os.utime(extracted / "rook", ns=(stamp, stamp))
             with self.assertRaisesRegex(PackageError, "missing or changed file"):
                 check_payload(source, extracted)
 

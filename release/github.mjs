@@ -1,6 +1,7 @@
 // Promote the exact bytes of a successful main build to an immutable GitHub Release.
 import { createHash } from 'node:crypto';
-import { appendFileSync, lstatSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, createReadStream, lstatSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { packages, versionPattern } from '../web/downloads.mjs';
 import { buildIdentity, version } from './identity.mjs';
@@ -85,11 +86,46 @@ function describe(c) {
 }
 
 export function checkRun(workflow, run, sha) {
-  check(workflow.path === '.github/workflows/build.yml' && run.workflow_id === workflow.id &&
-    run.head_repository?.full_name === repo &&
+  check(workflow.path === '.github/workflows/build.yml' && run.path === workflow.path &&
+    Number.isSafeInteger(workflow.id) && workflow.id > 0 && run.workflow_id === workflow.id &&
+    run.repository?.full_name === repo && run.head_repository?.full_name === repo &&
     run.head_sha === sha && run.head_branch === 'main' && run.event === 'push' &&
     run.status === 'completed' && run.conclusion === 'success',
   `Expected a successful build.yml push to ${repo} main at ${sha}`);
+}
+
+export async function candidateArtifact(runId, sha, request = api) {
+  check(/^[1-9]\d*$/.test(runId) && /^[a-f0-9]{40}$/.test(sha), 'Invalid build run ID or SHA');
+  const [workflow, run] = await Promise.all([
+    request('/actions/workflows/build.yml'), request(`/actions/runs/${runId}`),
+  ]);
+  checkRun(workflow, run, sha);
+  check(String(run.id) === runId && Number.isSafeInteger(run.repository?.id) &&
+    run.repository.id > 0 && run.head_repository.id === run.repository.id, 'Invalid build run identity');
+  const result = await request(`/actions/runs/${runId}/artifacts?name=candidate&per_page=100`);
+  check(result.total_count === 1 && result.artifacts?.length === 1, 'Expected exactly one candidate artifact');
+  const artifact = result.artifacts[0];
+  const source = artifact.workflow_run;
+  check(artifact.name === 'candidate' && Number.isSafeInteger(artifact.id) && artifact.id > 0 &&
+    artifact.expired === false && /^sha256:[a-f0-9]{64}$/.test(artifact.digest ?? '') &&
+    source?.id === run.id && source.head_sha === sha && source.head_branch === 'main' &&
+    source.repository_id === run.repository.id && source.head_repository_id === run.repository.id,
+  'Invalid candidate artifact provenance or digest');
+  return { id: artifact.id, digest: artifact.digest };
+}
+
+export async function extractCandidate(folder, expected, destination = dir) {
+  check(/^sha256:[a-f0-9]{64}$/.test(expected ?? ''), 'Missing candidate archive digest');
+  const names = readdirSync(folder);
+  check(names.length === 1, 'Expected exactly one candidate archive');
+  const archive = join(folder, names[0]);
+  check(lstatSync(archive).isFile(), 'Invalid candidate archive');
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(archive)) hash.update(chunk);
+  check(`sha256:${hash.digest('hex')}` === expected, 'Candidate archive digest mismatch');
+  const entries = execFileSync('unzip', ['-Z', '-1', archive], { encoding: 'utf8', timeout: 30_000 }).trimEnd().split('\n');
+  exact(entries, [...files, manifest]);
+  execFileSync('unzip', ['-q', archive, '-d', destination], { timeout: 120_000 });
 }
 
 function newer(a, b) {
@@ -217,6 +253,13 @@ async function verify(expectedHash, scheduled) {
 }
 
 async function main(action, env) {
+  if (action === 'candidate-preflight') {
+    check(env.GITHUB_REPOSITORY === repo && env.GH_TOKEN, 'Candidate requires the canonical repository and token');
+    const artifact = await candidateArtifact(env.BUILD_RUN, env.GITHUB_SHA);
+    appendFileSync(env.GITHUB_OUTPUT, `id=${artifact.id}\ndigest=${artifact.digest}\n`);
+    return;
+  }
+  if (action === 'candidate-extract') return extractCandidate('build/candidate-archive', env.ARTIFACT_DIGEST);
   if (action === 'verify') return verify(env.MANIFEST_SHA256, env.GITHUB_EVENT_NAME !== 'workflow_dispatch');
   if (action === 'stage') {
     const html = read(dir, 'Rook.html').toString();

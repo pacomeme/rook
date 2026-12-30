@@ -16,14 +16,22 @@ concurrency:
 
 env:
   BLOOD_TOOLCHAIN_AUTO: "0"
+  ROOK_CI_TIME: time
 
 jobs:
   plan:
     name: Documentation and workflow checks
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
     outputs:
       mode: ${{ steps.plan.outputs.mode }}
+      reused: ${{ steps.reuse-ready.outputs.hit || 'false' }}
+      reuse-bundle: ${{ steps.names.outputs.bundle }}
+      reuse-site: ${{ steps.names.outputs.site }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -31,17 +39,64 @@ jobs:
           filter: blob:none
           persist-credentials: false
       - run: make ci-static
-      - name: Lint workflows
-        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 .github/workflows/*.yml
       - id: plan
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: python3 ci/checks.py plan >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/nix
+      - name: Lint workflows
+        run: time nix develop --no-update-lock-file .#static --command actionlint .github/workflows/*.yml
+      - id: reuse
+        name: Look for verified merge-queue outputs
+        if: vars.ROOK_REUSE_QUEUE_ARTIFACTS == '1' && github.event_name == 'push' && github.repository == 'pacomeme/rook' && !github.event.repository.private
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 ci/reuse.py restore "$RUNNER_TEMP/rook-reuse"
+      - id: names
+        if: steps.reuse.outcome == 'success' && steps.reuse.outputs.hit == 'true'
+        run: |
+          echo "bundle=imported-queue-build-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          echo "site=github-pages-reused-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - id: import
+        if: steps.names.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        continue-on-error: true
+        with:
+          name: ${{ steps.names.outputs.bundle }}
+          path: ${{ runner.temp }}/rook-reuse
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      - id: reuse-pages
+        if: steps.import.outcome == 'success'
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        continue-on-error: true
+        with:
+          name: ${{ steps.names.outputs.site }}
+          path: ${{ runner.temp }}/rook-reuse/site
+      - id: reuse-ready
+        if: steps.import.outcome == 'success' && steps.reuse-pages.outcome == 'success'
+        run: echo 'hit=true' >> "$GITHUB_OUTPUT"
+      - name: Generate the shared chess oracle fixtures
+        if: steps.plan.outputs.mode != 'docs' && steps.reuse-ready.outputs.hit != 'true'
+        run: nix develop --no-update-lock-file .#static --command make oracle-fixtures
+      - if: steps.plan.outputs.mode != 'docs' && steps.reuse-ready.outputs.hit != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chess-oracles
+          path: |
+            build/expected.txt
+            build/endgame-expected.txt
+          if-no-files-found: error
+          overwrite: ${{ github.run_attempt > 1 }}
+          retention-days: 7
 
   macos:
     name: Metal capture and DMG
     needs: plan
-    if: needs.plan.outputs.mode == 'full'
+    if: needs.plan.outputs.mode == 'full' && needs.plan.outputs.reused != 'true'
     runs-on: blacksmith-6vcpu-macos-15
     timeout-minutes: 45
     steps:
@@ -50,31 +105,47 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
-      - uses: cachix/install-nix-action@19effe9fe722874e6d46dd7182e4b8b7a43c4a99 # v31.10.0
+      - uses: ./.github/actions/nix
+      - id: toolchain
+        uses: ./.github/actions/blood-cache-key
+      - id: packages
+        uses: ./.github/actions/dependency-cache
         with:
-          install_url: https://releases.nixos.org/nix/nix-2.35.6/install
+          operation: restore
+          path: ${{ runner.temp }}/rook-blood-pkg
+          key: blood-pkg-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.key }}-${{ hashFiles('package.lock') }}
       - name: Verify the native Mac app
         shell: bash
+        env:
+          BLOOD_PKG_CACHE: ${{ runner.temp }}/rook-blood-pkg
         run: |
           test "$(uname -m)" = arm64
-          nix develop --no-update-lock-file --command bash -euo pipefail -c '
+          time nix develop --no-update-lock-file --command bash -euo pipefail -c '
+            bash ci/macos-tools.sh
             blood --version
-            blood pkg fetch
-            make capture app package
+            time blood pkg fetch
+            time make capture
+            time make package
           '
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rook-macos-arm64
-          path: build/dist/Rook-macos-arm64.dmg
+          path: build/dist/
           if-no-files-found: error
           overwrite: ${{ github.run_attempt > 1 }}
           compression-level: 0
           retention-days: 7
+      - if: steps.packages.outputs.hit != 'true'
+        uses: ./.github/actions/dependency-cache
+        with:
+          operation: save
+          path: ${{ runner.temp }}/rook-blood-pkg
+          key: ${{ steps.packages.outputs.key }}
 
   windows:
     name: Windows x64
     needs: plan
-    if: needs.plan.outputs.mode != 'docs'
+    if: needs.plan.outputs.mode != 'docs' && needs.plan.outputs.reused != 'true'
     runs-on: windows-2025
     timeout-minutes: 35
     steps:
@@ -85,25 +156,52 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+      - id: toolchain
+        uses: ./.github/actions/blood-cache-key
+      - id: archives
+        uses: ./.github/actions/dependency-cache
+        with:
+          operation: restore
+          path: ${{ runner.temp }}/rook-downloads/blood
+          key: blood-archive-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.key }}
+      - id: packages
+        uses: ./.github/actions/dependency-cache
+        with:
+          operation: restore
+          path: ${{ runner.temp }}/rook-blood-pkg
+          key: blood-pkg-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.key }}-${{ hashFiles('package.lock') }}
       - name: Set up and verify the Windows desktop build
         shell: pwsh
+        env:
+          ROOK_DOWNLOAD_CACHE: ${{ runner.temp }}/rook-downloads
+          BLOOD_PKG_CACHE: ${{ runner.temp }}/rook-blood-pkg
         run: ./ci/build-windows.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name != 'pull_request'
         with:
           name: rook-windows-x64
-          path: |
-            build/dist/Rook-windows-x64.zip
-            build/dist/Rook-windows-x64.exe
+          path: build/dist/
           if-no-files-found: error
           overwrite: ${{ github.run_attempt > 1 }}
           compression-level: 0
           retention-days: 7
+      - if: steps.archives.outputs.hit != 'true'
+        uses: ./.github/actions/dependency-cache
+        with:
+          operation: save
+          path: ${{ runner.temp }}/rook-downloads/blood
+          key: ${{ steps.archives.outputs.key }}
+      - if: steps.packages.outputs.hit != 'true'
+        uses: ./.github/actions/dependency-cache
+        with:
+          operation: save
+          path: ${{ runner.temp }}/rook-blood-pkg
+          key: ${{ steps.packages.outputs.key }}
 
   linux:
     name: Linux x64
     needs: plan
-    if: needs.plan.outputs.mode != 'docs'
+    if: needs.plan.outputs.mode != 'docs' && needs.plan.outputs.reused != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -112,29 +210,69 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
-      - uses: ./.github/actions/linux
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          desktop: 'true'
-      - name: Verify the engine, AppImage and Debian package
-        run: |
-          blood --version
-          python3 packaging/build.py --check-linux
+          name: chess-oracles
+          path: ${{ runner.temp }}/rook-oracles
+      - id: toolchain
+        uses: ./.github/actions/blood-cache-key
+      - id: blood-archive
+        uses: ./.github/actions/dependency-cache
+        with:
+          operation: restore
+          path: ${{ runner.temp }}/rook-downloads/blood
+          key: blood-archive-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.key }}
+      - id: archives
+        uses: ./.github/actions/dependency-cache
+        with:
+          operation: restore
+          path: ${{ runner.temp }}/rook-downloads/linux-packaging
+          key: linux-packaging-v1-${{ runner.arch }}-${{ hashFiles('packaging/linux-tools.json') }}
+      - id: packages
+        uses: ./.github/actions/dependency-cache
+        with:
+          operation: restore
+          path: ${{ runner.temp }}/rook-blood-pkg
+          key: blood-pkg-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.key }}-${{ hashFiles('package.lock') }}
+      - uses: ./.github/actions/nix
+      - name: Test and package on Ubuntu, then launch each package on clean Ubuntu
+        env:
+          ROOK_DOWNLOAD_CACHE: ${{ runner.temp }}/rook-downloads
+          BLOOD_PKG_CACHE: ${{ runner.temp }}/rook-blood-pkg
+          ROOK_ORACLE_DIR: ${{ runner.temp }}/rook-oracles
+        run: time nix run --no-update-lock-file .#linux
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name != 'pull_request'
         with:
           name: rook-linux-x64
-          path: |
-            build/dist/Rook-linux-x64.AppImage
-            build/dist/Rook-linux-x64.deb
+          path: build/dist/
           if-no-files-found: error
           overwrite: ${{ github.run_attempt > 1 }}
           compression-level: 0
           retention-days: 7
+      - if: steps.blood-archive.outputs.hit != 'true'
+        uses: ./.github/actions/dependency-cache
+        with:
+          operation: save
+          path: ${{ runner.temp }}/rook-downloads/blood
+          key: ${{ steps.blood-archive.outputs.key }}
+      - if: steps.archives.outputs.hit != 'true'
+        uses: ./.github/actions/dependency-cache
+        with:
+          operation: save
+          path: ${{ runner.temp }}/rook-downloads/linux-packaging
+          key: ${{ steps.archives.outputs.key }}
+      - if: steps.packages.outputs.hit != 'true'
+        uses: ./.github/actions/dependency-cache
+        with:
+          operation: save
+          path: ${{ runner.temp }}/rook-blood-pkg
+          key: ${{ steps.packages.outputs.key }}
 
   web:
     name: WebAssembly and website
     needs: plan
-    if: needs.plan.outputs.mode != 'docs'
+    if: needs.plan.outputs.mode != 'docs' && needs.plan.outputs.reused != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
@@ -143,15 +281,28 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      - uses: ./.github/actions/node
-      - uses: ./.github/actions/linux
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          desktop: 'false'
-      - run: make ci-web
+          name: chess-oracles
+          path: ${{ runner.temp }}/rook-oracles
+      - uses: ./.github/actions/nix
+      - name: Verify the Nix-built browser game
+        env:
+          ROOK_ORACLE_DIR: ${{ runner.temp }}/rook-oracles
+        run: time nix develop --no-update-lock-file .#web --command make ci-web
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rook-web
           path: build/Rook.html
+          if-no-files-found: error
+          overwrite: ${{ github.run_attempt > 1 }}
+          retention-days: 7
+      - if: vars.ROOK_REUSE_QUEUE_ARTIFACTS == '1' && github.event_name == 'merge_group' && github.repository == 'pacomeme/rook' && !github.event.repository.private
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        continue-on-error: true
+        with:
+          name: rook-queue-site
+          path: build/site/
           if-no-files-found: error
           overwrite: ${{ github.run_attempt > 1 }}
           retention-days: 7
@@ -180,11 +331,21 @@ jobs:
       - uses: ./.github/actions/node
         if: needs.plan.outputs.mode != 'docs'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: needs.plan.outputs.mode != 'docs'
+        if: needs.plan.outputs.mode != 'docs' && needs.plan.outputs.reused != 'true'
         with:
-          pattern: rook-*
+          pattern: rook-{macos-arm64,linux-x64,windows-x64,web}
           merge-multiple: true
           path: build/candidate
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.plan.outputs.reused == 'true'
+        with:
+          name: ${{ needs.plan.outputs.reuse-bundle }}
+          path: build/reused
+      - name: Verify the imported site matches the offline game
+        if: needs.plan.outputs.reused == 'true'
+        run: |
+          cmp build/reused/site/play.html build/reused/candidate/Rook.html
+          mv build/reused/candidate build/candidate
       - name: Check downloaded game and prepare release manifest
         if: needs.plan.outputs.mode != 'docs'
         run: node release/github.mjs stage
@@ -197,29 +358,56 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+      - id: queue-site
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: vars.ROOK_REUSE_QUEUE_ARTIFACTS == '1' && github.event_name == 'merge_group' && github.repository == 'pacomeme/rook' && !github.event.repository.private
+        continue-on-error: true
+        with:
+          name: rook-queue-site
+          path: build/queue-reuse/site
+      - id: queue-bundle
+        name: Stage the verified queue outputs
+        if: steps.queue-site.outcome == 'success'
+        continue-on-error: true
+        run: |
+          cmp build/queue-reuse/site/play.html build/candidate/Rook.html
+          cp -al build/candidate build/queue-reuse/candidate
+          rm build/queue-reuse/candidate/manifest.json
+      - if: steps.queue-bundle.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        continue-on-error: true
+        with:
+          name: rook-queue-reuse-${{ github.run_attempt }}
+          path: build/queue-reuse/
+          if-no-files-found: error
+          overwrite: ${{ github.run_attempt > 1 }}
+          retention-days: 7
+          compression-level: 0
 
   pages:
     name: Publish GitHub Pages
     needs: web
-    if: github.event_name == 'push' && github.repository == 'pacomeme/rook' && !github.event.repository.private
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    if: >-
+      github.event_name == 'push' && github.repository == 'pacomeme/rook'
+      && !github.event.repository.private
     permissions:
       contents: read
       pages: write
       id-token: write
-    concurrency:
-      group: github-pages
-      cancel-in-progress: false
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
-    steps:
-      - name: Reject a superseded build
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
-      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
-        id: deploy
-        with:
-          artifact_name: ${{ needs.web.outputs.site }}
+    uses: ./.github/workflows/pages.yml
+    with:
+      artifact: ${{ needs.web.outputs.site }}
+
+  pages-reused:
+    name: Publish verified reused Pages
+    needs: [plan, verify]
+    if: >-
+      github.event_name == 'push' && github.repository == 'pacomeme/rook'
+      && !github.event.repository.private && needs.plan.outputs.reused == 'true'
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/pages.yml
+    with:
+      artifact: ${{ needs.plan.outputs.reuse-site }}

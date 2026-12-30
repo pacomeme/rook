@@ -1,0 +1,132 @@
+namespace rook
+
+// The native window owns a single local continuation slot.
+struct SaveSlot {
+    directory: str
+    path: str
+}
+
+fn SaveSlot.in_directory(directory: str) -> SaveSlot {
+    let path = std.path.join_in(std.path.host_flavor(), directory, "game.save")
+    SaveSlot { directory: directory.clone(), path: move path }
+}
+
+fn SaveSlot.for_user() -> Option<SaveSlot> needs { std.sys.Env } {
+    let base: Option<str> = match std.os.target() {
+        .MacOs => {
+            let .Some(home) = std.sys.home_dir() else { return .None }
+            .Some(std.path.join(home, "Library/Application Support"))
+        }
+        .Linux | .Windows => std.sys.state_dir()
+        .Wasm => return .None
+    }
+    let .Some(base) = base else { return .None }
+    let flavor = std.path.host_flavor()
+    let absolute = if flavor == .Windows { std.path.is_fully_qualified_win(base) }
+        else { std.path.is_abs(base) }
+    if !absolute { return .None }
+    let app = if std.os.target() == .Linux { "rook" } else { "Rook" }
+    .Some(SaveSlot.in_directory(std.path.join_in(flavor, base, app)))
+}
+
+fn SaveSlot.load(slot: SaveSlot) -> Option<Game> needs { std.sys.Fs } {
+    let data = std.sys.Fs.read_regular_bounded_nofollow(slot.path, RESUME_MAX_BYTES) catch {
+        std.sys.IoError { .. } => return .None
+    }
+    Game.restore(data.view_of())
+}
+
+fn SaveSlot.store(slot: SaveSlot, game: Game, mut previous: Option<std.bytes.Bytes>)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let next = Game.save(game)
+    if next.is_some() {
+        std.sys.Fs.make_dir_all(slot.directory)?
+    } else if previous.is_none() {
+        return
+    }
+
+    // Serialize replacement with removal across Rook processes. A busy slot
+    // must not stall the window.
+    let .Some(lock) = std.sys.Fs.try_lock_path(slot.path)? else { return }
+    defer std.sys.Fs.Lock.release(move lock)
+    if previous is .Some(expected) && next.is_none() {
+        let current = std.sys.Fs.read_regular_bounded_nofollow(slot.path, RESUME_MAX_BYTES)?
+        if std.bytes.eq(current.view_of(), expected.view_of()) {
+            std.sys.Fs.remove(slot.path)?
+        }
+    } else if next is .Some(data) {
+        std.sys.Fs.write_atomic(slot.path, data.view_of())?
+    }
+    previous = move next
+}
+
+priv fn SaveSlot.display_path(slot: SaveSlot) -> str {
+    std.path.join_in(std.path.host_flavor(), slot.directory, "display.save")
+}
+
+fn SaveSlot.load_display(slot: SaveSlot) -> Display needs { std.sys.Fs } {
+    let data = std.sys.Fs.read_regular_bounded_nofollow(slot.display_path(), 5) catch {
+        std.sys.IoError { .. } => return Display {}
+    }
+    let bytes = data.view_of()
+    if bytes.len() != 5 || bytes[0] != 1 || bytes[1].to_u64() >= SETS.len() { return Display {} }
+    for i in 2..5 { if bytes[i] > 1 { return Display {} } }
+    Display { set: SETS[bytes[1].to_u64()], coordinates: bytes[2] == 1, hints: bytes[3] == 1, animate: bytes[4] == 1 }
+}
+
+fn SaveSlot.store_display(slot: SaveSlot, prefs: Display) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data: [u8; 5] = [1, prefs.set.index().to_u8(), if prefs.coordinates { 1 } else { 0 },
+        if prefs.hints { 1 } else { 0 }, if prefs.animate { 1 } else { 0 }]
+    std.sys.Fs.make_dir_all(slot.directory)?
+    std.sys.Fs.write_atomic(slot.display_path(), data)?
+}
+
+fn Board.load_save(mut b: Board, move slot: SaveSlot) needs { std.sys.Fs } {
+    b.display = slot.load_display()
+    b.pending_resume = slot.load()
+    b.game.resume_available = b.can_continue()
+    b.save_slot = .Some(move slot)
+}
+
+@derive(Copy, Eq)
+priv struct SavedState {
+    ply: u64
+    mode: Mode
+    level: Level
+    human: Side
+    offered: bool
+    declined: bool
+    outcome: Outcome
+}
+
+priv fn SavedState.from_game(g: Game) -> SavedState {
+    let p = g.position
+    SavedState {
+        ply: p.ply, mode: g.mode, level: g.level, human: g.human, offered: p.offered,
+        declined: p.declined, outcome: p.outcome
+    }
+}
+
+fn Board.update_native(mut b: Board, raw: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs } {
+    let before = SavedState.from_game(b.game)
+    let display = b.display
+    let msg = b.update_realtime(raw, mut cmds)
+    if display != b.display && b.save_slot is .Some(slot) {
+        // Keep the choice for this session even if the device is read-only.
+        slot.store_display(b.display) catch { std.sys.IoError { .. } => return }
+    }
+    // Continue only applies a game that has already been saved. Remember
+    // its bytes so ending it cannot clear a different game's slot.
+    if msg is .Continue {
+        if before.ply == 0 && b.game.position.ply > 0 {
+            b.saved_bytes = Game.save(b.game)
+        }
+        return
+    }
+    let after = SavedState.from_game(b.game)
+    if before == after || (before.ply == 0 && after.ply == 0) { return }
+    if b.save_slot is .Some(slot) {
+        // A filesystem failure must not interrupt play.
+        slot.store(b.game, mut b.saved_bytes) catch { std.sys.IoError { .. } => return }
+    }
+}

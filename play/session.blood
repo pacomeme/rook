@@ -1,0 +1,64 @@
+namespace rook
+
+// Shared game state and move transitions for the desktop and browser.
+@derive(Copy, Eq)
+enum Mode { Local, Computer }
+
+struct Game {
+    position: Position
+    mode: Mode = .Local
+    level: Level = .Normal
+    human: Side = .White
+    resume_available: bool = false
+    gesture: Gesture = .Idle
+    focus: Option<u64> = .None
+    glide: Option<f64> = .None
+    panel: Panel = .Closed
+    cursor: u64 = 0
+    panel_focus: u64 = 64
+}
+
+fn Game.opening() -> Game {
+    Game { position: Position.opening() }
+}
+
+fn Game.computer_opening() -> Game {
+    Game { position: Position.opening(), mode: .Computer }
+}
+
+fn Game.bot_turn(g: Game) -> bool {
+    g.mode == .Computer && g.position.outcome == .Playing && g.position.layout.turn != g.human
+}
+
+fn Game.bot_move(mut g: Game, m: Move, now: f64) -> bool {
+    if !g.bot_turn() || g.panel != .Closed || !g.position.commit(m) { return false }
+    g.gesture = .Idle
+    g.focus = .None
+    g.glide = .Some(now)
+    true
+}
+
+fn Game.place(mut g: Game, origin: u64, target: u64, glide: Option<f64>) {
+    let .Some(a) = Square.check(origin) else { return }
+    let .Some(b) = Square.check(target) else { return }
+    if g.position.layout.promotes(a, b) && g.position.allows(a, b) {
+        g.open_panel(.Promotion { origin: a, target: b })
+        return
+    }
+    if g.position.play(a, b) {
+        g.gesture = .Idle
+        g.glide = glide
+    } else {
+        g.gesture = .Selected { square: origin }
+    }
+}
+
+fn Game.progress(mut g: Game, now: f64, reduced: bool) -> f64 {
+    let .Some(start) = g.glide else { return 1.0 }
+    let t = ((now - start) / 0.110).clamp(0.0, 1.0)
+    if reduced || t >= 1.0 {
+        g.glide = .None
+        return 1.0
+    }
+    1.0 - (1.0 - t) * (1.0 - t)
+}

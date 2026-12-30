@@ -1,4 +1,6 @@
-.PHONY: app run verify harden test capture guard ci ci-native ci-web ci-static oracle differential endgame-differential web web-check web-serve package package-check
+.PHONY: app run verify harden test capture guard ci ci-native ci-web ci-static oracle oracle-fixtures differential endgame-oracle endgame-differential web web-check web-serve package package-check
+
+oracle_dir := $(or $(ROOK_ORACLE_DIR),build)
 
 app:
 	python3 packaging/mac_bundle.py
@@ -11,21 +13,21 @@ package:
 	python3 packaging/build.py
 
 package-check:
-	python3 -B -m unittest discover -s packaging
+	$(ROOK_CI_TIME) python3 -B -m unittest discover -s packaging
 
 web:
-	node web/build.mjs
+	$(ROOK_CI_TIME) node web/build.mjs
 
 web-check: web oracle
-	node --test web/engine.test.mjs web/engine.fuzz.test.mjs
+	ROOK_ORACLE_DIR="$(oracle_dir)" $(ROOK_CI_TIME) node --test web/engine.test.mjs web/engine.fuzz.test.mjs
 
 web-serve: web
 	python3 -m http.server 8080 --bind 127.0.0.1 --directory build/site
 
 test:
-	blood check
-	blood lint
-	python3 ci/test.py
+	$(ROOK_CI_TIME) blood check
+	$(ROOK_CI_TIME) blood lint
+	$(ROOK_CI_TIME) python3 ci/test.py
 
 capture:
 	mkdir -p build
@@ -34,8 +36,8 @@ capture:
 verify: test capture
 
 guard:
-	python3 ci/test.py --release --guard
-	python3 ci/test.py -k 'generated games' --release --guard --seeds 64
+	$(ROOK_CI_TIME) python3 ci/test.py --release --guard
+	$(ROOK_CI_TIME) python3 ci/test.py -k 'generated games' --release --guard --seeds 64
 
 harden: verify guard
 
@@ -53,14 +55,26 @@ ci-web: web-check
 ci: ci-static ci-native ci-web
 
 # Optional oracle, isolated from the application and the offline verification gate.
+ifdef ROOK_ORACLE_DIR
+oracle:
+	test -s "$(oracle_dir)/expected.txt"
+
+endgame-oracle:
+	test -s "$(oracle_dir)/endgame-expected.txt"
+else
 oracle:
 	mkdir -p build
-	python3 verification/oracle.py > build/expected.txt
+	$(ROOK_CI_TIME) python3 verification/oracle.py > build/expected.txt
+
+endgame-oracle:
+	mkdir -p build
+	$(ROOK_CI_TIME) python3 verification/endgame.py > build/endgame-expected.txt
+endif
+
+oracle-fixtures: oracle endgame-oracle
 
 differential: oracle endgame-differential
-	blood run rook.oracle.main --release < build/expected.txt
+	$(ROOK_CI_TIME) blood run rook.oracle.main --release < "$(oracle_dir)/expected.txt"
 
-endgame-differential:
-	mkdir -p build
-	python3 verification/endgame.py > build/endgame-expected.txt
-	blood run rook.endgame_oracle.main --release < build/endgame-expected.txt
+endgame-differential: endgame-oracle
+	$(ROOK_CI_TIME) blood run rook.endgame_oracle.main --release < "$(oracle_dir)/endgame-expected.txt"

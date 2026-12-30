@@ -1,0 +1,46 @@
+name: Publish Ubuntu builder
+
+on: workflow_dispatch
+
+permissions: {}
+
+concurrency:
+  group: rook-ubuntu-builder
+  cancel-in-progress: false
+
+jobs:
+  builder:
+    if: github.repository == 'pacomeme/rook' && github.ref == 'refs/heads/main' && !github.event.repository.private
+    environment: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/nix
+      - id: test
+        name: Rebuild the builder and test both packages
+        run: nix run --no-update-lock-file .#linux -- --rebuild
+      - name: Publish the tested image and report its registry digest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ steps.test.outputs.builder }}
+        run: |
+          repository=ghcr.io/pacomeme/rook-builder
+          tag="$repository:$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          export DOCKER_CONFIG="$RUNNER_TEMP/rook-docker"
+          trap 'docker logout ghcr.io' EXIT
+          docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GH_TOKEN"
+          docker tag "$IMAGE" "$tag"
+          docker push "$tag" | tee "$RUNNER_TEMP/push.log"
+          digest=$(sed -nE 's/.*digest: (sha256:[0-9a-f]{64}) .*/\1/p' "$RUNNER_TEMP/push.log")
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+          pin="$repository@$digest"
+          docker pull --platform linux/amd64 "$pin"
+          test "$(docker image inspect --format '{{.Id}}' "$pin")" = "$IMAGE"
+          echo "Set \`builder\` in \`ci/linux/ubuntu.json\` to \`$pin\`." >> "$GITHUB_STEP_SUMMARY"

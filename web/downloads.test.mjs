@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { downloadsModule } from './downloads.mjs';
+import { downloadsModule, packages } from './downloads.mjs';
 import { desktopPlatform } from '../site/platform.mjs';
 
 test('desktop suggestions respect mobile, iPadOS and unsupported Linux architectures', () => {
@@ -18,6 +18,16 @@ const diskImage = {
   url: 'https://download.example.com/releases/0.1.0/Rook-macos-arm64.dmg',
   bytes: 100, version: '0.1.0',
 };
+
+test('published desktop metadata preserves the release manifest order', () => {
+  assert.deepEqual(Object.entries(packages), [
+    ['Rook-macos-arm64.dmg', ['macos', 'dmg', 'arm64']],
+    ['Rook-windows-x64.zip', ['windows', 'zip', 'x64']],
+    ['Rook-windows-x64.exe', ['windows', 'exe', 'x64']],
+    ['Rook-linux-x64.AppImage', ['linux', 'AppImage', 'x64']],
+    ['Rook-linux-x64.deb', ['linux', 'deb', 'x64']],
+  ]);
+});
 
 test('missing downloads produce the static import contract', () => {
   assert.equal(downloadsModule([]), 'export const downloads = [];\n');
