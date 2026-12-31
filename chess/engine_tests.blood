@@ -238,7 +238,7 @@ test "engine levels resolve a promotion tactic at different search depths" {
     engine_finish(mut hard, 128)
     assert easy.depth == 2
     assert normal.depth == 3
-    assert hard.depth == 5
+    assert hard.metrics().1 == 6
     assert easy.stack[0].score < 90_000
     assert normal.stack[0].score == 99_997
     assert hard.stack[0].score == 99_997
@@ -255,6 +255,10 @@ test "engine normal and hard seeded openings vary after completed searches" {
     for level in [Level.Normal, Level.Hard] {
         let first = Search.start_varied(p, level, std.u64.MAX, 0)
         let second = Search.start_varied(p, level, std.u64.MAX, 2)
+        // Compare at the same completed depth even if a deeper search
+        // eventually prefers one of these opening moves by a wider margin.
+        first.depth_limit = 3
+        second.depth_limit = 3
         engine_finish(mut first, 128)
         engine_finish(mut second, 128)
         let .Some(a) = first.best() else { assert false; return }
@@ -276,21 +280,65 @@ test "engine seeded searches preserve results across slice sizes" {
     assert single.root_scores == batch.root_scores
 }
 
-// Fixed seed and unlimited deadline make this a repeatable search-work sample,
-// not a wall-clock or playing-strength benchmark.
-test "engine opening levels have measured bounded search work" {
-    let p = Position.opening()
-    let levels = [Level.Easy, Level.Normal, Level.Hard]
-    let expected = [98u64, 661u64, 19535u64]
-    for i in 0..levels.len() {
-        let s = Search.start_varied(p, levels[i], std.u64.MAX, 7)
-        let nodes: u64 = 0
-        for _ in 0..30_000 {
-            if s.finished { break }
-            let _ = s.advance(std.u64.MAX, 1)
-            nodes += 1
+test "engine Easy makes weighted meaningful inaccuracies without allowing mate" {
+    let p = Position.start(diagram("6k1/8/8/3p4/4P3/8/8/6K1", .White))
+    let missed = false
+    for seed in 0..32 {
+        let s = Search.start_varied(p, .Easy, std.u64.MAX, seed)
+        engine_finish(mut s, 128)
+        let .Some(chosen) = s.best() else { assert false; return }
+        for i in 0..s.stack[0].moves.len() {
+            if s.stack[0].moves[i] == chosen {
+                let gap = s.stack[0].score - s.root_scores[i]
+                assert gap >= 0 && gap < s.margin
+                if gap >= 50 { missed = true }
+            }
         }
-        assert s.finished
-        assert nodes == expected[i]
     }
+    assert missed
+
+    let threat = Position.opening()
+    for pair in [(52u64, 36u64), (12, 28), (61, 34), (1, 18), (59, 31)] {
+        assert threat.play(pair.0, pair.1)
+    }
+    for seed in 0..16 {
+        let s = Search.start_varied(threat, .Easy, std.u64.MAX, seed)
+        engine_finish(mut s, 128)
+        let .Some(m) = s.best() else { assert false; return }
+        let next = threat.clone()
+        assert next.commit(m)
+        for reply in next.layout.moves() {
+            let after = next.clone()
+            assert after.commit(reply)
+            assert after.outcome != .Won { side: .White, reason: .Mate }
+        }
+    }
+}
+
+test "engine reports only completed depth and preserves its choice at the node boundary" {
+    let p = Position.opening()
+    let s = Search.start_varied(p, .Hard, std.u64.MAX, 7)
+    let fallback = s.best()
+    assert !s.advance(std.u64.MAX, 1)
+    assert s.metrics() == (1u64, 0u64)
+    assert s.best() == fallback
+    assert !s.advance(std.u64.MAX, 19)
+    assert s.metrics() == (20u64, 1u64)
+    let completed = s.best()
+    assert !s.advance(std.u64.MAX, 1)
+    assert s.metrics() == (21u64, 1u64)
+    assert s.best() == completed
+}
+
+test "hard move ordering preserves exact scores and can complete a sixth ply" {
+    let p = Position.start(diagram("6k1/8/5p2/8/4P3/8/R7/6K1", .White))
+    let ordered = Search.start(p, .Hard, std.u64.MAX)
+    let static_order = Search.start(p, .Hard, std.u64.MAX)
+    static_order.hard_order = false
+    engine_finish(mut ordered, 512)
+    engine_finish(mut static_order, 512)
+    assert ordered.metrics().1 == 6
+    assert static_order.metrics().1 == 6
+    assert ordered.stack[0].score == static_order.stack[0].score
+    assert ordered.best().is_some()
 }

@@ -217,7 +217,9 @@ priv fn segment(mut v: ui.View<Msg>, key: str, x: f64, y: f64, width: f64, title
     let inset = ((width - space - v.measure_text(title, font).to_f64()) / 2.0).round()
     v.stack(key, at(x, y)) { mut v =>
         v.button_box("select", "", .Fixed { pt: width.to_f32() }, .Fixed { pt: 34.0 }, style, .Choose { command })
-        v.describe_label(title)
+        v.describe_label(if command is .ChooseComputer { .. } && key != "rook" {
+            "$title. While playing Rook, change difficulty anytime; the position stays."
+        } else { title })
         if command != .ChooseRandom { v.describe_radio(selected) }
         if focus > 0 { v.request_a11y_focus(focus) }
         for i in 0..icons.len() {
@@ -244,9 +246,12 @@ priv fn opponent_panel(mut v: ui.View<Msg>, b: Board, grid: Grid, choices: [Comm
         block(mut v, "panel", 0.0, 0.0, 320.0, 288.0, panel_style(mut v))
         for i in 0..headings.len() {
             let top = 12.0 + i.to_f64() * 74.0
-            label(mut v, "section$i", 16.0, top, headings[i], text_style(mut v, 13.0, ui.FACE_SEMIBOLD, LABEL))
+            let heading_y = if i == 2 { top + 4.0 } else { top }
+            label(mut v, "section$i", 16.0, heading_y, headings[i], text_style(mut v, 13.0, ui.FACE_SEMIBOLD, LABEL))
             block(mut v, "track$i", 13.0, top + 20.0, 294.0, 40.0, track)
         }
+        label(mut v, "difficulty-note", 16.0, 148.0, "Change during play; your position stays.",
+            text_style(mut v, 11.0, ui.FACE_MEDIUM, CONTROL_MUTED))
         // Rook is a shortcut to the current difficulty in the keyboard choices.
         segment(mut v, "rook", 16.0, 35.0, 144.0, "Rook", .ChooseComputer { level: b.game.level }, computer, 0)
         for i in 0..choices.len() {

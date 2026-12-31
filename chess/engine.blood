@@ -7,8 +7,13 @@ enum Level { Easy, Normal, Hard }
 
 priv const SEARCH_LIMIT: i64 = 1_000_000
 priv const SEARCH_MATE: i64 = 100_000
-priv const SEARCH_MAX_DEPTH: u64 = 5
 priv const QUIESCENCE_PLIES: u64 = 4
+
+@derive(Copy)
+priv struct SearchLine {
+    // Hard's maximum number of ordinary plies. Zero means no move was found.
+    keys: [u64; 6] = [0; 6]
+}
 
 priv struct SearchFrame {
     layout: Layout
@@ -21,6 +26,9 @@ priv struct SearchFrame {
     alpha: i64
     beta: i64
     score: i64
+    cutoff: Option<Move> = .None
+    line: SearchLine = SearchLine {}
+    on_line: bool = false
 }
 
 struct Search {
@@ -31,10 +39,15 @@ struct Search {
     priv deadline: u64
     priv depth_limit: u64
     priv depth: u64 = 1
+    priv completed_depth: u64 = 0
+    priv visits: u64 = 0
+    priv hard_order: bool = false
+    priv previous_line: SearchLine = SearchLine {}
     priv choice: Option<Move> = .None
     priv candidate: Option<u64> = .None
     priv variation: Option<u64> = .None
     priv margin: i64 = 0
+    priv easy_variation: bool = false
     priv root_scores: Vec<i64> = []
     priv finished: bool = false
 }
@@ -43,11 +56,56 @@ priv fn search_order(layout: Layout, mut moves: Vec<Move>) {
     moves.sort_unstable_by { a, b => std.Ord.cmp(layout.priority(b), layout.priority(a)) }
 }
 
+priv fn quiet_move(layout: Layout, m: Move) -> bool {
+    m.promotion.is_none() && !layout.capture(m.origin, m.target)
+}
+
+// A quiet refutation at this ply may also refute a sibling. Keep captures
+// and promotions first, and only reorder a quiet move generated here.
+priv fn try_cutoff_first(layout: Layout, mut moves: Vec<Move>, cutoff: Move) {
+    let first_quiet = moves.len()
+    for i in 0..moves.len() {
+        let m = moves[i]
+        if !quiet_move(layout, m) { continue }
+        first_quiet = std.num.min(first_quiet, i)
+        if m == cutoff {
+            moves.copy_within(first_quiet + 1, first_quiet, i - first_quiet)
+            moves[first_quiet] = m
+            return
+        }
+    }
+}
+
+// A hint only needs to identify a move in the already-generated list.
+priv fn line_key(m: Move) -> u64 {
+    let promotion: u64 = match m.promotion {
+        .None => 0
+        .Some(.Knight) => 1
+        .Some(.Bishop) => 2
+        .Some(.Rook) => 3
+        .Some(.Queen) => 4
+    }
+    let origin: u64 = m.origin
+    let target: u64 = m.target
+    1 + origin * 64 + target + promotion * 4096
+}
+
+priv fn prioritize_line_move(mut moves: Vec<Move>, key: u64) {
+    for i in 0..moves.len() {
+        let m = moves[i]
+        if line_key(m) == key {
+            moves.copy_within(1, 0, i)
+            moves[0] = m
+            return
+        }
+    }
+}
+
 fn Level.limits(level: Level) -> (u64, u64) {
     match level {
         .Easy => (2u64, 150_000_000u64)
         .Normal => (3u64, 450_000_000u64)
-        .Hard => (SEARCH_MAX_DEPTH, 1_000_000_000u64)
+        .Hard => (SearchLine {}.keys.len(), 1_000_000_000u64)
     }
 }
 
@@ -60,6 +118,7 @@ fn Search.start(p: Position, level: Level, now_ns: u64) -> Search {
         history: []
         deadline
         depth_limit
+        hard_order: level == .Hard
     }
     // The root is a committed Position; its adjudication is authoritative.
     if p.outcome != .Playing {
@@ -77,7 +136,7 @@ fn Search.start(p: Position, level: Level, now_ns: u64) -> Search {
     s.history = p.history.clone()
     s.stack.push(SearchFrame {
         layout: p.layout.clone(), ep: p.layout.identity().ep, quiet: p.quiet, moves: move moves,
-        alpha: -SEARCH_LIMIT, beta: SEARCH_LIMIT, score: -SEARCH_LIMIT
+        alpha: -SEARCH_LIMIT, beta: SEARCH_LIMIT, score: -SEARCH_LIMIT, on_line: s.hard_order
     })
     for _ in 1..stack_capacity {
         s.stack.push(SearchFrame {
@@ -89,19 +148,25 @@ fn Search.start(p: Position, level: Level, now_ns: u64) -> Search {
     s
 }
 
-// Seeded choices stay close to the best searched score, without random blunders.
+// Seeded choices use a wider, weighted range of inaccuracies on Easy.
 fn Search.start_varied(p: Position, level: Level, now_ns: u64, seed: u64) -> Search {
     let s = Search.start(p, level, now_ns)
     if s.finished { return s }
+    let rng = std.rand.seeded(seed)
     s.margin = match level {
-        .Easy => if p.ply < 12 { 12 } else { 10 }
+        .Easy => {
+            // Pick the maximum error before looking at the candidates. A
+            // position with many bad moves must not make big errors common.
+            let roll = rng.below(100)
+            if roll < 55 { 35 } else if roll < 90 { 135 } else { 300 }
+        }
         .Normal => if p.ply < 12 { 8 } else { 0 }
         .Hard => if p.ply < 12 { 4 } else { 0 }
     }
     if s.margin == 0 { return s }
+    s.easy_variation = level == .Easy
     s.variation = .Some(seed)
     s.root_scores = Vec.filled(s.stack[0].moves.len(), -SEARCH_LIMIT)
-    let rng = std.rand.seeded(seed)
     rng.shuffle(mut s.stack[0].moves.items.slice_mut(0, s.stack[0].moves.len()))
     search_order(p.layout, mut s.stack[0].moves)
     s.choice = .Some(s.stack[0].moves[0])
@@ -111,6 +176,11 @@ fn Search.start_varied(p: Position, level: Level, now_ns: u64, seed: u64) -> Sea
 // The last completed iteration, or an ordered legal fallback before depth 1.
 fn Search.best(s: Search) -> Option<Move> {
     s.choice
+}
+
+// Counts only actual visits and fully completed root iterations.
+fn Search.metrics(s: Search) -> (u64, u64) {
+    (s.visits, s.completed_depth)
 }
 
 // Absolute monotonic deadlines; a single visit is the smallest work unit.
@@ -123,6 +193,7 @@ fn Search.advance(mut s: Search, until_ns: u64, nodes: u64) -> bool {
             return true
         }
         if now >= until_ns { return false }
+        s.visits += 1
         s.visit()
         if s.finished { return true }
     }
@@ -192,13 +263,9 @@ priv fn Search.visit(mut s: Search) {
 
     let tactical = quiescent && !checked
     let score = if tactical {
-        if !layout.has_move() {
-            s.accept(0)
-            return
-        }
         let stand_pat = layout.evaluate()
         if stand_pat >= beta {
-            s.accept(-stand_pat)
+            s.accept(if layout.has_move() { -stand_pat } else { 0 })
             return
         }
         stand_pat
@@ -206,11 +273,21 @@ priv fn Search.visit(mut s: Search) {
 
     layout.collect_moves(if tactical { .Tactical } else { .All }, mut s.stack[ply].moves)
     if s.stack[ply].moves.is_empty() {
-        let value = if tactical { score } else { search_terminal(checked, ply) }
+        let value = if tactical {
+            if layout.has_move() { score } else { 0 }
+        } else { search_terminal(checked, ply) }
         s.accept(-value)
         return
     }
     search_order(layout, mut s.stack[ply].moves)
+    if !quiescent && s.stack[ply].cutoff is .Some(cutoff) {
+        try_cutoff_first(layout, mut s.stack[ply].moves, cutoff)
+    }
+    let on_line = !quiescent && s.stack[parent].on_line && s.previous_line.keys[parent] == line_key(m)
+    if on_line && s.previous_line.keys[ply] != 0 {
+        prioritize_line_move(mut s.stack[ply].moves, s.previous_line.keys[ply])
+    }
+    s.stack[ply].on_line = on_line
     s.stack[ply].layout = move layout
     s.stack[ply].ep = ep
     s.stack[ply].quiet = quiet
@@ -219,6 +296,7 @@ priv fn Search.visit(mut s: Search) {
     s.stack[ply].alpha = std.num.max(alpha, score)
     s.stack[ply].beta = beta
     s.stack[ply].score = score
+    if s.hard_order && !quiescent { s.stack[ply].line = SearchLine {} }
     s.stack_len += 1
 }
 
@@ -226,8 +304,16 @@ priv fn search_terminal(checked: bool, ply: u64) -> i64 {
     if checked { -SEARCH_MATE + ply.to_i64() } else { 0 }
 }
 
+priv fn easy_weight(gap: i64) -> u64 {
+    if gap <= 20 { 8 }
+    else if gap <= 50 { 6 }
+    else if gap <= 150 { 3 }
+    else { 1 }
+}
+
 priv fn Search.accept(mut s: Search, value: i64) {
     let reply = value
+    let line = SearchLine {}
     // At most one parent per stack frame can complete on this visit.
     for _ in 0..s.stack_len {
         let i = s.stack_len - 1
@@ -237,6 +323,10 @@ priv fn Search.accept(mut s: Search, value: i64) {
         if reply > s.stack[i].score {
             s.stack[i].score = reply
             if i == 0 { s.candidate = .Some(s.stack[0].next - 1) }
+            if s.hard_order && i < s.depth && reply > s.stack[i].alpha && reply < s.stack[i].beta {
+                line.keys[i] = line_key(s.stack[i].moves[s.stack[i].next - 1])
+                s.stack[i].line = line
+            }
         }
         s.stack[i].alpha = std.num.max(s.stack[i].alpha, reply)
         if s.stack[i].next < s.stack[i].moves.len() && s.stack[i].alpha < s.stack[i].beta { return }
@@ -244,6 +334,11 @@ priv fn Search.accept(mut s: Search, value: i64) {
             s.complete_iteration()
             return
         }
+        if s.hard_order && i < s.depth && s.stack[i].alpha >= s.stack[i].beta {
+            let m = s.stack[i].moves[s.stack[i].next - 1]
+            if quiet_move(s.stack[i].layout, m) { s.stack[i].cutoff = .Some(m) }
+        }
+        if s.hard_order && i < s.depth { line = s.stack[i].line }
         reply = -s.stack[i].score
         s.stack_len = i
     }
@@ -259,27 +354,39 @@ priv fn Search.complete_iteration(mut s: Search) {
         if s.stack[0].score.abs() < SEARCH_MATE - 100 {
             let count: u64 = 0
             for score in s.root_scores {
-                if score > s.stack[0].score - s.margin { count += 1 }
+                if score > s.stack[0].score - s.margin {
+                    count += if s.easy_variation { easy_weight(s.stack[0].score - score) } else { 1 }
+                }
             }
             if count > 0 {
                 let rng = std.rand.seeded(seed)
+                // The first Easy roll chose its error band for this turn.
+                if s.easy_variation { rng.below(100) }
                 let pick = rng.below(count)
                 let seen: u64 = 0
                 for i in 0..s.root_scores.len() {
                     if s.root_scores[i] > s.stack[0].score - s.margin {
-                        if seen == pick { selected = i; break }
-                        seen += 1
+                        let weight = if s.easy_variation {
+                            easy_weight(s.stack[0].score - s.root_scores[i])
+                        } else { 1u64 }
+                        seen += weight
+                        if pick < seen { selected = i; break }
                     }
                 }
             }
         }
     }
     s.choice = .Some(s.stack[0].moves[selected])
+    s.completed_depth = s.depth
     if s.depth == s.depth_limit || s.stack[0].score == SEARCH_MATE - 1 {
         s.finished = true
         return
     }
 
+    if s.hard_order {
+        s.previous_line = s.stack[0].line
+        s.stack[0].line = SearchLine {}
+    }
     s.depth += 1
     s.candidate = .None
     s.stack[0].next = 0

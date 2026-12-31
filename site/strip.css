@@ -265,6 +265,12 @@
   font-weight: 500;
 }
 #strip [data-view="Options"] .play-heading:first-child { margin-top: 2px; }
+#strip .difficulty-note {
+  margin: 4px 0 0;
+  color: var(--secondary);
+  font-size: .9em;
+  line-height: 1.25;
+}
 #strip .segments {
   display: flex;
   gap: 2px;

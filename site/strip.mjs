@@ -306,9 +306,12 @@ export function createStrip(root, action, preview) {
     option(opponent, 'Rook', levels.indexOf(level) + 1, !local)
     option(opponent, 'Two players', 0, local)
     const difficulty = group(local ? 'Rook difficulty' : 'Difficulty')
+    const difficultyNote = element('p', 'difficulty-note', 'While playing Rook, change difficulty anytime; your position stays.')
+    difficultyNote.id = 'difficulty-note'
     for (const [i, name] of levels.entries()) {
-      option(difficulty, name, i + 1, !local && level === name)
+      option(difficulty, name, i + 1, !local && level === name).setAttribute('aria-describedby', difficultyNote.id)
     }
+    items.append(difficultyNote)
     const sides = group(local ? 'Play against Rook as' : 'Play as')
     const pieces = { White: 'K', Random: 'Kk', Black: 'k' }
     for (const [i, name] of Object.keys(pieces).entries()) {
