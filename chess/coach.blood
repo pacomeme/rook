@@ -141,33 +141,43 @@ priv fn preview_line(before: Layout, first: Move, pv: Vec<Move>) -> Vec<Move> {
     out
 }
 
+priv const NUDGE_TAILS: [(str, str); 22] = [
+    ("Mate in one", "can deliver checkmate in one."),
+    ("Back-rank mate", "can deliver checkmate in one."),
+    ("Smothered mate", "can deliver checkmate in one."),
+    ("Forced mate", "starts a forcing mating attack."),
+    ("Stalemate", "can force a draw."),
+    ("Promotion", "can advance to promote."),
+    ("Free capture", "can win an undefended piece."),
+    ("Winning capture", "has a strong capture available."),
+    ("Consider a capture", "has a strong capture available."),
+    ("Fork", "can attack two targets at once."),
+    ("Pin", "can pin an enemy piece."),
+    ("Skewer", "can line up a skewer."),
+    ("Discovered check", "uncovers a check when it moves."),
+    ("Discovered attack", "opens a hidden attack when it moves."),
+    ("Trapped piece", "can cut off an enemy piece."),
+    ("Escape check", "has the safest answer to check."),
+    ("Castling", "can castle to safety."),
+    ("Give check", "has a forcing check."),
+    ("Knight outpost", "has a protected outpost."),
+    ("Passed pawn", "can push as a passed pawn."),
+    ("Open file", "can claim an active file."),
+    ("Develop a piece", "can develop off the back rank."),
+]
+
 // Stage-1 coaching nudge: points to the right piece and motif without giving
 // away the destination square or move notation.
 fn nudge_for_move(before: Layout, m: Move, title: str) -> str {
     let origin = sq_name(m.origin)
     let piece_name = if before.cells[m.origin] is .Some(p) { piece_kind_name(p.kind) } else { "piece" }
-    let tail: str = if title == "Mate in one" || title == "Back-rank mate" || title == "Smothered mate" {
-        "can deliver checkmate in one."
-    } else if title == "Forced mate" { "starts a forcing mating attack." }
-    else if title == "Stalemate" { "can force a draw." }
-    else if title == "Promotion" { "can advance to promote." }
-    else if title == "Free capture" { "can win an undefended piece." }
-    else if title == "Winning capture" || title == "Consider a capture" { "has a strong capture available." }
-    else if title == "Fork" { "can attack two targets at once." }
-    else if title == "Pin" { "can pin an enemy piece." }
-    else if title == "Skewer" { "can line up a skewer." }
-    else if title == "Discovered check" { "uncovers a check when it moves." }
-    else if title == "Discovered attack" { "opens a hidden attack when it moves." }
-    else if title == "Trapped piece" { "can cut off an enemy piece." }
-    else if title == "Escape check" { "has the safest answer to check." }
-    else if title == "Castling" { "can castle to safety." }
-    else if title == "Give check" { "has a forcing check." }
-    else if title == "Knight outpost" { "has a protected outpost." }
-    else if title == "Passed pawn" { "can push as a passed pawn." }
-    else if title == "Open file" { "can claim an active file." }
-    else if title == "Develop a piece" { "can develop off the back rank." }
-    else if title == "Take the center" { "can claim central space." }
-    else { "has a strong move here." }
+    let tail = if title == "Take the center" { "can claim central space." } else { "has a strong move here." }
+    for pair in NUDGE_TAILS {
+        if pair.0 == title {
+            tail = pair.1
+            break
+        }
+    }
     "Your $piece_name on $origin $tail"
 }
 
