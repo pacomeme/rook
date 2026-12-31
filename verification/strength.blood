@@ -1,0 +1,63 @@
+namespace rook.strength
+
+// One request per process: level seed node-budget, followed by colon-encoded
+// moves from the initial position. A zero budget uses the production deadline.
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.SystemStdio } {
+        let input = std.sys.Stdio.read_all_bytes(1000000)?.to_str()?
+        let words = input.trim_end().split(" ")
+        if words.len() < 3 { return 1 }
+        let level: rook.Level = match words[0] {
+            "easy" => .Easy
+            "normal" => .Normal
+            "hard" => .Hard
+            _ => return 1
+        }
+        let seed = std.num.parse_u64(words[1])?
+        let nodes = std.num.parse_u64(words[2])?
+        let p = rook.Position.opening()
+        for i in 3..words.len() {
+            let parts = words[i].split(":")
+            if parts.len() != 3 { return 1 }
+            let promotion: Option<rook.Promotion> = match parts[2] {
+                "0" => .None
+                "2" => .Some(.Knight)
+                "3" => .Some(.Bishop)
+                "4" => .Some(.Rook)
+                "5" => .Some(.Queen)
+                _ => return 1
+            }
+            let .Some(m) = rook.Move.from_indices(std.num.parse_u64(parts[0])?,
+                std.num.parse_u64(parts[1])?, promotion) else { return 1 }
+            if !p.commit(m) { return 1 }
+        }
+        match p.outcome {
+            .Won { side, .. } => {
+                std.sys.Stdio.write_out(if side == .White { "white\n" } else { "black\n" })?
+                return 0
+            }
+            .Drawn { .. } => {
+                std.sys.Stdio.write_out("draw\n")?
+                return 0
+            }
+            .Playing => {}
+        }
+        let now = if nodes == 0 { std.perf.now_ns() } else { std.u64.MAX }
+        let search = rook.Search.start_varied(p, level, now, seed)
+        if nodes == 0 {
+            while !search.advance(std.u64.MAX, 4096) {}
+        } else {
+            search.advance(std.u64.MAX, nodes)
+        }
+        let .Some(m) = search.best() else { return 1 }
+        let promotion = match m.promotion {
+            .None => 0u64
+            .Some(.Knight) => 2u64
+            .Some(.Bishop) => 3u64
+            .Some(.Rook) => 4u64
+            .Some(.Queen) => 5u64
+        }
+        std.sys.Stdio.write_out("${m.origin.to_i64()}:${m.target.to_i64()}:$promotion\n")?
+        0
+    }
+}

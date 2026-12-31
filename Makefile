@@ -1,4 +1,4 @@
-.PHONY: app run verify harden test capture guard ci ci-native ci-web ci-static oracle oracle-fixtures differential endgame-oracle endgame-differential web web-check web-serve package package-check
+.PHONY: app run verify harden test capture guard ci ci-native ci-web ci-static oracle oracle-fixtures differential endgame-oracle endgame-differential web web-check web-serve package package-check tactics strength-adapter latency
 
 oracle_dir := $(or $(ROOK_ORACLE_DIR),build)
 
@@ -34,6 +34,16 @@ capture:
 	blood run rook.capture.main --release
 
 verify: test capture
+
+tactics:
+	python3 verification/tactics.py
+
+strength-adapter:
+	mkdir -p build
+	blood build rook.strength.main --release -o build/rook-strength
+
+latency:
+	blood run rook.latency.main --release
 
 guard:
 	$(ROOK_CI_TIME) python3 ci/test.py --release --guard

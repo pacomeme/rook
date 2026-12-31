@@ -10,7 +10,7 @@ Click **Rook · Normal** below the board or press **P** to open **Play options**
 
 Changing difficulty keeps your position. Under **Play as**, choose **White**, **Random** or **Black**. Changing opponents or color starts a fresh game. **Random** starts a fresh game even if you get the same color. Rook asks for confirmation before replacing a game in progress and makes the opening move when you play Black. **New game** keeps your opponent, color and difficulty.
 
-The [search](chess/engine.blood) looks ahead up to 2, 3 or 5 half-moves respectively, with extra search for captures, promotions and escapes from check. It searches progressively, varies some close choices and may stop before its depth limit. It yields between short bursts of work so you can still use the menus. Opening a menu interrupts the search; closing it resumes play. The levels have no assigned Elo ratings.
+**Easy** leaves more chances to recover by sometimes choosing a plausible alternative. **Normal** plays a steadier practice game. **Hard** searches deeper for tactics and defenses. The [search](chess/engine.blood) looks ahead up to 2, 3 or 6 half-moves respectively, with extra search for captures, promotions and escapes from check. It may stop before its depth limit and yields so the board stays responsive. Opening a menu interrupts the search; closing it resumes play. The levels have no assigned Elo ratings.
 
 ## Play a move
 
@@ -102,3 +102,5 @@ make differential
 `make differential` compares every legal move, the played move's notation, and the resulting board state and automatic outcome against Python's `chess` 1.11.2 at 9,801 plies in 50 deterministic games. The board check includes the side to move, castling rights, en passant target, and halfmove clock. Six additional scenarios cover intended threefold, automatic fivefold, claims at 99 and 100 halfmoves, and the automatic draw at 150 halfmoves with checkmate precedence. Claims leave the board and scoresheet unchanged. Python generates test data; the app runs offline.
 
 `make endgame-differential` checks seven positions separately. It compares Rook's dead-position and one-sided mating decisions with a search of legal continuations in python-chess. For three fixtures the search exhausts the reachable layout graph; for the other four it finds a cooperative mate in one or two plies. This check ignores repetition and halfmove counters and applies only to the listed positions. It fails if a search reaches its 20,000-layout limit without a result.
+
+See [difficulty calibration](verification/DIFFICULTY.md) for paired matches, tactical benchmarks, latency probes and the player study protocol.
