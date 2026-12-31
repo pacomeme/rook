@@ -29,6 +29,8 @@ enum Tool {
     Focus { index: u64 }
     Quick { index: u64 }
     Dismiss
+    RevealIdea
+    JumpMoment { index: u64 }
 }
 
 const QUICK: [Tool; 3] = [.Moves, .History, .Tools]
@@ -54,7 +56,8 @@ fn Tool.caption(tool: Tool) -> str {
         .MainLine => "Main line"
         .Rematch => "Rematch"
         .Dismiss => "Close"
-        .Seek { .. } | .Open { .. } | .Focus { .. } | .Quick { .. } => ""
+        .RevealIdea => "Show idea"
+        .Seek { .. } | .Open { .. } | .Focus { .. } | .Quick { .. } | .JumpMoment { .. } => ""
     }
 }
 
@@ -76,6 +79,9 @@ fn Board.close_shelf(mut b: Board) {
     b.quick = .None
     b.shelf = .Closed
     b.advice = .None
+    b.retry_moment = .None
+    b.retry_feedback = .None
+    b.retry_hidden = false
     b.tool_cursor = 0
 }
 
@@ -87,6 +93,9 @@ fn Board.dismiss(mut b: Board) {
 priv fn Board.show_shelf(mut b: Board, shelf: Shelf, index: u64) {
     b.game.open_panel(.More)
     b.advice = .None
+    b.retry_moment = .None
+    b.retry_feedback = .None
+    b.retry_hidden = false
     b.quick = .None
     b.shelf = shelf
     b.tool_cursor = index
@@ -102,6 +111,7 @@ fn Board.leave_review(mut b: Board) {
     b.rotated = b.review_rotated
     b.variation = .None
     b.game = move game
+    if b.game.position.outcome == .Playing { b.stop_review_pass() }
     b.dismiss()
 }
 
@@ -130,7 +140,7 @@ fn Board.study_count(b: Board) -> u64 {
 }
 
 fn Board.study_key(b: Board, action: Action) -> Option<Tool> {
-    if b.advice.is_some() && action == .Cancel && b.game.panel == .Closed {
+    if (b.advice.is_some() || b.retry_feedback.is_some()) && action == .Cancel && b.game.panel == .Closed {
         return .Some(.Dismiss)
     }
     let left = action == .Left || action == .UpArrow
@@ -237,6 +247,7 @@ fn Board.study(mut b: Board, tool: Tool) {
             if index >= b.recent.len() { return }
             b.generation += 1
             b.frame_generation += 1
+            b.stop_review_pass()
             b.search = .None
             b.review = .None
             b.variation = .None
@@ -259,12 +270,51 @@ fn Board.study(mut b: Board, tool: Tool) {
             // A tactic belongs to the position before the reply. Keep the
             // untouched score in review, and let the next click play a move.
             if tool == .Analyze { b.seek_review(a.ply) }
-            if b.game.position.ply != a.ply { return }
-            b.analyzing = tool == .Analyze
-            b.advice = .Some(move a)
+            b.present_advice(move a, tool == .Analyze)
+        }
+        .JumpMoment { index } => {
+            let picked: Option<Advice> = if b.review_pass is .Some(rp) {
+                let moments = rp.moments()
+                if index < moments.len() { .Some(moments[index].clone()) } else { .None }
+            } else { .None }
+            let .Some(a) = move picked else { return }
+            b.dismiss()
+            b.variation = .None
+            b.seek_review(a.ply)
+            b.present_advice(move a, true)
+        }
+        .RevealIdea => {
+            let pending = b.retry_moment.take()
+            if move pending is .Some(rm) {
+                if b.game.position.ply != rm.ply {
+                    b.variation = .None
+                    b.seek_review(rm.ply)
+                }
+                if b.game.position.ply != rm.ply { return }
+                b.analyzing = true
+                b.advice = .Some(move rm)
+            }
+            b.retry_feedback = .None
+            b.retry_hidden = false
         }
         // Platform actions are performed by the window callback.
         .ImportPgn | .ExportPgn | .CopyFen | .PasteFen | .Window => b.dismiss()
+    }
+}
+
+priv fn Board.present_advice(mut b: Board, move a: Advice, analyzing: bool) {
+    if b.game.position.ply != a.ply { return }
+    b.analyzing = analyzing
+    if analyzing && (a.kind == .TurningPoint || a.kind == .MissedChance) {
+        b.advice = .Some(a.clone())
+        b.retry_moment = .Some(move a)
+        b.retry_feedback = .None
+        b.retry_hidden = true
+    } else {
+        b.advice = .Some(move a)
+        b.retry_moment = .None
+        b.retry_feedback = .None
+        b.retry_hidden = false
     }
 }
 
@@ -274,6 +324,7 @@ fn Board.load_document(mut b: Board, text: str, fen: bool) -> bool {
     b.search = .None
     b.generation += 1
     b.frame_generation += 1
+    b.stop_review_pass()
     b.editor = .None
     b.review = .None
     b.variation = .None

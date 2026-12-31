@@ -3,7 +3,7 @@ const commands = ['More', 'Options', 'New', 'Cancel']
 const decoder = new TextDecoder('utf-8', { fatal: true })
 const encoder = new TextEncoder()
 const maxTextBytes = 1048576
-const searchBatchesPerFrame = 256 // 4096 nodes at 16 nodes per Wasm call.
+const searchBatchesPerFrame = 128 // 8192 nodes at 64 nodes per Wasm call.
 
 function isSquare(value) {
   return Number.isInteger(value) && value >= 0 && value < 64
@@ -113,6 +113,30 @@ export async function createEngine(bytes) {
         maxTextBytes,
       )))
     },
+    reviewStart() {
+      return Boolean(wasm.rook_review_start(game()))
+    },
+    reviewStep(plies = 2, nodes = 1200) {
+      return wasm.rook_review_step(game(), plies >>> 0, nodes >>> 0) >>> 0
+    },
+    reviewData() {
+      return JSON.parse(decoder.decode(read(wasm.rook_review_data, maxTextBytes)))
+    },
+    checkRetry(attempt, suggested) {
+      if (!isSquare(attempt?.from) || !isSquare(attempt?.to)) return null
+      const promo = value => (typeof value === 'string' && /^[a-z]$/i.test(value)
+        ? value.toUpperCase().charCodeAt(0) : 0)
+      const aPromo = promo(attempt.promotion)
+      const sFrom = isSquare(suggested?.from) ? suggested.from : 0
+      const sTo = isSquare(suggested?.to) ? suggested.to : 0
+      const sPromo = promo(suggested?.promotion)
+      return JSON.parse(decoder.decode(read(
+        (handle, pointer, size) => wasm.rook_check_retry(
+          handle, attempt.from, attempt.to, aPromo, sFrom, sTo, sPromo, pointer, size,
+        ),
+        maxTextBytes,
+      )))
+    },
     seek(ply) {
       if (!Number.isInteger(ply) || ply < 0 || ply > 0xffffffff) return false
       return Boolean(wasm.rook_action(game(), 0, ply))
@@ -138,8 +162,8 @@ export async function createEngine(bytes) {
     },
 
     step() {
-      // Match the native 4 ms / 4096 node slice. This target has no clock,
-      // so sample performance.now() between Blood's 16-node batches.
+      // Match up to 4 ms / 8192 nodes per frame. This target has no clock,
+      // so sample performance.now() between Blood's 64-node batches.
       let now = performance.now()
       const until = now + 4
       for (let batch = 0; batch < searchBatchesPerFrame && now < until; batch++) {

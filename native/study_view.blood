@@ -89,21 +89,21 @@ fn Position.sheet_indent(p: Position) -> u64 {
     if p.ply > 0 && p.scoresheet[0].contains("...") { 1 } else { 0 }
 }
 
-priv fn move_rows(mut v: ui.View<Msg>, b: Board, start: u64) {
+priv fn move_rows(mut v: ui.View<Msg>, b: Board, start: u64, top: f64) {
     let p = b.line().position
     if b.variation.is_some() {
-        study_button(mut v, "main", 12.0, 52.0, 144.0, "Main line", .MainLine, b.study_focus(0))
+        study_button(mut v, "main", 12.0, top, 144.0, "Main line", .MainLine, b.study_focus(0))
     } else {
-        study_button(mut v, "initial", 12.0, 52.0, 144.0, "Start position", .Seek { ply: 0 }, b.study_focus(0))
+        study_button(mut v, "initial", 12.0, top, 144.0, "Start position", .Seek { ply: 0 }, b.study_focus(0))
     }
-    study_button(mut v, "analysis", 164.0, 52.0, 144.0, "Turning point", .Analyze)
+    study_button(mut v, "analysis", 164.0, top, 144.0, "Turning point", .Analyze)
     let indent = p.sheet_indent()
     let rule = study_rule(mut v)
-    block(mut v, "divider", 160.0, 60.0, 1.0, 16.0, rule)
+    block(mut v, "divider", 160.0, top + 8.0, 1.0, 16.0, rule)
     for slot in std.num.max(start, indent)..std.num.min(p.ply + indent, start + 12) {
         let i = slot - indent
         let x = 76.0 + (slot % 2).to_f64() * 118.0
-        let y = 94.0 + ((slot - start) / 2).to_f64() * 37.0
+        let y = top + 42.0 + ((slot - start) / 2).to_f64() * 37.0
         let entry = p.scoresheet[i].clone()
         let parts = entry.split(" ")
         if slot % 2 == 0 || i == 0 {
@@ -116,7 +116,7 @@ priv fn move_rows(mut v: ui.View<Msg>, b: Board, start: u64) {
             current, if current { "Current move: $entry" } else { entry }, .Notation)
     }
     if p.ply == 0 {
-        label(mut v, "empty", 16.0, 104.0, "No moves yet.", text_style(mut v, 13.0, ui.FACE_MEDIUM, 0xBCBFB9))
+        label(mut v, "empty", 16.0, top + 52.0, "No moves yet.", text_style(mut v, 13.0, ui.FACE_MEDIUM, 0xBCBFB9))
     }
 }
 
@@ -127,13 +127,15 @@ fn study_panel(mut v: ui.View<Msg>, b: Board, grid: Grid) {
         .History => if b.partial_history { "Some games unreadable" } else { "Recent games" }
         .Closed => return
     }
+    let eco: Option<OpeningInfo> = if b.shelf == .Moves { b.line().position.opening_info() } else { .None }
+    let eco_h: f64 = if eco.is_some() { 18.0 } else { 0.0 }
     let height: f64 = match b.shelf {
         .Tools => 224.0
         .History => if b.recent.is_empty() { 106.0 } else { 58.0 + std.num.min(3, b.recent.len()).to_f64() * 86.0 }
         .Moves => {
             let p = b.line().position
             let rows = std.num.min(6, (p.ply + p.sheet_indent() + 1) / 2)
-            if rows == 0 { 140.0 } else { 102.0 + rows.to_f64() * 37.0 }
+            (if rows == 0 { 140.0 } else { 102.0 + rows.to_f64() * 37.0 }) + eco_h
         }
         .Closed => return
     }
@@ -141,7 +143,12 @@ fn study_panel(mut v: ui.View<Msg>, b: Board, grid: Grid) {
     let y = grid.y + grid.side - height - 10.0
     v.stack("study", at(x, y)) { mut v =>
         block(mut v, "background", 0.0, 0.0, 320.0, height, panel_style(mut v))
-        label(mut v, "heading", 16.0, 14.0, title, text_style(mut v, 15.0, ui.FACE_SEMIBOLD, LABEL))
+        label(mut v, "heading", 16.0, if eco.is_some() { 11.0 } else { 14.0 }, title, text_style(mut v, 15.0, ui.FACE_SEMIBOLD, LABEL))
+        if eco is .Some(info) {
+            let eco_font = ui.Font.sized(11.0, ui.FACE_MEDIUM)
+            let eco_text = fit_eco_line(mut v, info, eco_font, 288.0)
+            label(mut v, "opening", 16.0, 32.0, eco_text, text_style(mut v, 11.0, ui.FACE_MEDIUM, 0xBCBFB9))
+        }
         study_button(mut v, "close", 276.0, 9.0, 32.0, "×", .Dismiss, 0, false, "Close")
         let moves = b.shelf == .Moves
         let page: u64 = if moves { 12 } else { 3 }
@@ -159,7 +166,7 @@ fn study_panel(mut v: ui.View<Msg>, b: Board, grid: Grid) {
             }
         }
         match b.shelf {
-            .Moves => move_rows(mut v, b, start)
+            .Moves => move_rows(mut v, b, start, 52.0 + eco_h)
             .History => history_rows(mut v, b, b.images, start, 3)
             .Tools => for i in 0..STUDY_TOOLS.len() {
                 let tool = STUDY_TOOLS[i]

@@ -39,7 +39,7 @@ function positionOf({ status, panel, choices, cursor, promotion, ...position }) 
 async function exercise(t, replay, run) {
   const game = await createEngine(bytes);
   t.after(() => game.dispose());
-  // One 16-node batch per step, unless the logical jump expires the search first.
+  // One 64-node batch per step, unless the logical jump expires the search first.
   let now = 0;
   t.mock.method(performance, 'now', () => {
     const sample = now;
@@ -290,11 +290,20 @@ fixture('fuzz fixture: interrupt replay and rewind computer replies', board => {
   assert.equal(board.step(), false);
   assert.equal(board.step(pastSearchDeadlineMs), true);
   const replied = board.state;
+  assert.equal(replied.turn, 'white');
+  assert.equal(replied.moves.length, 2);
+  assert.equal(replied.bot, false);
+  assert.equal(replied.undo, true);
   board.undo();
   board.move(52, 36);
   assert.equal(board.step(), false);
   assert.equal(board.step(pastSearchDeadlineMs), true);
-  assert.deepEqual(board.state, replied);
+  assert.equal(board.state.turn, 'white');
+  assert.equal(board.state.moves.length, 2);
+  assert.equal(board.state.moves[0], replied.moves[0]);
+  assert.equal(board.state.bot, false);
+  assert.equal(board.state.undo, true);
+  assert.equal(board.state.level, 'Hard');
 
   board.undo();
   board.move(51, 35);

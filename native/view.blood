@@ -302,17 +302,30 @@ priv fn paint(mut v: ui.View<Msg>, b: Board, grid: Grid) {
         }
     }
     v.stack("status", at(grid.x, grid.y + grid.side)) { mut v =>
-        if b.advice is .Some(a) && b.game.panel == .Closed {
-            coaching_strip(mut v, b, a, grid.side)
+        if (b.advice.is_some() || b.retry_feedback.is_some()) && b.game.panel == .Closed {
+            coaching_strip(mut v, b, grid.side)
         } else { strip(mut v, b, grid.side) }
     }
-    if b.advice is .Some(a) && b.game.panel == .Closed {
-        coaching_source(mut v, grid, a.suggestion.origin)
+    let show_advice_marks = b.advice.is_some() && !b.retry_hidden && b.game.panel == .Closed
+    if show_advice_marks {
+        if b.advice is .Some(a) {
+            coaching_source(mut v, grid, a.suggestion.origin)
+            coaching_focal(mut v, grid, a.focal)
+        }
     }
     marks(mut v, b.game, grid, prefs.hints)
     army(mut v, b, grid)
-    if b.advice is .Some(a) && b.game.panel == .Closed && !(b.game.gesture is .Dragging { .. }) {
-        coaching_arrow(mut v, grid, a.suggestion)
+    if b.game.panel == .Closed && !(b.game.gesture is .Dragging { .. }) {
+        if show_advice_marks {
+            if b.advice is .Some(a) {
+                coaching_arrow(mut v, grid, a.suggestion)
+                if a.refutation is .Some(ref_m) {
+                    coaching_arrow(mut v, grid, ref_m, 0xFF9792, 0.85, "refutation-tip")
+                }
+            }
+        } else if b.retry_feedback is .Some(rf) && rf.refutation is .Some(ref_m) {
+            coaching_arrow(mut v, grid, ref_m, 0xFF9792, 0.85, "refutation-tip")
+        }
     }
     if check_corner is .Some(corner) { check_badge(mut v, corner, grid.side / 8.0) }
     if b.game.panel != .Closed {

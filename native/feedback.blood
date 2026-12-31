@@ -84,7 +84,7 @@ fn Board.feedback(mut b: Board, before: Layout, previous_ply: u64, msg: Msg) nee
     let human = match msg {
         .Input { .. } | .Choose { command: .Promote { .. } } => true
         .Think { .. } => false
-        .Choose { .. } | .Continue | .Tool { .. } | .Frame { .. } | .Settings { .. } => return
+        .Choose { .. } | .Continue | .Tool { .. } | .Frame { .. } | .ReviewTick { .. } | .Settings { .. } => return
     }
     let .Some(m) = b.game.position.last else { return }
     let effect = contact(before, m, b.game.position.check)

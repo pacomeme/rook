@@ -12,7 +12,7 @@ priv fn strip_style(mut v: ui.View<Msg>, active: bool) -> ui.StyleId {
     })
 }
 
-priv fn mode_button(mut v: ui.View<Msg>, b: Board, w: f64, seat: Side) -> f64 {
+priv fn mode_button(mut v: ui.View<Msg>, b: Board, w: f64, seat: Side, mat_text: str = "") -> f64 {
     let title = if b.game.mode == .Local { b.game.mode_label() } else { "Rook · ${b.game.level.label()}" }
     let compact = w < 400.0
     let caption = if compact && b.game.position.ply > 0 {
@@ -24,14 +24,18 @@ priv fn mode_button(mut v: ui.View<Msg>, b: Board, w: f64, seat: Side) -> f64 {
     let rook = if seat == .White { b.images.white } else { b.images.black }
     let active = b.game.panel == .Options
     let available = active || b.game.panel == .Closed || b.game.panel == .More
+    let has_mat = !mat_text.is_empty()
     v.stack("mode", at(x, 4.0)) { mut v =>
         if available {
             v.button_box("options", "", .Fixed { pt: width.to_f32() }, .Fixed { pt: 40.0 }, strip_style(mut v, active),
                 .Choose { command: if active { .Cancel } else { .Options } })
         }
-        v.describe_label("Play options: $title, ${seat.name()}")
-        label(mut v, "value", 8.0, 11.0, caption, v.style(ui.Style { font, color: .Some(ui.Color.from_rgb(LABEL, 1.0)) }))
+        v.describe_label(if has_mat { "Play options: $title, ${seat.name()}, $mat_text" } else { "Play options: $title, ${seat.name()}" })
+        label(mut v, "value", 8.0, if has_mat { 5.0 } else { 11.0 }, caption, v.style(ui.Style { font, color: .Some(ui.Color.from_rgb(LABEL, 1.0)) }))
         v.decorative()
+        if has_mat {
+            label(mut v, "mat-right", 8.0, 23.0, mat_text, text_style(mut v, 11.0, ui.FACE_MONO, CONTROL_MUTED))
+        }
         if available { image(mut v, "arrow", width - 49.0, 13.0, 14.0, b.images.chevron) }
         image(mut v, "seat", width - 30.0, 8.0, 24.0, rook)
     }
@@ -48,20 +52,47 @@ priv fn notation_button(mut v: ui.View<Msg>, b: Board, w: f64, start: f64, end: 
         let parts = last.split(" ")
         if parts.len() == 2 { caption = parts[1].clone() }
     }
+    let hash = p.layout.zobrist()
+    let reps: u64 = 0
+    for h in p.history_hashes {
+        if h == hash { reps += 1 }
+    }
+    let draw_cue = if p.outcome == .Playing && (p.quiet >= 60 || reps >= 2) {
+        if reps >= 2 && p.quiet >= 60 { "${reps}× · ${p.quiet / 2}/50" }
+        else if reps >= 2 { "${reps}×" }
+        else { "${p.quiet / 2}/50" }
+    } else { "" }
+    let cue_font = ui.Font.sized(10.0, ui.FACE_MONO)
+    let cue_w = if draw_cue.is_empty() { 0.0 } else { v.measure_text(draw_cue, cue_font).to_f64().ceil() }
+    if !draw_cue.is_empty() && reps >= 2 && end - start < cue_w + 18.0 {
+        draw_cue = "${reps}×"
+        cue_w = v.measure_text(draw_cue, cue_font).to_f64().ceil()
+    }
+    let show_cue = !draw_cue.is_empty() && end - start >= std.num.max(64.0, cue_w + 18.0)
     let text_width = v.measure_text(caption, font).to_f64().ceil()
-    let width = std.num.min(end - start, text_width + 34.0)
+    let content_w = std.num.max(text_width + 34.0, if show_cue { cue_w + 20.0 } else { 0.0 })
+    let width = std.num.min(end - start, content_w)
     let x = ((w - width) / 2.0).clamp(start, end - width)
     let available = b.editor.is_none() && !(b.game.panel is .Promotion { .. })
     v.stack("notation", at(x, 4.0)) { mut v =>
         if available {
             v.button_box("last", "", .Fixed { pt: width.to_f32() }, .Fixed { pt: 40.0 }, strip_style(mut v, false), .Tool { tool: .Review })
         }
-        v.describe_label(if available { "Review: $last" } else { last })
+        let spoken = p.spoken_last(.Concise)
+        let spoken_label = if spoken.is_empty() { last } else { spoken }
+        v.describe_label(if available { "Review: $spoken_label" } else { spoken_label })
         v.describe_live_polite()
         let inset = (width - text_width - (if available { 16.0 } else { 0.0 })) / 2.0
-        label(mut v, "value", inset, 11.0, caption, v.style(ui.Style { font, color: .Some(ui.Color.from_rgb(CONTROL_MUTED, 1.0)) }))
+        let note_y: f64 = if show_cue { 4.0 } else { 11.0 }
+        let arrow_y: f64 = if show_cue { 6.0 } else { 13.0 }
+        label(mut v, "value", inset, note_y, caption, v.style(ui.Style { font, color: .Some(ui.Color.from_rgb(CONTROL_MUTED, 1.0)) }))
         v.decorative()
-        if available { image(mut v, "arrow", inset + text_width + 2.0, 13.0, 14.0, b.images.chevron) }
+        if available { image(mut v, "arrow", inset + text_width + 2.0, arrow_y, 14.0, b.images.chevron) }
+        if show_cue {
+            let cue_color: u32 = if p.quiet >= 90 || reps >= 2 { ACCENT } else { CONTROL_MUTED }
+            let cue_x = (width - cue_w) / 2.0
+            label(mut v, "draw-cue", cue_x, 24.0, draw_cue, text_style(mut v, 10.0, ui.FACE_MONO, cue_color))
+        }
     }
 }
 
@@ -73,8 +104,9 @@ priv fn result_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
     let heading = p.status()
     if count > 0 { heading.push("  ·  $moves") }
     label(mut v, "result", 14.0, 5.0, heading, text_style(mut v, 14.0, ui.FACE_SEMIBOLD, LABEL), true)
-    let detail = if b.insight is .Some(a) { a.detail.clone() }
-        else if p.ply > 0 { "Last move  ${p.notation()}" } else { "Starting position" }
+    let detail = if p.opening_info() is .Some(info) {
+        fit_eco_line(mut v, info, ui.Font.sized(if compact { 11.0 } else { 13.0 }, ui.FACE_MEDIUM), w - 28.0)
+    } else if p.ply > 0 { "Last move  ${p.notation()}" } else { "Starting position" }
     v.stack("detail", at(14.0, 24.0)) { mut v =>
         v.text_box("message", detail, .Fixed { pt: (w - 28.0).to_f32() }, .Hug,
             text_style(mut v, if compact { 11.0 } else { 13.0 }, ui.FACE_MEDIUM, 0xBCBFB9))
@@ -106,12 +138,32 @@ fn strip(mut v: ui.View<Msg>, board: Board, w: f64) {
     let style = text_style(mut v, size, ui.FACE_SEMIBOLD, LABEL)
     let offered = board.game.mode == .Local && p.offered
     let status = board.game.status()
-    label(mut v, "side", 44.0, if offered { 7.0 } else { 15.0 }, status, style, true)
+    let mat = material_imbalance(p.layout)
+    let left_adv = mat != 0 && ((mat > 0) == (left == .White))
+    let right_adv = mat != 0 && !left_adv
+    let mat_text = if mat > 0 { "+$mat" } else if mat < 0 { "+${-mat}" } else { "" }
+    let has_left_sub = offered || left_adv
+    label(mut v, "side", 44.0, if has_left_sub { 7.0 } else { 15.0 }, status, style, true)
     if offered {
         label(mut v, "offer", 44.0, 26.0, "Draw offered", text_style(mut v, 11.0, ui.FACE_MEDIUM, ACCENT), true)
     }
-    let end = mode_button(mut v, board, w, left.other())
-    let start = 48.0 + v.measure_text(status, ui.Font.sized(size, ui.FACE_SEMIBOLD)).to_f64().ceil()
+    if left_adv {
+        let mat_x = if offered {
+            44.0 + v.measure_text("Draw offered", ui.Font.sized(11.0, ui.FACE_MEDIUM)).to_f64().ceil() + 8.0
+        } else { 44.0 }
+        label(mut v, "mat-left", mat_x, 26.0, mat_text, text_style(mut v, 11.0, ui.FACE_MONO, CONTROL_MUTED))
+    }
+    let end = mode_button(mut v, board, w, left.other(), if right_adv { mat_text.clone() } else { "" })
+    let status_w = v.measure_text(status, ui.Font.sized(size, ui.FACE_SEMIBOLD)).to_f64().ceil()
+    let sub_w: f64 = if offered && left_adv {
+        v.measure_text("Draw offered", ui.Font.sized(11.0, ui.FACE_MEDIUM)).to_f64().ceil() + 8.0 +
+            v.measure_text(mat_text, ui.Font.sized(11.0, ui.FACE_MONO)).to_f64().ceil()
+    } else if offered {
+        v.measure_text("Draw offered", ui.Font.sized(11.0, ui.FACE_MEDIUM)).to_f64().ceil()
+    } else if left_adv {
+        v.measure_text(mat_text, ui.Font.sized(11.0, ui.FACE_MONO)).to_f64().ceil()
+    } else { 0.0 }
+    let start = 48.0 + std.num.max(status_w, sub_w)
     notation_button(mut v, board, w, start, end)
     let marker = v.style(ui.Style {
         bg: .Some(ui.Color.from_rgb(ACCENT, 1.0)),

@@ -130,6 +130,12 @@ function start(engine) {
   const moveHistory = document.querySelector('#history');
   const scrub = review.querySelector('#scrub');
   const ribbon = review.querySelector('#ribbon');
+  const openingBanner = review.querySelector('#opening-banner');
+  const reviewOpening = review.querySelector('#review-opening');
+  const sparkLine = review.querySelector('#spark-line');
+  const sparkFill = review.querySelector('#spark-fill');
+  const momentPips = review.querySelector('#moment-pips');
+  const showIdea = advice.querySelector('#show-idea');
   const gallery = document.querySelector('#sets');
   const picker = gallery && setPicker(set => {
     if (state.panel !== 'Closed') return;
@@ -149,6 +155,7 @@ function start(engine) {
   let flipped = false;
   let state;
   let frame;
+  let reviewFrame;
   let replyGeneration = 0;
   const history = createHistory(engine);
   const study = createStudy(engine);
@@ -157,6 +164,103 @@ function start(engine) {
   let tip = null;
   let insight = null;
   let originalFlip = false;
+  let reviewRecord = null;
+  let reviewData = null;
+  let renderedMomentsKey = '';
+  let retryMoment = null;
+  let pendingPromotion = null;
+
+  function cancelReview() {
+    cancelAnimationFrame(reviewFrame);
+    reviewFrame = null;
+  }
+
+  function resetReview() {
+    cancelReview();
+    reviewRecord = null;
+    reviewData = null;
+    renderedMomentsKey = '';
+    momentPips.replaceChildren();
+    sparkLine.setAttribute('points', '');
+    sparkFill.setAttribute('points', '');
+  }
+
+  function scheduleReview() {
+    cancelReview();
+    if (!reviewRecord || reviewData?.finished || state?.bot ||
+        document.querySelector('dialog[open]') || document.hidden) return;
+    function step() {
+      reviewFrame = null;
+      if (!reviewRecord || reviewData?.finished || state?.bot ||
+          document.querySelector('dialog[open]') || document.hidden) return;
+      const status = engine.reviewStep(2, 1200);
+      reviewData = engine.reviewData();
+      if (study.active) renderTimeline(study.moves ?? state.moves);
+      if (status === 1) reviewFrame = requestAnimationFrame(step);
+    }
+    reviewFrame = requestAnimationFrame(step);
+  }
+
+  function ensureReviewStarted() {
+    const rec = engine.record();
+    if (!rec || reviewRecord === rec) return;
+    if (engine.reviewStart()) {
+      reviewRecord = rec;
+      reviewData = engine.reviewData();
+      renderedMomentsKey = '';
+      scheduleReview();
+    }
+  }
+
+  function showAdviceBox({ title, detail, reveal = false }) {
+    advice.querySelector('strong').textContent = title;
+    advice.querySelector('span').textContent = detail;
+    showIdea.hidden = !reveal;
+    advice.hidden = false;
+    advice.scrollIntoView({ block: 'nearest' });
+  }
+
+  function exploreMoment(moment) {
+    if (!seek(moment.ply, study.variation)) return;
+    retryMoment = moment;
+    tip = null;
+    board.render(state, { ...preferences, flipped, animate: false, moved: false, tip });
+    const moveLabel = (study.moves ?? state.moves)[moment.ply] ?? '';
+    const moveNum = moveLabel ? moveLabel.split('.')[0] : String(Math.floor(moment.ply / 2) + 1);
+    showAdviceBox({
+      title: `Explore move ${moveNum}`,
+      detail: 'Try finding a stronger move on the board.',
+      reveal: true,
+    });
+    board.focus();
+  }
+
+  function revealMoment(moment) {
+    if (state.moves.length !== moment.ply || study.variation) {
+      if (!seek(moment.ply, study.variation)) return;
+    }
+    retryMoment = null;
+    tip = moment;
+    board.render(state, { ...preferences, flipped, animate: false, moved: false, tip });
+    showAdviceBox({
+      title: moment.kind === 'ResourcefulSave' ? moment.title : `Turning point · ${moment.title}`,
+      detail: moment.detail,
+      reveal: false,
+    });
+    board.focus();
+  }
+
+  function handleRetryOutcome(outcome) {
+    if (outcome.accepted) {
+      retryMoment = null;
+      tip = null;
+      showAdviceBox({ title: outcome.title, detail: outcome.detail, reveal: false });
+    } else {
+      tip = { from: -1, to: -1, refutation: outcome.refutation, focal: [] };
+      board.render(state, { ...preferences, flipped, animate: false, moved: false, tip });
+      showAdviceBox({ title: outcome.title, detail: outcome.detail, reveal: true });
+    }
+  }
 
   function preview(settings) {
     board.render(state, { ...settings, flipped, animate: false, moved: false, tip });
@@ -178,6 +282,10 @@ function start(engine) {
     if (!study.active) return;
     const ply = state.moves.length;
     const end = moves.length;
+    const openingText = state.opening ? `${state.opening.eco} · ${state.opening.name}` : '';
+    reviewOpening.textContent = openingText;
+    reviewOpening.hidden = !openingText;
+    openingBanner.hidden = !openingText;
     document.querySelector('#line-name').textContent = study.practice ? 'Practice' : study.variation ? 'Variation' : 'Review';
     document.querySelector('#progress').textContent = `${ply} / ${end}`;
     for (const button of review.querySelectorAll('[data-action="first"], [data-action="previous"]')) button.disabled = !ply;
@@ -189,6 +297,48 @@ function start(engine) {
     scrub.value = ply;
     scrub.setAttribute('aria-valuetext', moves[ply - 1] || 'Starting position');
     scrub.style.setProperty('--played', `${end ? 100 * ply / end : 0}%`);
+
+    const winPct = !study.variation && !study.practice ? reviewData?.winPct : null;
+    if (end > 0 && winPct?.length >= 2) {
+      const pts = winPct.map((wp, i) => {
+        const x = Math.min(100, (i / end) * 100);
+        const y = 21 - (Math.max(0, Math.min(100, wp)) / 100) * 20;
+        return [x, y];
+      });
+      const line = pts.map(([x, y]) => `${x.toFixed(2)},${y.toFixed(2)}`).join(' ');
+      const lastX = pts[pts.length - 1][0];
+      sparkLine.setAttribute('points', line);
+      sparkFill.setAttribute('points', `0,22 ${line} ${lastX.toFixed(2)},22`);
+    } else {
+      sparkLine.setAttribute('points', '');
+      sparkFill.setAttribute('points', '');
+    }
+
+    const moments = !study.variation && !study.practice && end > 0 ? (reviewData?.moments ?? []) : [];
+    const momentsKey = moments.map(m => `${m.ply}:${m.kind}`).join('|');
+    if (momentsKey !== renderedMomentsKey) {
+      renderedMomentsKey = momentsKey;
+      momentPips.replaceChildren(...moments.map(moment => {
+        const pip = document.createElement('button');
+        pip.type = 'button';
+        pip.className = 'moment-pip';
+        pip.dataset.kind = moment.kind;
+        pip.dataset.ply = String(moment.ply);
+        pip.style.left = `${(moment.ply / end) * 100}%`;
+        const label = moves[moment.ply] ? `${moves[moment.ply]} · ${moment.title}` : moment.title;
+        pip.setAttribute('aria-label', label);
+        pip.title = label;
+        pip.addEventListener('click', () => {
+          if (moment.kind === 'ResourcefulSave') revealMoment(moment);
+          else exploreMoment(moment);
+        });
+        return pip;
+      }));
+    }
+    for (const pip of momentPips.children) {
+      pip.setAttribute('aria-current', String(Number(pip.dataset.ply) === ply));
+    }
+
     scoreMoves(ribbon, moves, ply, action);
     const current = ribbon.querySelector('[aria-current]');
     ribbon.scrollLeft = current ? current.offsetLeft + (current.offsetWidth - ribbon.clientWidth) / 2 : 0;
@@ -197,8 +347,9 @@ function start(engine) {
   function renderResult() {
     const count = Math.ceil(state.moves.length / 2);
     const length = `${count} ${count === 1 ? 'move' : 'moves'}`;
+    const openingTag = state.opening ? `${state.opening.eco} · ${state.opening.name}` : '';
     const detail = finish.querySelector('#insight');
-    detail.textContent = [count && length, insight?.detail].filter(Boolean).join('  ·  ');
+    detail.textContent = [count && length, openingTag].filter(Boolean).join('  ·  ');
     detail.hidden = !detail.textContent;
     const explore = finish.querySelector('[data-action="turning"]');
     explore.hidden = !insight;
@@ -216,6 +367,9 @@ function start(engine) {
     if (fresh) {
       history.reset();
       study.reset();
+      resetReview();
+      retryMoment = null;
+      pendingPromotion = null;
     }
     if (!previous || (!replaced && changedSeat) || fresh) flipped = state.human === 'black';
     const moved = !replaced && !!previous && state.moves.length > previous.moves.length;
@@ -224,11 +378,14 @@ function start(engine) {
       state.over !== previous.over || state.level !== previous.level || state.offered !== previous.offered;
     if (changed) {
       advice.hidden = true;
+      showIdea.hidden = true;
       tip = null;
       if (study.active && !replaced) study.advance();
+      if (!study.active && moved) resetReview();
       if (!study.active && !replaced && (state.moves.length || state.over || history.current)) history.save(state);
       if (!study.active) insight = state.over ? engine.advice(true) : null;
     }
+    if (!study.active && state.over && state.moves.length >= 4) ensureReviewStarted();
     const moves = study.moves ?? state.moves;
     if (state.panel === 'More') {
       // The portable v1 format replays from the standard opening only.
@@ -246,11 +403,13 @@ function start(engine) {
     if (replaced || !previous || state.status !== previous.status || previous.moves.length !== state.moves.length ||
         state.offered !== previous.offered) {
       const status = state.offered ? `Draw offered. ${state.status}` : state.status;
-      announcement.textContent = replaced && study.active ? `${state.moves.at(-1) || 'Starting position'}. ${status}`
+      const moveText = state.spoken || state.moves.at(-1);
+      announcement.textContent = replaced && study.active ? `${moveText || 'Starting position'}. ${status}`
         : replaced ? `Game restored. ${status}`
-        : moved ? `${state.moves.at(-1)}. ${status}` : status;
+        : moved ? `${moveText}. ${status}` : status;
     }
     schedule(animate ? 110 : 0);
+    scheduleReview();
   }
 
   function cancelReply() {
@@ -280,12 +439,33 @@ function start(engine) {
   }
 
   function play(from, to, gesture) {
-    if (engine.move(from, to)) render(gesture);
+    const retrying = retryMoment && study.active && !study.practice && state.moves.length === retryMoment.ply;
+    const promotes = retrying && state.cells[from]?.toUpperCase() === 'P' &&
+      (Math.floor(to / 8) === 0 || Math.floor(to / 8) === 7) &&
+      state.legal.some(([a, b]) => a === from && b === to);
+    if (retrying && !promotes) {
+      const activeMoment = retryMoment;
+      const outcome = engine.checkRetry({ from, to }, activeMoment);
+      // Keep the same side to move so the player can immediately try again.
+      if (outcome && !outcome.accepted) return handleRetryOutcome(outcome);
+      if (!engine.move(from, to)) return;
+      render(gesture);
+      if (outcome) handleRetryOutcome(outcome);
+      return;
+    }
+    if (!engine.move(from, to)) return;
+    if (retrying && promotes && engine.state().panel === 'Promotion') {
+      pendingPromotion = { from, to };
+    }
+    render(gesture);
   }
 
   function replaceGame(imported) {
     board.cancel();
     study.reset();
+    resetReview();
+    retryMoment = null;
+    pendingPromotion = null;
     if (imported) {
       history.reset();
       history.save(engine.state());
@@ -417,14 +597,26 @@ function start(engine) {
   function seek(ply, main = false) {
     const entering = !study.active;
     if (state.panel !== 'Closed') engine.command('Cancel');
+    if (entering && state.moves.length > 0) ensureReviewStarted();
     if (!study.active) originalFlip = flipped;
     if (!study.seek(ply, main)) {
       render();
       announcement.textContent = 'This position is unavailable.';
       return;
     }
+    if (retryMoment && (ply !== retryMoment.ply || main)) retryMoment = null;
+    pendingPromotion = null;
     board.cancel();
     render({ replaced: true });
+    if (retryMoment && state.moves.length === retryMoment.ply) {
+      const moveLabel = (study.moves ?? state.moves)[retryMoment.ply] ?? '';
+      const moveNum = moveLabel ? moveLabel.split('.')[0] : String(Math.floor(retryMoment.ply / 2) + 1);
+      showAdviceBox({
+        title: `Explore move ${moveNum}`,
+        detail: 'Try finding a stronger move on the board.',
+        reveal: true,
+      });
+    }
     const step = review.querySelector('.steps button:enabled');
     if (step && !review.contains(document.activeElement)) step.focus({ preventScroll: true });
     if (entering) document.querySelector('#game').scrollIntoView({ block: 'nearest' });
@@ -434,17 +626,35 @@ function start(engine) {
   function suggest(turning) {
     if (!turning && (state.bot || state.over)) return;
     if (state.panel !== 'Closed') engine.command('Cancel');
-    const result = turning && !study.active && state.over ? insight : engine.advice(turning);
-    if (turning && result && !seek(result.ply)) return;
+    if (turning) {
+      let result = !study.active && state.over ? insight : null;
+      if (!result && reviewData?.finished && reviewData.moments?.length) {
+        result = reviewData.moments.find(m => m.kind === 'TurningPoint' || m.kind === 'MissedChance')
+          ?? reviewData.moments[0];
+      }
+      result ??= engine.advice(true);
+      if (result) return exploreMoment(result);
+      retryMoment = null;
+      tip = null;
+      render();
+      showAdviceBox({
+        title: 'No clear turning point',
+        detail: 'Try another position.',
+        reveal: false,
+      });
+      board.focus();
+      return;
+    }
+    retryMoment = null;
+    const result = engine.advice(false);
     tip = result;
     render();
-    advice.querySelector('strong').textContent = result
-      ? (turning ? `Turning point · ${result.title}` : result.title)
-      : (turning ? 'No clear turning point' : 'No hint available');
-    advice.querySelector('span').textContent = result?.detail || 'Try another position.';
-    advice.hidden = false;
+    showAdviceBox({
+      title: result ? result.title : 'No hint available',
+      detail: result?.detail || 'Try another position.',
+      reveal: false,
+    });
     board.focus();
-    advice.scrollIntoView({ block: 'nearest' });
   }
 
   function action(name, arg) {
@@ -460,14 +670,27 @@ function start(engine) {
         break;
       case 'choose': {
         const choice = state.choices[arg];
-        engine.choose(arg);
+        const retryPromo = state.panel === 'Promotion' && pendingPromotion &&
+          retryMoment && study.active && !study.practice && state.moves.length === retryMoment.ply;
+        const promoLetters = ['Q', 'R', 'B', 'N'];
+        const outcome = retryPromo
+          ? engine.checkRetry(
+              { from: pendingPromotion.from, to: pendingPromotion.to, promotion: promoLetters[arg] ?? 'Q' },
+              retryMoment,
+            )
+          : null;
+        pendingPromotion = null;
+        if (outcome && !outcome.accepted) engine.command('Cancel');
+        else engine.choose(arg);
         const after = engine.state();
         if (after.panel === 'Closed' && (choice === 'New game' || choice === 'Random side…' ||
           (state.panel === 'ConfirmMode' && arg === 1) ||
           (state.panel === 'Options' && (after.human !== state.human || (after.level === 'Local') !== (state.level === 'Local'))))) {
           return render({ fresh: true });
         }
-        break;
+        render();
+        if (outcome) handleRetryOutcome(outcome);
+        return;
       }
       case 'undo':
         if (study.active && !study.practice) return seek(state.moves.length - 1);
@@ -480,8 +703,13 @@ function start(engine) {
       case 'history': return showHistory();
       case 'hint': return suggest(false);
       case 'turning': return suggest(true);
+      case 'reveal':
+        if (retryMoment) return revealMoment(retryMoment);
+        return;
       case 'dismiss':
         advice.hidden = true;
+        showIdea.hidden = true;
+        retryMoment = null;
         tip = null;
         render();
         board.focus();
@@ -495,8 +723,11 @@ function start(engine) {
       case 'review': return seek(Math.max(0, state.moves.length - 1));
       case 'practice':
         if (state.panel !== 'Closed') engine.command('Cancel');
+        if (!study.active && state.moves.length > 0) ensureReviewStarted();
         if (!study.active) originalFlip = flipped;
         if (!study.play()) return render();
+        retryMoment = null;
+        pendingPromotion = null;
         flipped = engine.state().human === 'black';
         board.cancel();
         render({ replaced: true });
@@ -504,6 +735,8 @@ function start(engine) {
         return;
       case 'return':
         if (!study.leave()) return;
+        retryMoment = null;
+        pendingPromotion = null;
         flipped = originalFlip;
         board.cancel();
         render({ replaced: true });
@@ -575,14 +808,27 @@ function start(engine) {
     board.cancel();
     action('command', 'New');
   });
-  for (const button of [instructions, download]) button.addEventListener('click', suspendReply);
-  for (const dialog of document.querySelectorAll('dialog')) dialog.addEventListener('close', () => schedule(0));
-  document.addEventListener('visibilitychange', () => schedule(0));
+  for (const button of [instructions, download]) button.addEventListener('click', () => {
+    suspendReply();
+    cancelReview();
+  });
+  for (const dialog of document.querySelectorAll('dialog')) dialog.addEventListener('close', () => {
+    schedule(0);
+    scheduleReview();
+  });
+  document.addEventListener('visibilitychange', () => {
+    schedule(0);
+    scheduleReview();
+  });
   window.addEventListener('pageshow', event => {
-    if (event.persisted) schedule(0);
+    if (event.persisted) {
+      schedule(0);
+      scheduleReview();
+    }
   });
   window.addEventListener('pagehide', event => {
     suspendReply();
+    cancelReview();
     if (!event.persisted) {
       fileRequest++;
       engine.dispose();

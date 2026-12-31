@@ -67,3 +67,39 @@ test "opponent controls preserve difficulty and confirm replacing live games" {
     press_control(mut scene, mut window, mut board, 404.0, 535.0)
     assert board.game.panel == .ConfirmNew
 }
+
+test "calm HUD renders material imbalance, draw-proximity cue, and ECO headers cleanly" {
+    let none = ui.ImageId.none()
+    for w in [MIN_WIDTH, WIDTH] {
+        let board = bot_board(true)
+        board.game = Game.opening()
+        board.images.pieces = Vec.filled(36, (none, none))
+        let h: f32 = if w == MIN_WIDTH { MIN_HEIGHT } else { HEIGHT }
+        let scene = ui.Scene.open<Msg>(CAPACITY, w, h + title_height())
+        let window = ui.Window.headless(.Dark)
+        // Italian Game + material imbalance (1. e4 e5 2. Nf3 f6 3. Nxe5)
+        for pair in [(52u64, 36u64), (12, 28), (62, 45), (13, 21), (45, 28)] {
+            assert board.game.position.play(pair.0, pair.1)
+        }
+        assert material_imbalance(board.game.position.layout) == 1
+        assert board.game.position.opening_info().is_some()
+        scene.invalidate()
+        let _ = scene.step_outline(board, mut window, ui.OutlineText {})
+
+        // Threshold-gated draw proximity cue at quiet == 60 and quiet == 92
+        board.game.position.quiet = 60
+        scene.invalidate()
+        let _ = scene.step_outline(board, mut window, ui.OutlineText {})
+        board.game.position.quiet = 92
+        scene.invalidate()
+        let _ = scene.step_outline(board, mut window, ui.OutlineText {})
+
+        // Review + Moves shelf with ECO header
+        board.study(.Review)
+        scene.invalidate()
+        let _ = scene.step_outline(board, mut window, ui.OutlineText {})
+        board.study(.Moves)
+        scene.invalidate()
+        let _ = scene.step_outline(board, mut window, ui.OutlineText {})
+    }
+}

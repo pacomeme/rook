@@ -2,19 +2,45 @@ namespace rook
 
 // Keep coaching in the space already reserved for controls. The arrow uses
 // the same snapped square centres as hit testing, even on a flipped board.
-fn coaching_strip(mut v: ui.View<Msg>, b: Board, a: Advice, w: f64) {
+fn coaching_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
     block(mut v, "strip", 0.0, 0.0, w, STRIP, solid(mut v, b.preview().set.palette().strip))
-    let title = if b.analyzing && w >= 400.0 { "Turning point  ·  ${a.title}" } else { a.title.clone() }
-    label(mut v, "idea", 16.0, 14.0, title, text_style(mut v, 15.0, ui.FACE_SEMIBOLD, ACCENT), true)
-    study_button(mut v, "dismiss", w - 44.0, 8.0, 32.0, "×", .Dismiss, 0, false, "Dismiss tip")
+    let right_x = w - 44.0
+    study_button(mut v, "dismiss", right_x, 8.0, 32.0, "×", .Dismiss, 0, false, "Dismiss tip")
     if b.review.is_some() {
         let wide = w >= 460.0
         let size: f64 = if wide { 116.0 } else { 66.0 }
-        study_button(mut v, "return", w - size - 48.0, 8.0, size, if wide { "Return to game" } else { "Return" },
+        right_x -= size + 4.0
+        study_button(mut v, "return", right_x, 8.0, size, if wide { "Return to game" } else { "Return" },
             .Return, 0, false, "Return to game")
     }
+    let title = ""
+    let detail = ""
+    let title_color = ACCENT
+    let show_idea = false
+    if b.retry_hidden && b.retry_moment is .Some(rm) {
+        let p = b.line().position
+        let number = if rm.ply < p.scoresheet.len() { p.scoresheet[rm.ply].split(".")[0] } else { "${rm.ply / 2 + 1}" }
+        title = if w < 380.0 { "Explore $number" } else { "Explore move $number" }
+        detail = if b.retry_feedback is .Some(rf) { rf.detail.clone() } else { "Try a stronger move on the board, or reveal the idea." }
+        if b.retry_feedback.is_some() { title_color = 0xFF9792 }
+        show_idea = true
+    } else if b.retry_feedback is .Some(rf) {
+        title = rf.title.clone()
+        detail = rf.detail.clone()
+        title_color = if rf.accepted { ACCENT } else { 0xFF9792 }
+    } else if b.advice is .Some(a) {
+        title = if b.analyzing && a.kind == .TurningPoint && w >= 400.0 { "Turning point  ·  ${a.title}" } else { a.title.clone() }
+        detail = a.detail.clone()
+    } else {
+        return
+    }
+    label(mut v, "idea", 16.0, 14.0, title, text_style(mut v, 15.0, ui.FACE_SEMIBOLD, title_color), true)
+    if show_idea {
+        let idea_w: f64 = if w >= 460.0 { 86.0 } else { 76.0 }
+        study_button(mut v, "reveal", right_x - idea_w - 6.0, 8.0, idea_w, "Show idea", .RevealIdea, 0, true, "Show idea")
+    }
     v.stack("explanation", at(16.0, 42.0)) { mut v =>
-        v.text_box("message", a.detail, .Fixed { pt: (w - 32.0).to_f32() }, .Hug,
+        v.text_box("message", detail, .Fixed { pt: (w - 32.0).to_f32() }, .Hug,
             text_style(mut v, 13.0, ui.FACE_MEDIUM, LABEL))
         v.describe_live_polite()
     }
@@ -30,32 +56,117 @@ fn coaching_source(mut v: ui.View<Msg>, grid: Grid, origin: u64) {
     block(mut v, "source", center.x - inset, center.y - inset, 2.0 * inset, 2.0 * inset, outline)
 }
 
-fn coaching_arrow(mut v: ui.View<Msg>, grid: Grid, m: Move) {
+fn coaching_focal(mut v: ui.View<Msg>, grid: Grid, focal: [Option<Square>; 2]) {
+    let cell = grid.side / 8.0
+    let side = cell.to_f32()
+    let inset = cell / 2.0 - 2.0
+    for idx in 0..2 {
+        let .Some(sq) = focal[idx] else { continue }
+        let c = grid.center(sq)
+        let wash = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(ACCENT, 0.14)), radius: 4.0 })
+        block(mut v, "focal-wash$idx", c.x - inset, c.y - inset, 2.0 * inset, 2.0 * inset, wash)
+        v.stack("focal$idx", at(c.x - cell / 2.0, c.y - cell / 2.0)) { mut v =>
+            v.canvas_static("corners", ui.Size.new(side, side)) { mut ctx =>
+                let pad: f32 = 3.0
+                let arm = side * 0.24
+                let end = side - pad
+                for layer in 0..2 {
+                    let style = ui.canvas.StrokeStyle {
+                        width: if layer == 0 { 3.5 } else { 2.0 },
+                        ink: ui.Color.from_rgb(if layer == 0 { INK } else { ACCENT }, if layer == 0 { 0.35 } else { 0.92 })
+                    }
+                    ctx.line(ui.canvas.Pt.new(pad, pad), ui.canvas.Pt.new(pad + arm, pad), style)
+                    ctx.line(ui.canvas.Pt.new(pad, pad), ui.canvas.Pt.new(pad, pad + arm), style)
+                    ctx.line(ui.canvas.Pt.new(end - arm, pad), ui.canvas.Pt.new(end, pad), style)
+                    ctx.line(ui.canvas.Pt.new(end, pad), ui.canvas.Pt.new(end, pad + arm), style)
+                    ctx.line(ui.canvas.Pt.new(pad, end - arm), ui.canvas.Pt.new(pad, end), style)
+                    ctx.line(ui.canvas.Pt.new(pad, end), ui.canvas.Pt.new(pad + arm, end), style)
+                    ctx.line(ui.canvas.Pt.new(end - arm, end), ui.canvas.Pt.new(end, end), style)
+                    ctx.line(ui.canvas.Pt.new(end, end - arm), ui.canvas.Pt.new(end, end), style)
+                }
+            }
+            v.decorative()
+        }
+    }
+}
+
+fn coaching_arrow(mut v: ui.View<Msg>, grid: Grid, m: Move, color: u32 = ACCENT, alpha: f32 = 0.80, key: str = "tip") {
     let a = grid.center(m.origin)
     let z = grid.center(m.target)
     let side = grid.side.to_f32()
     let cell = side / 8.0
-    let dx = (z.x - a.x).to_f32()
-    let dy = (z.y - a.y).to_f32()
-    let length = (dx * dx + dy * dy).sqrt()
-    let u = dx / length
-    let t = dy / length
-    let x = (z.x - grid.x).to_f32() - u * cell * 0.12
-    let y = (z.y - grid.y).to_f32() - t * cell * 0.12
-    let start = ui.canvas.Pt.new((a.x - grid.x).to_f32() + u * cell * 0.32,
-        (a.y - grid.y).to_f32() + t * cell * 0.32)
-    let tip = ui.canvas.Pt.new(x, y)
-    let edge = cell * 0.16
-    v.stack("tip", at(grid.x, grid.y)) { mut v =>
+    let ax = (a.x - grid.x).to_f32()
+    let ay = (a.y - grid.y).to_f32()
+    let zx = (z.x - grid.x).to_f32()
+    let zy = (z.y - grid.y).to_f32()
+    let sq_dx = ((m.origin % 8).to_i64() - (m.target % 8).to_i64()).abs()
+    let sq_dy = ((m.origin / 8).to_i64() - (m.target / 8).to_i64()).abs()
+    let is_knight = sq_dx * sq_dy == 2
+    let head_len = cell * 0.28
+    let head_w = cell * 0.18
+
+    let ex = if (zx - ax).abs() > (zy - ay).abs() { zx } else { ax }
+    let ey = if (zx - ax).abs() > (zy - ay).abs() { ay } else { zy }
+    let seg1_dx = if is_knight { ex - ax } else { zx - ax }
+    let seg1_dy = if is_knight { ey - ay } else { zy - ay }
+    let len1 = (seg1_dx * seg1_dx + seg1_dy * seg1_dy).sqrt()
+    let seg2_dx = if is_knight { zx - ex } else { seg1_dx }
+    let seg2_dy = if is_knight { zy - ey } else { seg1_dy }
+    let len2 = (seg2_dx * seg2_dx + seg2_dy * seg2_dy).sqrt()
+    if len1 < 1.0 || len2 < 1.0 { return }
+
+    let u1 = seg1_dx / len1
+    let t1 = seg1_dy / len1
+    let u2 = seg2_dx / len2
+    let t2 = seg2_dy / len2
+    let start = ui.canvas.Pt.new(ax + u1 * cell * 0.30, ay + t1 * cell * 0.30)
+    let tip = ui.canvas.Pt.new(zx - u2 * cell * 0.10, zy - t2 * cell * 0.10)
+    let base = ui.canvas.Pt.new(tip.x - u2 * head_len, tip.y - t2 * head_len)
+    let r = cell * 0.24
+    let cin = ui.canvas.Pt.new(ex - u1 * r, ey - t1 * r)
+    let cout = ui.canvas.Pt.new(ex + u2 * r, ey + t2 * r)
+
+    v.stack(key, at(grid.x, grid.y)) { mut v =>
         v.canvas_static("arrow", ui.Size.new(side, side)) { mut ctx =>
             for layer in 0..2 {
+                let c_rgb = if layer == 0 { INK } else { color }
+                let c_alpha = if layer == 0 { 0.35 } else { alpha }
                 let style = ui.canvas.StrokeStyle {
-                    width: cell * (if layer == 0 { 0.104 } else { 0.055 }),
-                    ink: ui.Color.from_rgb(if layer == 0 { INK } else { ACCENT }, 1.0)
+                    width: cell * (if layer == 0 { 0.115 } else { 0.068 }),
+                    ink: ui.Color.from_rgb(c_rgb, c_alpha)
                 }
-                ctx.line(start, tip, style)
-                ctx.line(ui.canvas.Pt.new(x - (u + t) * edge, y - (t - u) * edge), tip, style)
-                ctx.line(ui.canvas.Pt.new(x - (u - t) * edge, y - (t + u) * edge), tip, style)
+                if is_knight {
+                    ctx.line(start, cin, style)
+                    let prev = cin
+                    for s_ix in 1..=4 {
+                        let s = s_ix.to_f32() / 4.0
+                        let inv = 1.0 - s
+                        let px = inv * inv * cin.x + 2.0 * inv * s * ex + s * s * cout.x
+                        let py = inv * inv * cin.y + 2.0 * inv * s * ey + s * s * cout.y
+                        let cur = ui.canvas.Pt.new(px, py)
+                        ctx.line(prev, cur, style)
+                        prev = cur
+                    }
+                    ctx.line(cout, base, style)
+                } else {
+                    ctx.line(start, base, style)
+                }
+                let h_len = if layer == 0 { head_len + cell * 0.04 } else { head_len }
+                let h_w = if layer == 0 { head_w + cell * 0.03 } else { head_w }
+                let tip_pad = if layer == 0 { cell * 0.02 } else { 0.0 }
+                let slice_style = ui.canvas.StrokeStyle {
+                    width: h_len / 8.0 + 0.6,
+                    ink: ui.Color.from_rgb(c_rgb, c_alpha)
+                }
+                for k in 0..8 {
+                    let f = (k.to_f32() + 0.5) / 8.0
+                    let dist = h_len * f - tip_pad
+                    let cx = tip.x - u2 * dist
+                    let cy = tip.y - t2 * dist
+                    let hw = h_w * f
+                    ctx.line(ui.canvas.Pt.new(cx - t2 * hw, cy + u2 * hw),
+                        ui.canvas.Pt.new(cx + t2 * hw, cy - u2 * hw), slice_style)
+                }
             }
         }
         v.decorative()
