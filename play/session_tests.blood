@@ -5,7 +5,7 @@ test "only Rook can move Black in computer mode and its reply commits once" {
     assert Game.opening().mode == .Local
     let g = Game.computer_opening()
     assert g.mode == .Computer
-    assert g.level == .Normal
+    assert g.level == .Adaptive
     assert g.human == .White
     let reply = Move { origin: 12, target: 28 }
     assert !g.bot_move(reply, 0.0)

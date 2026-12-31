@@ -137,6 +137,24 @@ export async function createEngine(bytes) {
         maxTextBytes,
       )))
     },
+    setAdaptive(rating) {
+      const value = Number.isFinite(rating) ? Math.max(0, Math.min(1000, Math.round(rating))) : 500
+      return wasm.rook_set_adaptive(game(), value >>> 0) >>> 0
+    },
+    checkBlunder(from, to, promotion = '') {
+      if (!isSquare(from) || !isSquare(to)) return null
+      if (typeof promotion !== 'string' || !/^[a-z]?$/i.test(promotion)) return null
+      const letter = promotion ? promotion.toUpperCase().charCodeAt(0) : 0
+      return JSON.parse(decoder.decode(read(
+        (handle, pointer, size) => wasm.rook_check_blunder(
+          handle, from, to, letter, pointer, size,
+        ),
+        maxTextBytes,
+      )))
+    },
+    hasGuardableBlunder() {
+      return Boolean(wasm.rook_has_guardable_blunder(game()))
+    },
     seek(ply) {
       if (!Number.isInteger(ply) || ply < 0 || ply > 0xffffffff) return false
       return Boolean(wasm.rook_action(game(), 0, ply))

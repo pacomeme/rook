@@ -77,14 +77,23 @@ priv fn drop_piece(mut v: ui.View<Msg>, ply: u64, slot: u64, c: Point, size: f64
 }
 
 fn army(mut v: ui.View<Msg>, b: Board, grid: Grid) {
+    let size = grid.side / 9.0
+    let set = b.preview().set
+    if b.preview_layout is .Some(pl) {
+        for i in 0..64 {
+            if pl.cells[i] is .Some(piece) {
+                let c = piece_center(grid, i)
+                image(mut v, "piece$i", c.x - size / 2.0, c.y - size / 2.0, size, b.images.image(piece, size, set))
+            }
+        }
+        return
+    }
     let lifted: Option<u64> = .None
     let rook: Option<u64> = .None
     let center = Point { x: 0.0, y: 0.0 }
     let lift: f64 = 0.0
     let contact: f64 = 0.0
     let drop: Option<Square> = .None
-    let size = grid.side / 9.0
-    let set = b.preview().set
     let t = b.progress
     let pawn: Option<Piece> = .None
     if b.game.gesture is .Dragging { square, point } {
@@ -92,14 +101,17 @@ fn army(mut v: ui.View<Msg>, b: Board, grid: Grid) {
         center = point
         if !b.reduced && b.display.animate { lift = 1.0 }
         drop = grid.hit(point)
-        if b.display.hints && drop is .Some(target) && b.game.position.allows(square, target) {
-            let c = grid.center(target)
-            let side = grid.side / 8.0
-            let cue = v.style(ui.Style {
-                bg: .Some(ui.Color.from_rgb(LABEL, 0.16)), border: .Some(ui.Color.from_rgb(INK, 1.0)),
-                border_w: (grid.side / 192.0).max(2.0).to_f32()
-            })
-            block(mut v, "drop", c.x - side / 2.0, c.y - side / 2.0, side, side, cue)
+        if b.display.hints && drop is .Some(raw_target) {
+            let target = if b.game.position.castle_target(square, raw_target) is .Some(dest) { dest } else { raw_target }
+            if b.game.position.allows(square, target) {
+                let c = grid.center(target)
+                let side = grid.side / 8.0
+                let cue = v.style(ui.Style {
+                    bg: .Some(ui.Color.from_rgb(LABEL, 0.16)), border: .Some(ui.Color.from_rgb(INK, 1.0)),
+                    border_w: (grid.side / 192.0).max(2.0).to_f32()
+                })
+                block(mut v, "drop", c.x - side / 2.0, c.y - side / 2.0, side, side, cue)
+            }
         }
     } else if b.game.position.last is .Some(m) {
         if t < 1.0 && !b.reduced && b.display.animate {
@@ -263,6 +275,94 @@ fn square_description(game: Game, i: u64) -> str {
     name
 }
 
+priv fn update_banner(mut v: ui.View<Msg>, info: ReleaseInfo, grid: Grid) {
+    let width = std.num.min(grid.side - 24.0, 432.0)
+    let show_summary = width >= 340.0 && !info.summary.is_empty()
+    let height: f64 = if show_summary { 56.0 } else { 44.0 }
+    let x = grid.x + (grid.side - width) * 0.5
+    let y = grid.y + grid.side - height - 10.0
+    let btn_y = (height - 30.0) * 0.5
+    let primary = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(ACCENT, 1.0)),
+        hover_bg: .Some(ui.Color.from_rgb(0xFFC999, 1.0)),
+        color: .Some(ui.Color.from_rgb(INK, 1.0)),
+        radius: 6.0,
+        font: ui.Font.aligned(12.0, ui.FACE_SEMIBOLD, .Center)
+    })
+    let dismiss = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(LABEL, 0.0)),
+        hover_bg: .Some(ui.Color.from_rgb(LABEL, 0.10)),
+        color: .Some(ui.Color.from_rgb(0xBCBFB9, 1.0)),
+        radius: 6.0,
+        font: ui.Font.aligned(15.0, ui.FACE_MEDIUM, .Center)
+    })
+    v.stack("update-banner", at(x, y)) { mut v =>
+        block(mut v, "card", 0.0, 0.0, width, height, panel_style(mut v))
+        label(mut v, "title", 14.0, if show_summary { 10.0 } else { 13.0 },
+            "Rook ${info.version} available", text_style(mut v, 13.0, ui.FACE_SEMIBOLD, LABEL), true)
+        if show_summary {
+            v.stack("summary", at(14.0, 31.0)) { mut v =>
+                v.text_box("line", info.summary, .Fixed { pt: (width - 140.0).to_f32() }, .Hug,
+                    text_style(mut v, 11.0, ui.FACE_MEDIUM, 0xBCBFB9))
+            }
+        }
+        v.stack("download", at(width - 122.0, btn_y)) { mut v =>
+            v.button_box("action", "Download", .Fixed { pt: 82.0 }, .Fixed { pt: 30.0 },
+                primary, .Update { action: .OpenDownload })
+            v.describe_label("Download Rook ${info.version}")
+        }
+        v.stack("dismiss", at(width - 36.0, btn_y)) { mut v =>
+            v.button_box("close", "×", .Fixed { pt: 28.0 }, .Fixed { pt: 30.0 },
+                dismiss, .Update { action: .Dismiss })
+            v.describe_label("Dismiss update notice")
+        }
+    }
+}
+
+priv fn guard_prompt_banner(mut v: ui.View<Msg>, grid: Grid) {
+    let width = std.num.min(grid.side - 24.0, 444.0)
+    let show_summary = width >= 340.0
+    let height: f64 = if show_summary { 56.0 } else { 44.0 }
+    let x = grid.x + (grid.side - width) * 0.5
+    let y = grid.y + grid.side - height - 10.0
+    let btn_y = (height - 30.0) * 0.5
+    let primary = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(ACCENT, 1.0)),
+        hover_bg: .Some(ui.Color.from_rgb(0xFFC999, 1.0)),
+        color: .Some(ui.Color.from_rgb(INK, 1.0)),
+        radius: 6.0,
+        font: ui.Font.aligned(12.0, ui.FACE_SEMIBOLD, .Center)
+    })
+    let dismiss = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(LABEL, 0.0)),
+        hover_bg: .Some(ui.Color.from_rgb(LABEL, 0.10)),
+        color: .Some(ui.Color.from_rgb(0xBCBFB9, 1.0)),
+        radius: 6.0,
+        font: ui.Font.aligned(15.0, ui.FACE_MEDIUM, .Center)
+    })
+    v.stack("guard-prompt", at(x, y)) { mut v =>
+        block(mut v, "card", 0.0, 0.0, width, height, panel_style(mut v))
+        label(mut v, "title", 14.0, if show_summary { 10.0 } else { 13.0 },
+            "Try Blunder guard?", text_style(mut v, 13.0, ui.FACE_SEMIBOLD, LABEL), true)
+        if show_summary {
+            v.stack("summary", at(14.0, 31.0)) { mut v =>
+                v.text_box("line", "Warns before a move hangs a piece or allows mate.", .Fixed { pt: (width - 134.0).to_f32() }, .Hug,
+                    text_style(mut v, 11.0, ui.FACE_MEDIUM, 0xBCBFB9))
+            }
+        }
+        v.stack("enable", at(width - 114.0, btn_y)) { mut v =>
+            v.button_box("action", "Turn on", .Fixed { pt: 74.0 }, .Fixed { pt: 30.0 },
+                primary, .Tool { tool: .EnableGuard })
+            v.describe_label("Turn on Blunder guard")
+        }
+        v.stack("dismiss", at(width - 36.0, btn_y)) { mut v =>
+            v.button_box("close", "×", .Fixed { pt: 28.0 }, .Fixed { pt: 30.0 },
+                dismiss, .Tool { tool: .DismissGuard })
+            v.describe_label("Not now, dismiss Blunder guard suggestion")
+        }
+    }
+}
+
 priv fn paint(mut v: ui.View<Msg>, b: Board, grid: Grid) {
     let prefs = b.preview()
     let palette = prefs.set.palette()
@@ -271,6 +371,8 @@ priv fn paint(mut v: ui.View<Msg>, b: Board, grid: Grid) {
     let s = grid.side / 576.0
     let font = text_style(mut v, (11.0 * s).clamp(8.0, 11.0).to_f32(), ui.FACE_SEMIBOLD, INK)
     let check_corner: Option<Point> = .None
+    let previewing = b.preview_layout.is_some()
+    let shown_last = if previewing { b.preview_last } else { b.game.position.last }
     for screen in 0..64 {
         let i = grid.orient(screen)
         let col = screen % 8
@@ -285,7 +387,7 @@ priv fn paint(mut v: ui.View<Msg>, b: Board, grid: Grid) {
             v.describe_image(square_description(b.game, i))
             if b.game.focus == .Some(i) { v.request_a11y_focus(i + 1) }
         }
-        if b.game.position.last is .Some(m) && (i == m.origin || i == m.target) {
+        if shown_last is .Some(m) && (i == m.origin || i == m.target) {
             let wash = if (col + row) % 2 == 0 {
                 ui.Color.from_rgb(INK, if i == m.origin { 0.12 } else { 0.17 })
             } else {
@@ -293,7 +395,12 @@ priv fn paint(mut v: ui.View<Msg>, b: Board, grid: Grid) {
             }
             block(mut v, "wash$i", x, y, w, h, v.style(ui.Style { bg: .Some(wash) }))
         }
-        if checked_king(b.game.position, i) { check_corner = .Some(Point { x: x + w, y }) }
+        let in_check_here = if b.preview_layout is .Some(pl) {
+            pl.checked(pl.turn) && pl.cells[i] == .Some(Piece { side: pl.turn, kind: .King })
+        } else {
+            checked_king(b.game.position, i)
+        }
+        if in_check_here { check_corner = .Some(Point { x: x + w, y }) }
         if prefs.coordinates && col == 0 {
             label(mut v, "rank$row", x + 4.0 * s, y + 2.0 * s, "${8 - i / 8}", font)
         }
@@ -302,23 +409,39 @@ priv fn paint(mut v: ui.View<Msg>, b: Board, grid: Grid) {
         }
     }
     v.stack("status", at(grid.x, grid.y + grid.side)) { mut v =>
-        if (b.advice.is_some() || b.retry_feedback.is_some()) && b.game.panel == .Closed {
+        if (b.advice.is_some() || b.retry_feedback.is_some() || b.blunder.is_some()) && b.game.panel == .Closed {
             coaching_strip(mut v, b, grid.side)
         } else { strip(mut v, b, grid.side) }
     }
-    let show_advice_marks = b.advice.is_some() && !b.retry_hidden && b.game.panel == .Closed
+    let show_advice_marks = !previewing && b.advice.is_some() && !b.retry_hidden && b.game.panel == .Closed
     if show_advice_marks {
         if b.advice is .Some(a) {
             coaching_source(mut v, grid, a.suggestion.origin)
             coaching_focal(mut v, grid, a.focal)
         }
     }
-    marks(mut v, b.game, grid, prefs.hints)
+    if previewing {
+        if shown_last is .Some(m) {
+            let line_style = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(INK, 1.0)), corners: .Capsule })
+            let dest_c = grid.center(m.target)
+            let line_h = (3.0 * s).max(2.0)
+            block(mut v, "destination", dest_c.x - 12.0 * s, dest_c.y + 32.0 * s - line_h, 24.0 * s, line_h, line_style)
+        }
+    } else {
+        marks(mut v, b.game, grid, prefs.hints)
+    }
     army(mut v, b, grid)
-    if b.game.panel == .Closed && !(b.game.gesture is .Dragging { .. }) {
-        if show_advice_marks {
+    if !previewing && b.game.panel == .Closed && !(b.game.gesture is .Dragging { .. }) {
+        if b.blunder is .Some(bw) {
+            coaching_arrow(mut v, grid, bw.move_played, ACCENT, 0.55, "blunder-try")
+            if bw.refutation is .Some(ref_m) {
+                coaching_arrow(mut v, grid, ref_m, 0xFF9792, 0.88, "refutation-tip")
+            }
+        } else if show_advice_marks {
             if b.advice is .Some(a) {
-                coaching_arrow(mut v, grid, a.suggestion)
+                if !b.hint_nudged || b.analyzing {
+                    coaching_arrow(mut v, grid, a.suggestion)
+                }
                 if a.refutation is .Some(ref_m) {
                     coaching_arrow(mut v, grid, ref_m, 0xFF9792, 0.85, "refutation-tip")
                 }
@@ -336,6 +459,10 @@ priv fn paint(mut v: ui.View<Msg>, b: Board, grid: Grid) {
         let y = grid.y + grid.side - 54.0
         block(mut v, "notice", x, y, 320.0, 42.0, panel_style(mut v))
         label(mut v, "message", x + 12.0, y + 12.0, b.notice, text_style(mut v, 13.0, ui.FACE_MEDIUM, LABEL), true)
+    } else if b.guard_prompt && b.review.is_none() {
+        guard_prompt_banner(mut v, grid)
+    } else if b.update.banner() is .Some(info) {
+        update_banner(mut v, info, grid)
     }
 }
 
@@ -349,6 +476,7 @@ priv fn keys(mut v: ui.View<Msg>, grid: Grid) {
     v.key(.Char { ch: 'm' }, ui.Mods {}, .Choose { command: .More })
     v.key(.Char { ch: 'p' }, ui.Mods {}, .Choose { command: .Options })
     v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .Settings { control: .Open })
+    v.key(.Char { ch: 'u' }, ui.Mods { cmd: true }, .Update { action: .Check })
     v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .Tool { tool: .Undo })
     v.key(.Char { ch: 'o' }, ui.Mods { cmd: true }, .Tool { tool: .ImportPgn })
     v.key(.Char { ch: 's' }, ui.Mods { cmd: true }, .Tool { tool: .ExportPgn })

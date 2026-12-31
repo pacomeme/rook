@@ -358,3 +358,97 @@ test "JumpMoment seeks to a key moment and clears review_pass on live Return" {
     live.update(.Tool { tool: .Return }, mut cmds, 0)
     assert live.review.is_none() && live.review_pass.is_none()
 }
+
+test "2-stage hint nudges first, reveals on second tap or RevealHint, and supports PlayHint" {
+    let b = bot_board(true)
+    let cmds = ui.Cmds.new<Msg>()
+    b.update(.Tool { tool: .Hint }, mut cmds, 0)
+    assert b.advice.is_some() && b.hint_nudged && !b.analyzing
+    // PlayHint is ignored while still in Stage-1 nudge.
+    b.update(.Tool { tool: .PlayHint }, mut cmds, 0)
+    assert b.game.position.ply == 0 && b.hint_nudged
+
+    // Pressing Hint a second time reveals Stage 2.
+    b.update(.Tool { tool: .Hint }, mut cmds, 0)
+    assert b.advice.is_some() && !b.hint_nudged
+
+    // PlayHint commits the suggested move cleanly and schedules Rook's reply.
+    b.update(.Tool { tool: .PlayHint }, mut cmds, 0)
+    assert b.game.position.ply == 1 && b.advice.is_none() && !b.hint_nudged
+    assert b.search.is_some()
+
+    // RevealHint also advances from Stage 1 to Stage 2.
+    let b2 = bot_board(true)
+    b2.update(.Tool { tool: .Hint }, mut cmds, 0)
+    assert b2.hint_nudged
+    b2.update(.Tool { tool: .RevealHint }, mut cmds, 0)
+    assert !b2.hint_nudged && b2.advice.is_some()
+}
+
+test "guided story navigates across multiple moments and previews tactical lines safely" {
+    let b = bot_board(true)
+    let cmds = ui.Cmds.new<Msg>()
+    let pgn = "1. e4 e5 2. Qh5 a6 3. a3 d6 4. Nc3 Nf6 5. Qh4 Be7 6. d3 O-O 7. Qh5 Nxh5 *"
+    assert b.load_document(pgn, false)
+    let original = b.game.record()
+    b.update(.Tool { tool: .Review }, mut cmds, 0)
+    for _ in 0..32 {
+        let next_tick: Option<Msg> = .None
+        while cmds.pop() is .Some(eff) {
+            if eff is .After { msg: .ReviewTick { .. }, .. } {
+                let .After { msg, .. } = eff else { assert false; return }
+                next_tick = .Some(msg)
+            }
+        }
+        let .Some(tick) = next_tick else { break }
+        b.update(tick, mut cmds, 0)
+    }
+    let count = b.story_count()
+    assert count >= 2
+
+    // Analyze opens the guided story.
+    b.update(.Tool { tool: .Analyze }, mut cmds, 0)
+    assert b.story_index.is_some()
+    let first_idx = b.story_index ?? 99
+    assert first_idx < count
+    let first_ply = b.game.position.ply
+
+    // Navigate to another moment and back.
+    if first_idx + 1 < count {
+        b.update(.Tool { tool: .NextMoment }, mut cmds, 0)
+        assert b.story_index == .Some(first_idx + 1)
+        assert b.game.position.ply != first_ply
+        b.update(.Tool { tool: .PrevMoment }, mut cmds, 0)
+        assert b.story_index == .Some(first_idx)
+        assert b.game.position.ply == first_ply
+    }
+
+    // Reveal the moment and preview its line without mutating the underlying position.
+    b.update(.Tool { tool: .RevealIdea }, mut cmds, 0)
+    assert !b.retry_hidden && b.advice.is_some()
+    let ply_before_preview = b.game.position.ply
+    let line_len = b.preview_source_moves().len()
+    if line_len >= 1 {
+        b.update(.Tool { tool: .PreviewLine }, mut cmds, 0)
+        assert b.preview_layout.is_some()
+        assert b.game.position.ply == ply_before_preview
+        // Step through all PreviewStep ticks until it resets cleanly.
+        for _ in 0..8 {
+            let next_step: Option<Msg> = .None
+            while cmds.pop() is .Some(eff) {
+                if eff is .After { msg: .PreviewStep { .. }, .. } {
+                    let .After { msg, .. } = eff else { assert false; return }
+                    next_step = .Some(msg)
+                }
+            }
+            let .Some(step_msg) = next_step else { break }
+            b.update(step_msg, mut cmds, 0)
+        }
+        assert b.preview_layout.is_none()
+        assert b.game.position.ply == ply_before_preview
+    }
+
+    // Return restores the original game completely untouched.
+    b.update(.Tool { tool: .Return }, mut cmds, 0)
+    assert b.game.record() == original && b.review.is_none()
+}

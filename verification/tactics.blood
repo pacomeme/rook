@@ -25,7 +25,13 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow } {
             let budget = std.num.parse_u64(fields[3])?
             let seed = std.num.parse_u64(fields[4])?
             for level in [rook.Level.Easy, rook.Level.Normal, rook.Level.Hard] {
-                let name = match level { .Easy => "easy", .Normal => "normal", .Hard => "hard" }
+                let name = match level {
+                    .Beginner => "beginner"
+                    .Easy => "easy"
+                    .Normal => "normal"
+                    .Hard => "hard"
+                    .Adaptive => "adaptive"
+                }
                 let started = std.perf.now_ns()
                 let s = rook.Search.start_varied(p, level, if budget == 0 { started } else { std.u64.MAX }, seed)
                 if budget == 0 {

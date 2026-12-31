@@ -12,29 +12,73 @@ priv fn strip_style(mut v: ui.View<Msg>, active: bool) -> ui.StyleId {
     })
 }
 
-priv fn mode_button(mut v: ui.View<Msg>, b: Board, w: f64, seat: Side, mat_text: str = "") -> f64 {
+priv const CAPTURE_KINDS: [Kind; 5] = [.Queen, .Rook, .Bishop, .Knight, .Pawn]
+
+priv fn captured_width(counts: [u8; 5]) -> f64 {
+    let total: f64 = 0.0
+    let first = true
+    for i in 0..5 {
+        let n = counts[i].to_u64()
+        if n == 0 { continue }
+        if !first { total += 3.0 }
+        total += 13.0 + (n - 1).to_f64() * 7.0
+        first = false
+    }
+    total
+}
+
+priv fn draw_captured(mut v: ui.View<Msg>, b: Board, key: str, x: f64, y: f64, counts: [u8; 5], piece_side: Side) {
+    let set = b.preview().set
+    let cursor = x
+    let first = true
+    let idx: u64 = 0
+    for k in 0..5 {
+        let n = counts[k].to_u64()
+        if n == 0 { continue }
+        if !first { cursor += 3.0 }
+        first = false
+        let icon = b.images.image(Piece { side: piece_side, kind: CAPTURE_KINDS[k] }, 13.0, set)
+        for j in 0..n {
+            image(mut v, "$key$idx", cursor, y, 13.0, icon)
+            cursor += if j + 1 < n { 7.0 } else { 13.0 }
+            idx += 1
+        }
+    }
+}
+
+priv fn mode_button(mut v: ui.View<Msg>, b: Board, w: f64, seat: Side, mat_text: str = "",
+    captured: [u8; 5] = [0; 5], show_caps: bool = false) -> f64 {
     let title = if b.game.mode == .Local { b.game.mode_label() } else { "Rook · ${b.game.level.label()}" }
     let compact = w < 400.0
     let caption = if compact && b.game.position.ply > 0 {
         if b.game.mode == .Computer { b.game.level.label() } else { "Local" }
     } else { title.clone() }
     let font = ui.Font.sized(if compact { 13.0 } else { 14.0 }, ui.FACE_SEMIBOLD)
-    let width = 60.0 + v.measure_text(caption, font).to_f64().ceil()
+    let cap_w = if show_caps { captured_width(captured) } else { 0.0 }
+    let has_mat = !mat_text.is_empty()
+    let mat_w = if has_mat { v.measure_text(mat_text, ui.Font.sized(11.0, ui.FACE_MONO)).to_f64().ceil() } else { 0.0 }
+    let sub_w = cap_w + (if cap_w > 0.0 && has_mat { 4.0 } else { 0.0 }) + mat_w
+    let text_w = std.num.max(v.measure_text(caption, font).to_f64().ceil(), sub_w)
+    let width = 60.0 + text_w
     let x = w - width - 6.0
     let rook = if seat == .White { b.images.white } else { b.images.black }
     let active = b.game.panel == .Options
     let available = active || b.game.panel == .Closed || b.game.panel == .More
-    let has_mat = !mat_text.is_empty()
+    let has_sub = has_mat || cap_w > 0.0
     v.stack("mode", at(x, 4.0)) { mut v =>
         if available {
             v.button_box("options", "", .Fixed { pt: width.to_f32() }, .Fixed { pt: 40.0 }, strip_style(mut v, active),
                 .Choose { command: if active { .Cancel } else { .Options } })
         }
         v.describe_label(if has_mat { "Play options: $title, ${seat.name()}, $mat_text" } else { "Play options: $title, ${seat.name()}" })
-        label(mut v, "value", 8.0, if has_mat { 5.0 } else { 11.0 }, caption, v.style(ui.Style { font, color: .Some(ui.Color.from_rgb(LABEL, 1.0)) }))
+        label(mut v, "value", 8.0, if has_sub { 5.0 } else { 11.0 }, caption, v.style(ui.Style { font, color: .Some(ui.Color.from_rgb(LABEL, 1.0)) }))
         v.decorative()
+        if cap_w > 0.0 {
+            draw_captured(mut v, b, "rcap", 8.0, 23.0, captured, seat.other())
+        }
         if has_mat {
-            label(mut v, "mat-right", 8.0, 23.0, mat_text, text_style(mut v, 11.0, ui.FACE_MONO, CONTROL_MUTED))
+            let mat_x = 8.0 + (if cap_w > 0.0 { cap_w + 4.0 } else { 0.0 })
+            label(mut v, "mat-right", mat_x, 23.0, mat_text, text_style(mut v, 11.0, ui.FACE_MONO, CONTROL_MUTED))
         }
         if available { image(mut v, "arrow", width - 49.0, 13.0, 14.0, b.images.chevron) }
         image(mut v, "seat", width - 30.0, 8.0, 24.0, rook)
@@ -115,8 +159,18 @@ priv fn result_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
     let new_width: f64 = if compact { 82.0 } else { 100.0 }
     let new_x = w - rematch_width - new_width - 16.0
     study_button(mut v, "review", 6.0, 55.0, 62.0, "Review", .Review)
-    if b.insight is .Some(a) {
+    let moment_count = b.story_count()
+    if moment_count >= 2 {
+        let explore = if compact { "Explore $moment_count" } else { "Explore $moment_count moments" }
+        study_button(mut v, "explore", 72.0, 55.0, (new_x - 76.0).min(176.0), explore, .Analyze, 0, false,
+            "Explore $moment_count key moments")
+    } else if b.insight is .Some(a) {
         let number = p.scoresheet[a.ply].split(".")[0]
+        let explore = if compact { "Explore $number" } else { "Explore move $number" }
+        study_button(mut v, "explore", 72.0, 55.0, (new_x - 76.0).min(150.0), explore, .Analyze)
+    } else if moment_count == 1 {
+        let moments = b.story_moments()
+        let number = if moments[0].ply < p.scoresheet.len() { p.scoresheet[moments[0].ply].split(".")[0] } else { "${moments[0].ply / 2 + 1}" }
         let explore = if compact { "Explore $number" } else { "Explore move $number" }
         study_button(mut v, "explore", 72.0, 55.0, (new_x - 76.0).min(150.0), explore, .Analyze)
     }
@@ -139,29 +193,43 @@ fn strip(mut v: ui.View<Msg>, board: Board, w: f64) {
     let offered = board.game.mode == .Local && p.offered
     let status = board.game.status()
     let mat = material_imbalance(p.layout)
+    let (by_white, by_black) = captured_pieces(p.layout)
+    let left_caps = if left == .White { by_white } else { by_black }
+    let right_caps = if left == .White { by_black } else { by_white }
+    let show_caps = w >= 460.0
+    let left_cap_w = if show_caps && !offered { captured_width(left_caps) } else { 0.0 }
     let left_adv = mat != 0 && ((mat > 0) == (left == .White))
     let right_adv = mat != 0 && !left_adv
     let mat_text = if mat > 0 { "+$mat" } else if mat < 0 { "+${-mat}" } else { "" }
-    let has_left_sub = offered || left_adv
+    let has_left_sub = offered || left_adv || left_cap_w > 0.0
     label(mut v, "side", 44.0, if has_left_sub { 7.0 } else { 15.0 }, status, style, true)
     if offered {
         label(mut v, "offer", 44.0, 26.0, "Draw offered", text_style(mut v, 11.0, ui.FACE_MEDIUM, ACCENT), true)
     }
+    if left_cap_w > 0.0 {
+        draw_captured(mut v, board, "lcap", 44.0, 26.0, left_caps, left.other())
+    }
     if left_adv {
         let mat_x = if offered {
             44.0 + v.measure_text("Draw offered", ui.Font.sized(11.0, ui.FACE_MEDIUM)).to_f64().ceil() + 8.0
+        } else if left_cap_w > 0.0 {
+            44.0 + left_cap_w + 4.0
         } else { 44.0 }
         label(mut v, "mat-left", mat_x, 26.0, mat_text, text_style(mut v, 11.0, ui.FACE_MONO, CONTROL_MUTED))
     }
-    let end = mode_button(mut v, board, w, left.other(), if right_adv { mat_text.clone() } else { "" })
+    let end = mode_button(mut v, board, w, left.other(), if right_adv { mat_text.clone() } else { "" }, right_caps, show_caps)
     let status_w = v.measure_text(status, ui.Font.sized(size, ui.FACE_SEMIBOLD)).to_f64().ceil()
+    let mat_w = if left_adv { v.measure_text(mat_text, ui.Font.sized(11.0, ui.FACE_MONO)).to_f64().ceil() } else { 0.0 }
     let sub_w: f64 = if offered && left_adv {
-        v.measure_text("Draw offered", ui.Font.sized(11.0, ui.FACE_MEDIUM)).to_f64().ceil() + 8.0 +
-            v.measure_text(mat_text, ui.Font.sized(11.0, ui.FACE_MONO)).to_f64().ceil()
+        v.measure_text("Draw offered", ui.Font.sized(11.0, ui.FACE_MEDIUM)).to_f64().ceil() + 8.0 + mat_w
     } else if offered {
         v.measure_text("Draw offered", ui.Font.sized(11.0, ui.FACE_MEDIUM)).to_f64().ceil()
+    } else if left_cap_w > 0.0 && left_adv {
+        left_cap_w + 4.0 + mat_w
+    } else if left_cap_w > 0.0 {
+        left_cap_w
     } else if left_adv {
-        v.measure_text(mat_text, ui.Font.sized(11.0, ui.FACE_MONO)).to_f64().ceil()
+        mat_w
     } else { 0.0 }
     let start = 48.0 + std.num.max(status_w, sub_w)
     notation_button(mut v, board, w, start, end)
@@ -256,8 +324,8 @@ fn panel_style(mut v: ui.View<Msg>) -> ui.StyleId {
 }
 
 priv fn segment(mut v: ui.View<Msg>, key: str, x: f64, y: f64, width: f64, title: str, command: Command,
-    selected: bool, focus: u64, icons: [ui.ImageId] = [], tile: u32 = 0) {
-    let font = ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+    selected: bool, focus: u64, icons: [ui.ImageId] = [], tile: u32 = 0, height: f64 = 34.0, font_size: f32 = 13.0) {
+    let font = ui.Font.sized(font_size, ui.FACE_SEMIBOLD)
     let color = if selected { LABEL } else { CONTROL_MUTED }
     let style = v.style(ui.Style {
         bg: .Some(ui.Color.from_rgb(if selected { PANEL_HOVER } else { 0x1D201F }, 1.0)),
@@ -267,64 +335,97 @@ priv fn segment(mut v: ui.View<Msg>, key: str, x: f64, y: f64, width: f64, title
     })
     let space: f64 = if icons.len() == 2 { 30.0 } else if icons.len() == 1 { 29.0 } else { 0.0 }
     let inset = ((width - space - v.measure_text(title, font).to_f64()) / 2.0).round()
+    let text_y = (height - font_size.to_f64() - 4.0) / 2.0
     v.stack(key, at(x, y)) { mut v =>
-        v.button_box("select", "", .Fixed { pt: width.to_f32() }, .Fixed { pt: 34.0 }, style, .Choose { command })
-        v.describe_label(if command is .ChooseComputer { .. } && key != "rook" {
-            "$title. While playing Rook, change difficulty anytime; the position stays."
+        v.button_box("select", "", .Fixed { pt: width.to_f32() }, .Fixed { pt: height.to_f32() }, style, .Choose { command })
+        v.describe_label(if command is .ChooseComputer { level } && key != "rook" {
+            if level == .Adaptive {
+                "Adaptive: matches your play after each game. Change anytime; the position stays."
+            } else {
+                "$title. While playing Rook, change difficulty anytime; the position stays."
+            }
+        } else if command is .ChooseStyle { style } {
+            "Style: $title — ${style.summary()} Change anytime; the position stays."
         } else { title })
         if command != .ChooseRandom { v.describe_radio(selected) }
         if focus > 0 { v.request_a11y_focus(focus) }
         for i in 0..icons.len() {
             if icons.len() == 2 {
-                image(mut v, "piece$i", inset + i.to_f64() * 9.0, 8.0, 18.0, icons[i])
+                image(mut v, "piece$i", inset + i.to_f64() * 9.0, (height - 18.0) / 2.0, 18.0, icons[i])
             } else {
                 let chip = v.style(ui.Style { radius: 4.0, bg: .Some(ui.Color.from_rgb(tile, 1.0)) })
-                block(mut v, "tile", inset, 5.0, 24.0, 24.0, chip)
-                image(mut v, "piece", inset, 5.0, 24.0, icons[i])
+                block(mut v, "tile", inset, (height - 24.0) / 2.0, 24.0, 24.0, chip)
+                image(mut v, "piece", inset, (height - 24.0) / 2.0, 24.0, icons[i])
             }
         }
-        label(mut v, "title", inset + space, 8.0, title, text_style(mut v, 13.0, ui.FACE_SEMIBOLD, color))
+        label(mut v, "title", inset + space, text_y, title, text_style(mut v, font_size, ui.FACE_SEMIBOLD, color))
         v.decorative()
     }
 }
 
 priv fn opponent_panel(mut v: ui.View<Msg>, b: Board, grid: Grid, choices: [Command]) {
+    let panel_h: f64 = 338.0
     let x = grid.x + grid.side - 332.0
-    let y = grid.y + grid.side - 296.0
+    let y = grid.y + grid.side - panel_h - 8.0
     let computer = b.game.mode == .Computer
-    let track = v.style(ui.Style { radius: 9.0, bg: .Some(ui.Color.from_rgb(0x1D201F, 1.0)) })
-    let headings = ["Opponent", "Difficulty", "Play as"]
+    let track = v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.from_rgb(0x1D201F, 1.0)) })
+    let diff_note = if computer && b.game.level == .Adaptive {
+        "Adapts after each game; change anytime."
+    } else {
+        "Change difficulty or style anytime; your position stays."
+    }
     v.stack("opponent", at(x, y)) { mut v =>
-        block(mut v, "panel", 0.0, 0.0, 320.0, 288.0, panel_style(mut v))
-        for i in 0..headings.len() {
-            let top = 12.0 + i.to_f64() * 74.0
-            let heading_y = if i == 2 { top + 4.0 } else { top }
-            label(mut v, "section$i", 16.0, heading_y, headings[i], text_style(mut v, 13.0, ui.FACE_SEMIBOLD, LABEL))
-            block(mut v, "track$i", 13.0, top + 20.0, 294.0, 40.0, track)
-        }
-        label(mut v, "difficulty-note", 16.0, 148.0, "Change during play; your position stays.",
-            text_style(mut v, 11.0, ui.FACE_MEDIUM, CONTROL_MUTED))
+        block(mut v, "panel", 0.0, 0.0, 320.0, panel_h, panel_style(mut v))
+        // Opponent
+        label(mut v, "section0", 16.0, 8.0, "Opponent", text_style(mut v, 12.0, ui.FACE_SEMIBOLD, LABEL))
+        block(mut v, "track0", 13.0, 24.0, 294.0, 32.0, track)
+        // Difficulty (Row 1: promoted Adaptive, Row 2: Beginner/Easy/Normal/Hard)
+        label(mut v, "section1", 16.0, 61.0, "Difficulty", text_style(mut v, 12.0, ui.FACE_SEMIBOLD, LABEL))
+        block(mut v, "track1", 13.0, 77.0, 294.0, 58.0, track)
+        label(mut v, "difficulty-note", 16.0, 138.0, diff_note,
+            text_style(mut v, 10.5, ui.FACE_MEDIUM, CONTROL_MUTED))
+        // Style (4 segments + short flavor text for the selected style)
+        label(mut v, "section2", 16.0, 156.0, "Style", text_style(mut v, 12.0, ui.FACE_SEMIBOLD, LABEL))
+        block(mut v, "track2", 13.0, 172.0, 294.0, 32.0, track)
+        label(mut v, "style-note", 16.0, 207.0, b.game.style.summary(),
+            text_style(mut v, 10.5, ui.FACE_MEDIUM, CONTROL_MUTED))
+        // Play as
+        label(mut v, "section3", 16.0, 225.0, "Play as", text_style(mut v, 12.0, ui.FACE_SEMIBOLD, LABEL))
+        block(mut v, "track3", 13.0, 241.0, 294.0, 36.0, track)
         // Rook is a shortcut to the current difficulty in the keyboard choices.
-        segment(mut v, "rook", 16.0, 35.0, 144.0, "Rook", .ChooseComputer { level: b.game.level }, computer, 0)
+        segment(mut v, "rook", 16.0, 26.0, 144.0, "Rook", .ChooseComputer { level: b.game.level }, computer, 0, [], 0, 28.0, 12.5)
+        let style_idx: u64 = 0
         for i in 0..choices.len() {
             let c = choices[i]
             let focus = if b.game.cursor == i { b.game.panel_focus } else { 0 }
             match c {
-                .ChooseLocal => segment(mut v, "local", 160.0, 35.0, 144.0, "Two players", c, !computer, focus)
+                .ChooseLocal => segment(mut v, "local", 160.0, 26.0, 144.0, "Two players", c, !computer, focus, [], 0, 28.0, 12.5)
                 .ChooseComputer { level } => {
-                    let left = 16.0 + (i - 1).to_f64() * 96.0
-                    segment(mut v, "level$i", left, 109.0, 96.0, level.label(), c, computer && level == b.game.level, focus)
+                    let lvl_i = i - 1
+                    if lvl_i == 0 {
+                        segment(mut v, "level$i", 16.0, 79.0, 288.0, "Adaptive  ·  Matches your play", c,
+                            computer && level == b.game.level, focus, [], 0, 26.0, 12.0)
+                    } else {
+                        let lx = 16.0 + (lvl_i - 1).to_f64() * 72.0
+                        segment(mut v, "level$i", lx, 107.0, 72.0, level.label(), c,
+                            computer && level == b.game.level, focus, [], 0, 26.0, 11.5)
+                    }
+                }
+                .ChooseStyle { style } => {
+                    let sx = 16.0 + style_idx.to_f64() * 72.0
+                    style_idx += 1
+                    segment(mut v, "style$i", sx, 174.0, 72.0, style.label(), c, computer && style == b.game.style, focus, [], 0, 28.0, 11.5)
                 }
                 .ChooseSide { side } => {
                     let white = side == .White
                     let set = b.display.set
                     let icon = b.images.image(Piece { side, kind: .Rook }, 24.0, set)
-                    segment(mut v, "side$i", if white { 16.0 } else { 208.0 }, 183.0, 96.0,
+                    segment(mut v, "side$i", if white { 16.0 } else { 208.0 }, 243.0, 96.0,
                         side.name(), c, computer && side == b.game.human, focus, [icon],
-                        if white { set.palette().dark } else { set.palette().light })
+                        if white { set.palette().dark } else { set.palette().light }, 32.0, 12.5)
                 }
-                .ChooseRandom => segment(mut v, "random", 112.0, 183.0, 96.0, "Random", c, false, focus, [b.images.white, b.images.black])
-                .New => command_button(mut v, "new", 16.0, 238.0, 288.0, "New game", c, true, focus, true)
+                .ChooseRandom => segment(mut v, "random", 112.0, 243.0, 96.0, "Random", c, false, focus, [b.images.white, b.images.black], 0, 32.0, 12.5)
+                .New => command_button(mut v, "new", 16.0, 290.0, 288.0, "New game", c, true, focus, true)
                 .More | .Continue | .Options | .ConfirmMode | .Restart | .Cancel | .Resign | .ConfirmResign |
                 .Offer | .Accept | .Decline | .Claim { .. } | .Promote { .. } => { assert false }
             }

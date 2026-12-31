@@ -237,3 +237,47 @@ test "native Black-seat start and resume schedule one fresh computer reply" {
         assert cmds.is_empty()
     }
 }
+
+test "display save v4 persists sounds, blunder guard, prompt flag, and adaptive rating while reading v1-v3" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("rook-display-v4")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let slot = SaveSlot.in_directory(temp.path())
+        let prefs = Display {
+            set: .Atelier,
+            coordinates: false,
+            hints: true,
+            animate: false,
+            sounds: false,
+            blunder_guard: true,
+            blunder_prompted: true,
+            adaptive: 735
+        }
+        slot.store_display(prefs)?
+        assert slot.load_display() == prefs
+
+        let dismissed = Display { blunder_guard: false, blunder_prompted: true, adaptive: 420 }
+        slot.store_display(dismissed)?
+        assert slot.load_display() == dismissed
+
+        // Backward compatibility with v3 (9 bytes)
+        let v3: [u8; 9] = [3, 2, 1, 1, 1, 1, 0, 0x2c, 0x01]
+        std.sys.Fs.write_atomic(std.path.join_in(std.path.host_flavor(), slot.directory, "display.save"), v3)?
+        let loaded_v3 = slot.load_display()
+        assert loaded_v3.set == .Atelier
+        assert !loaded_v3.blunder_guard
+        assert !loaded_v3.blunder_prompted
+        assert loaded_v3.adaptive == 300
+
+        // Backward compatibility with v2 (6 bytes)
+        let v2: [u8; 6] = [2, 1, 1, 0, 1, 0]
+        std.sys.Fs.write_atomic(std.path.join_in(std.path.host_flavor(), slot.directory, "display.save"), v2)?
+        let loaded_v2 = slot.load_display()
+        assert loaded_v2.set == .Prism
+        assert !loaded_v2.hints
+        assert !loaded_v2.sounds
+        assert !loaded_v2.blunder_guard
+        assert !loaded_v2.blunder_prompted
+        assert loaded_v2.adaptive == ADAPTIVE_DEFAULT
+    }
+}

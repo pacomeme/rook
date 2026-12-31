@@ -88,6 +88,13 @@ class PackageTests(unittest.TestCase):
         ):
             with self.subTest(manifest=manifest), self.assertRaises(PackageError):
                 package_version(manifest)
+        update_src = (PACKAGING.parent / "native" / "update.blood").read_text(
+            encoding="utf-8"
+        )
+        expected = package_version(
+            (PACKAGING.parent / "package.blood").read_text(encoding="utf-8")
+        )
+        self.assertIn(f'const ROOK_VERSION: str = "{expected}"', update_src)
 
     def test_host_artifacts_follow_the_release_catalog_order(self):
         catalog = json.loads((PACKAGING / "artifacts.json").read_text(encoding="utf-8"))

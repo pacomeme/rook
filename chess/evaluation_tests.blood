@@ -207,3 +207,24 @@ test "win probability curve, material imbalance, and search personalities" {
     let eg_fb = FastBoard.from_layout(diagram("4k3/8/8/8/8/8/8/4K3", .White))
     assert eg_fb.evaluate_search(Personality.balanced()) == 8
 }
+
+test "captured_pieces tracks missing pieces in display order without underflow" {
+    let (w0, b0) = captured_pieces(Layout.opening())
+    assert w0 == [0u8, 0, 0, 0, 0]
+    assert b0 == [0u8, 0, 0, 0, 0]
+
+    let p = Position.opening()
+    // 1. e4 d5 2. exd5 Qxd5
+    for pair in [(52u64, 36u64), (11, 27), (36, 27), (3, 27)] {
+        assert p.play(pair.0, pair.1)
+    }
+    let (w1, b1) = captured_pieces(p.layout)
+    assert w1 == [0u8, 0, 0, 0, 1]
+    assert b1 == [0u8, 0, 0, 0, 1]
+
+    // Custom FEN with two white queens never underflows black's capture count.
+    let .Some(extra) = Position.from_fen("4k3/8/8/8/8/8/QQ6/4K3 w - - 0 1") else { assert false; return }
+    let (w2, b2) = captured_pieces(extra.layout)
+    assert w2 == [1u8, 2, 2, 2, 8]
+    assert b2 == [0u8, 2, 2, 2, 8]
+}

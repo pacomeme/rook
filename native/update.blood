@@ -1,0 +1,762 @@
+namespace rook
+
+// Release update recommendation checker against GitHub Releases' manifest.json.
+// Pure parsing and state transitions live here; native shims own HTTPS and browser launch.
+const ROOK_VERSION: str = "0.5.0"
+const UPDATE_MANIFEST_URL: str = "https://github.com/pacomeme/rook/releases/latest/download/manifest.json"
+const UPDATE_RELEASE_BASE: str = "https://github.com/pacomeme/rook/releases/tag/v"
+const UPDATE_CHECK_INTERVAL_S: u64 = 86400
+const UPDATE_RETRY_INTERVAL_S: u64 = 3600
+const UPDATE_POLL_MAX_BYTES: u64 = 70000
+const UPDATE_SAVE_MAX_BYTES: u64 = 4096
+
+extern service Updater {
+    fn disabled_by_policy() -> bool = "rook_update_disabled"
+    fn start_check(host: u64, url: [u8], ua: [u8], etag: [u8]) -> bool = "rook_update_start"
+    fn poll_result(mut out: [u8]) -> i64 = "rook_update_poll"
+    fn open_url(url: [u8]) -> bool = "rook_update_open_url"
+}
+
+@derive(Copy, Eq)
+enum UpdateAction {
+    Check
+    OpenDownload
+    Dismiss
+    ToggleAuto
+}
+
+@derive(Copy, Eq)
+struct SemVer {
+    major: u64
+    minor: u64
+    patch: u64
+}
+
+@derive(Eq)
+struct ReleaseInfo {
+    version: str
+    summary: str
+    url: str
+}
+
+@derive(Eq)
+enum UpdateStatus {
+    Disabled
+    Idle
+    Checking
+    UpToDate
+    Available { version: str, summary: str, url: str }
+    Failed { message: str }
+}
+
+@derive(Eq)
+struct UpdatePrefs {
+    automatic: bool = true
+    last_checked_s: u64 = 0
+    etag: str = ""
+    dismissed: str = ""
+    cached_version: str = ""
+    cached_summary: str = ""
+    cached_url: str = ""
+}
+
+struct UpdateState {
+    prefs: UpdatePrefs = UpdatePrefs {}
+    policy_disabled: bool = false
+    status: UpdateStatus = .Idle
+    asked: bool = false
+    dirty: bool = false
+}
+
+// Match web/downloads.mjs: strict major.minor.patch without leading zeros.
+priv fn parse_version_part(part: str) -> Option<u64> {
+    if part.is_empty() || part.len() > 9 { return .None }
+    let bytes = std.bytes.of_str(part)
+    let view = bytes.view_of()
+    if view.len() > 1 && view[0] == 48 { return .None }
+    for b in view {
+        if b < 48 || b > 57 { return .None }
+    }
+    let value = std.num.parse_u64(part) catch {
+        std.Malformed { .. } => return .None
+        std.Overflow { .. } => return .None
+    }
+    .Some(value)
+}
+
+fn parse_semver(text: str) -> Option<SemVer> {
+    let parts = text.split(".")
+    if parts.len() != 3 { return .None }
+    let .Some(major) = parse_version_part(parts[0]) else { return .None }
+    let .Some(minor) = parse_version_part(parts[1]) else { return .None }
+    let .Some(patch) = parse_version_part(parts[2]) else { return .None }
+    .Some(SemVer { major, minor, patch })
+}
+
+fn semver_newer(candidate: SemVer, current: SemVer) -> bool {
+    if candidate.major != current.major { return candidate.major > current.major }
+    if candidate.minor != current.minor { return candidate.minor > current.minor }
+    candidate.patch > current.patch
+}
+
+priv fn release_page_url(version: str) -> str {
+    "${UPDATE_RELEASE_BASE}$version"
+}
+
+@derive(Copy, Eq)
+enum UpdatePlatform {
+    MacOs
+    Windows
+    Linux
+    Wasm
+}
+
+priv fn current_update_platform() -> UpdatePlatform {
+    match std.os.target() {
+        .MacOs => .MacOs
+        .Windows => .Windows
+        .Linux => .Linux
+        .Wasm => .Wasm
+    }
+}
+
+priv fn update_user_agent(platform: UpdatePlatform) -> str {
+    let os = match platform {
+        .MacOs => "macOS"
+        .Windows => "Windows"
+        .Linux => "Linux"
+        .Wasm => "Web"
+    }
+    "Rook/${ROOK_VERSION} ($os)"
+}
+
+fn update_feed_url() -> str needs { std.sys.Env } {
+    let custom = std.sys.Env.var("ROOK_UPDATE_URL") ?? ""
+    if is_allowed_feed_url(custom, true) { return custom }
+    UPDATE_MANIFEST_URL
+}
+
+fn is_allowed_feed_url(url: str, allow_loopback: bool) -> bool {
+    if url.is_empty() || url.len() > 2048 { return false }
+    let bytes = std.bytes.of_str(url)
+    for b in bytes.view_of() {
+        if b <= 32 || b == 127 { return false }
+    }
+    if url.starts_with("https://") && url.len() > 8 { return true }
+    if allow_loopback && (url.starts_with("http://127.0.0.1:") || url.starts_with("http://127.0.0.1/") ||
+        url.starts_with("http://localhost:") || url.starts_with("http://localhost/")) {
+        return true
+    }
+    false
+}
+
+priv fn json_is_ws(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+priv fn json_skip_ws(data: [u8], start: u64) -> u64 {
+    let i = start
+    while i < data.len() && json_is_ws(data[i]) { i += 1 }
+    i
+}
+
+priv fn json_hex_digit(b: u8) -> Option<u32> {
+    if b >= 48 && b <= 57 { return .Some((b - 48).to_u32()) }
+    if b >= 97 && b <= 102 { return .Some((b - 87).to_u32()) }
+    if b >= 65 && b <= 70 { return .Some((b - 55).to_u32()) }
+    .None
+}
+
+priv fn json_push_utf8(mut out: std.bytes.Bytes, cp: u32) {
+    if cp < 128 {
+        out.push_byte(cp.to_u8())
+    } else if cp < 2048 {
+        out.push_byte((192 + (cp / 64)).to_u8())
+        out.push_byte((128 + (cp % 64)).to_u8())
+    } else if cp < 65536 {
+        out.push_byte((224 + (cp / 4096)).to_u8())
+        out.push_byte((128 + ((cp / 64) % 64)).to_u8())
+        out.push_byte((128 + (cp % 64)).to_u8())
+    } else if cp <= 1114111 {
+        out.push_byte((240 + (cp / 262144)).to_u8())
+        out.push_byte((128 + ((cp / 4096) % 64)).to_u8())
+        out.push_byte((128 + ((cp / 64) % 64)).to_u8())
+        out.push_byte((128 + (cp % 64)).to_u8())
+    }
+}
+
+// Parse a JSON string starting at an opening `"` and return (decoded, next_index).
+priv fn json_read_string(data: [u8], start: u64) -> Option<(str, u64)> {
+    if start >= data.len() || data[start] != 34 { return .None }
+    let i = start + 1
+    let out = std.bytes.Bytes.new()
+    while i < data.len() {
+        let b = data[i]
+        if b == 34 {
+            let text = std.text.from_utf8_slice(out.view_of()) catch {
+                std.Malformed { .. } => return .None
+            }
+            return .Some((move text, i + 1))
+        }
+        if b < 32 { return .None }
+        if b != 92 {
+            out.push_byte(b)
+            i += 1
+            continue
+        }
+        i += 1
+        if i >= data.len() { return .None }
+        let esc = data[i]
+        i += 1
+        if esc == 34 || esc == 92 || esc == 47 { out.push_byte(esc) }
+        else if esc == 98 { out.push_byte(8) }
+        else if esc == 102 { out.push_byte(12) }
+        else if esc == 110 { out.push_byte(10) }
+        else if esc == 114 { out.push_byte(13) }
+        else if esc == 116 { out.push_byte(9) }
+        else if esc == 117 {
+            if i + 4 > data.len() { return .None }
+            let .Some(h0) = json_hex_digit(data[i]) else { return .None }
+            let .Some(h1) = json_hex_digit(data[i + 1]) else { return .None }
+            let .Some(h2) = json_hex_digit(data[i + 2]) else { return .None }
+            let .Some(h3) = json_hex_digit(data[i + 3]) else { return .None }
+            let cp = h0 * 4096 + h1 * 256 + h2 * 16 + h3
+            i += 4
+            if cp >= 55296 && cp <= 56319 {
+                // Decode UTF-16 surrogate pair when present.
+                if i + 6 <= data.len() && data[i] == 92 && data[i + 1] == 117 {
+                    let .Some(l0) = json_hex_digit(data[i + 2]) else { return .None }
+                    let .Some(l1) = json_hex_digit(data[i + 3]) else { return .None }
+                    let .Some(l2) = json_hex_digit(data[i + 4]) else { return .None }
+                    let .Some(l3) = json_hex_digit(data[i + 5]) else { return .None }
+                    let low = l0 * 4096 + l1 * 256 + l2 * 16 + l3
+                    if low >= 56320 && low <= 57343 {
+                        i += 6
+                        json_push_utf8(mut out, 65536 + (cp - 55296) * 1024 + (low - 56320))
+                        continue
+                    }
+                }
+                return .None
+            }
+            if cp >= 56320 && cp <= 57343 { return .None }
+            json_push_utf8(mut out, cp)
+        } else {
+            return .None
+        }
+    }
+    .None
+}
+
+// Skip any single JSON value starting at `start` and return the index after it.
+priv fn json_skip_value(data: [u8], start: u64, depth: u64) -> Option<u64> {
+    if depth > 16 || start >= data.len() { return .None }
+    let b = data[start]
+    if b == 34 {
+        let .Some((_, next)) = json_read_string(data, start) else { return .None }
+        return .Some(next)
+    }
+    if b == 123 || b == 91 {
+        let close: u8 = if b == 123 { 125 } else { 93 }
+        let i = json_skip_ws(data, start + 1)
+        if i < data.len() && data[i] == close { return .Some(i + 1) }
+        loop {
+            if b == 123 {
+                let .Some((_, after_key)) = json_read_string(data, i) else { return .None }
+                i = json_skip_ws(data, after_key)
+                if i >= data.len() || data[i] != 58 { return .None }
+                i = json_skip_ws(data, i + 1)
+            }
+            let .Some(after_val) = json_skip_value(data, i, depth + 1) else { return .None }
+            i = json_skip_ws(data, after_val)
+            if i >= data.len() { return .None }
+            if data[i] == close { return .Some(i + 1) }
+            if data[i] != 44 { return .None }
+            i = json_skip_ws(data, i + 1)
+        }
+    }
+    // Primitive (number, true, false, null).
+    let i = start
+    while i < data.len() {
+        let c = data[i]
+        if json_is_ws(c) || c == 44 || c == 125 || c == 93 { break }
+        i += 1
+    }
+    if i == start { return .None }
+    .Some(i)
+}
+
+// Check whether a JSON object slice contains any key matching `target` at its top level.
+priv fn json_object_has_key(data: [u8], obj_start: u64, obj_end: u64, target: str) -> bool {
+    let i = json_skip_ws(data, obj_start)
+    if i >= obj_end || data[i] != 123 { return false }
+    i = json_skip_ws(data, i + 1)
+    if i < obj_end && data[i] == 125 { return false }
+    while i < obj_end {
+        let .Some((key, after_key)) = json_read_string(data, i) else { return false }
+        i = json_skip_ws(data, after_key)
+        if i >= obj_end || data[i] != 58 { return false }
+        i = json_skip_ws(data, i + 1)
+        let .Some(after_val) = json_skip_value(data, i, 1) else { return false }
+        if key == target && i < after_val && data[i] == 123 { return true }
+        i = json_skip_ws(data, after_val)
+        if i >= obj_end { return false }
+        if data[i] == 125 { return false }
+        if data[i] != 44 { return false }
+        i = json_skip_ws(data, i + 1)
+    }
+    false
+}
+
+priv fn platform_has_asset(data: [u8], obj_start: u64, obj_end: u64, platform: UpdatePlatform) -> bool {
+    match platform {
+        .MacOs => json_object_has_key(data, obj_start, obj_end, "Rook-macos-arm64.dmg")
+        .Windows => json_object_has_key(data, obj_start, obj_end, "Rook-windows-x64.exe") ||
+            json_object_has_key(data, obj_start, obj_end, "Rook-windows-x64.zip")
+        .Linux => json_object_has_key(data, obj_start, obj_end, "Rook-linux-x64.AppImage") ||
+            json_object_has_key(data, obj_start, obj_end, "Rook-linux-x64.deb")
+        .Wasm => json_object_has_key(data, obj_start, obj_end, "Rook.html")
+    }
+}
+
+priv fn utf8_opt(slice: [u8]) -> Option<str> {
+    let text = std.text.from_utf8_slice(slice) catch {
+        std.Malformed { .. } => return .None
+    }
+    .Some(move text)
+}
+
+// Collapse the first paragraph of release notes into one clean summary line.
+fn summarize_release_notes(notes: str) -> str {
+    let lines = notes.lines()
+    let raw = std.bytes.Bytes.new()
+    let started = false
+    for line in lines {
+        let trimmed = std.text.trim_view(line)
+        if trimmed.is_empty() {
+            if started { break }
+            continue
+        }
+        if trimmed.starts_with("#") {
+            if started { break }
+            continue
+        }
+        if started { raw.push_byte(32) }
+        raw.push_str(trimmed)
+        started = true
+    }
+    let .Some(clean) = utf8_opt(raw.view_of()) else { return "" }
+    let text = clean.replace("**", "").replace("`", "")
+    // Keep the recommendation banner concise; stop at the first sentence or 96 ASCII-safe chars.
+    let bytes = std.bytes.of_str(text)
+    let view = bytes.view_of()
+    let cut = view.len()
+    for i in 0..view.len() {
+        if view[i] == 46 && i >= 20 && (i + 1 == view.len() || view[i + 1] == 32) {
+            cut = i + 1
+            break
+        }
+    }
+    if cut > 96 {
+        let limit: u64 = 92
+        while limit > 0 && (view[limit] & 192) == 128 { limit -= 1 }
+        while limit > 24 && view[limit] != 32 { limit -= 1 }
+        let .Some(prefix) = utf8_opt(view[0..limit]) else { return "" }
+        let trimmed = std.text.trim_view(prefix)
+        return "${trimmed}…"
+    }
+    utf8_opt(view[0..cut]) ?? ""
+}
+
+fn parse_release_manifest(body: str, platform: UpdatePlatform) -> Option<ReleaseInfo> {
+    let raw = std.bytes.of_str(body)
+    let data = raw.view_of()
+    let i = json_skip_ws(data, 0)
+    if i >= data.len() || data[i] != 123 { return .None }
+    i = json_skip_ws(data, i + 1)
+    if i < data.len() && data[i] == 125 { return .None }
+    let version = ""
+    let notes = ""
+    let has_platform_asset = false
+    loop {
+        let .Some((key, after_key)) = json_read_string(data, i) else { return .None }
+        i = json_skip_ws(data, after_key)
+        if i >= data.len() || data[i] != 58 { return .None }
+        i = json_skip_ws(data, i + 1)
+        if key == "version" {
+            let .Some((val, next)) = json_read_string(data, i) else { return .None }
+            version = move val
+            i = next
+        } else if key == "notes" {
+            let .Some((val, next)) = json_read_string(data, i) else { return .None }
+            notes = move val
+            i = next
+        } else if key == "assets" {
+            let .Some(next) = json_skip_value(data, i, 0) else { return .None }
+            has_platform_asset = platform_has_asset(data, i, next, platform)
+            i = next
+        } else {
+            let .Some(next) = json_skip_value(data, i, 0) else { return .None }
+            i = next
+        }
+        i = json_skip_ws(data, i)
+        if i >= data.len() { return .None }
+        if data[i] == 125 {
+            i = json_skip_ws(data, i + 1)
+            if i != data.len() { return .None }
+            break
+        }
+        if data[i] != 44 { return .None }
+        i = json_skip_ws(data, i + 1)
+    }
+    if parse_semver(version).is_none() || !has_platform_asset { return .None }
+    let url = release_page_url(version)
+    let summary = summarize_release_notes(notes)
+    .Some(ReleaseInfo { version: move version, summary: move summary, url: move url })
+}
+
+priv fn sanitize_single_line(text: str, max_len: u64) -> str {
+    let raw = std.bytes.of_str(text)
+    let out = std.bytes.Bytes.new()
+    for b in raw.view_of() {
+        if out.len() >= max_len { break }
+        if b == 10 || b == 13 || b == 0 { break }
+        out.push_byte(b)
+    }
+    utf8_opt(out.view_of()) ?? ""
+}
+
+fn UpdatePrefs.encode(p: UpdatePrefs) -> str {
+    let auto_val = if p.automatic { "1" } else { "0" }
+    let etag = sanitize_single_line(p.etag, 256)
+    let dismissed = if parse_semver(p.dismissed).is_some() { p.dismissed.clone() } else { "" }
+    let cached_version = if parse_semver(p.cached_version).is_some() { p.cached_version.clone() } else { "" }
+    let cached_summary = sanitize_single_line(p.cached_summary, 200)
+    let cached_url = if is_allowed_feed_url(p.cached_url, false) { p.cached_url.clone() } else { "" }
+    "v1\nauto=$auto_val\nlast=${p.last_checked_s}\netag=$etag\ndismissed=$dismissed\nversion=$cached_version\nsummary=$cached_summary\nurl=$cached_url\n"
+}
+
+fn UpdatePrefs.decode(text: str) -> UpdatePrefs {
+    let prefs = UpdatePrefs {}
+    let lines = text.lines()
+    if lines.is_empty() || lines[0] != "v1" { return prefs }
+    for i in 1..lines.len() {
+        let line = lines[i]
+        if line.starts_with("auto=") {
+            let val = line.replace("auto=", "")
+            if val == "0" { prefs.automatic = false }
+            else if val == "1" { prefs.automatic = true }
+        } else if line.starts_with("last=") {
+            let raw = std.bytes.of_str(line)
+            let rest = std.text.from_utf8_slice(raw.view_of()[5..raw.len()]) catch { std.Malformed { .. } => continue }
+            let ts = std.num.parse_u64(rest) catch {
+                std.Malformed { .. } => continue
+                std.Overflow { .. } => continue
+            }
+            prefs.last_checked_s = ts
+        } else if line.starts_with("etag=") {
+            let raw = std.bytes.of_str(line)
+            let rest = std.text.from_utf8_slice(raw.view_of()[5..raw.len()]) catch { std.Malformed { .. } => continue }
+            prefs.etag = sanitize_single_line(rest, 256)
+        } else if line.starts_with("dismissed=") {
+            let raw = std.bytes.of_str(line)
+            let rest = std.text.from_utf8_slice(raw.view_of()[10..raw.len()]) catch { std.Malformed { .. } => continue }
+            if parse_semver(rest).is_some() { prefs.dismissed = move rest }
+        } else if line.starts_with("version=") {
+            let raw = std.bytes.of_str(line)
+            let rest = std.text.from_utf8_slice(raw.view_of()[8..raw.len()]) catch { std.Malformed { .. } => continue }
+            if parse_semver(rest).is_some() { prefs.cached_version = move rest }
+        } else if line.starts_with("summary=") {
+            let raw = std.bytes.of_str(line)
+            let rest = std.text.from_utf8_slice(raw.view_of()[8..raw.len()]) catch { std.Malformed { .. } => continue }
+            prefs.cached_summary = sanitize_single_line(rest, 200)
+        } else if line.starts_with("url=") {
+            let raw = std.bytes.of_str(line)
+            let rest = std.text.from_utf8_slice(raw.view_of()[4..raw.len()]) catch { std.Malformed { .. } => continue }
+            if is_allowed_feed_url(rest, false) { prefs.cached_url = move rest }
+        }
+    }
+    prefs
+}
+
+fn UpdateState.is_checking(s: UpdateState) -> bool {
+    s.status is .Checking
+}
+
+fn UpdateState.available_url(s: UpdateState) -> Option<str> {
+    if s.status is .Available { url, .. } { .Some(url.clone()) } else { .None }
+}
+
+fn UpdateState.available_version(s: UpdateState) -> Option<str> {
+    if s.status is .Available { version, .. } { .Some(version.clone()) } else { .None }
+}
+
+fn UpdateState.banner(s: UpdateState) -> Option<ReleaseInfo> {
+    if s.status is .Available { version, summary, url } {
+        if s.prefs.dismissed != version {
+            return .Some(ReleaseInfo { version: version.clone(), summary: summary.clone(), url: url.clone() })
+        }
+    }
+    .None
+}
+
+fn UpdateState.status_line(s: UpdateState) -> str {
+    match s.status {
+        .Disabled => "Updates disabled by policy"
+        .Idle => if s.prefs.automatic { "Checks daily for new releases" } else { "Manual checks only" }
+        .Checking => "Checking for updates…"
+        .UpToDate => "Rook ${ROOK_VERSION} is up to date"
+        .Available { version, .. } => "Rook $version is available"
+        .Failed { message } => "Couldn’t check: $message"
+    }
+}
+
+fn UpdateState.should_auto_check(s: UpdateState, now_s: u64) -> bool {
+    if s.policy_disabled || !s.prefs.automatic || s.is_checking() { return false }
+    if s.prefs.last_checked_s == 0 { return true }
+    now_s >= s.prefs.last_checked_s + UPDATE_CHECK_INTERVAL_S
+}
+
+fn UpdateState.restore_cached(mut s: UpdateState, current_version: str) {
+    if s.policy_disabled {
+        s.status = .Disabled
+        return
+    }
+    let .Some(cur) = parse_semver(current_version) else { return }
+    let .Some(cached) = parse_semver(s.prefs.cached_version) else { return }
+    if semver_newer(cached, cur) {
+        let url = if is_allowed_feed_url(s.prefs.cached_url, false) {
+            s.prefs.cached_url.clone()
+        } else {
+            release_page_url(s.prefs.cached_version)
+        }
+        s.status = .Available {
+            version: s.prefs.cached_version.clone(),
+            summary: s.prefs.cached_summary.clone(),
+            url: move url
+        }
+    }
+}
+
+fn UpdateState.begin_check(mut s: UpdateState, asked: bool) -> bool {
+    if s.policy_disabled {
+        s.status = .Disabled
+        return false
+    }
+    if s.is_checking() { return false }
+    s.asked = asked
+    s.status = .Checking
+    true
+}
+
+fn UpdateState.apply_release(mut s: UpdateState, move info: ReleaseInfo, current_version: str, now_s: u64) -> str {
+    let asked = s.asked
+    s.asked = false
+    s.prefs.last_checked_s = now_s
+    s.prefs.cached_version = info.version.clone()
+    s.prefs.cached_summary = info.summary.clone()
+    s.prefs.cached_url = info.url.clone()
+    s.dirty = true
+    let .Some(cur) = parse_semver(current_version) else {
+        s.status = .UpToDate
+        return if asked { "Rook $current_version is up to date." } else { "" }
+    }
+    let .Some(cand) = parse_semver(info.version) else {
+        s.status = .UpToDate
+        return if asked { "Rook $current_version is up to date." } else { "" }
+    }
+    if semver_newer(cand, cur) {
+        if asked && s.prefs.dismissed == info.version {
+            // An explicit manual check brings back a previously dismissed release.
+            s.prefs.dismissed = ""
+        }
+        let ver = info.version.clone()
+        s.status = .Available { version: info.version, summary: info.summary, url: info.url }
+        return if asked { "Rook $ver is available." } else { "" }
+    }
+    s.status = .UpToDate
+    if asked { "Rook $current_version is up to date." } else { "" }
+}
+
+// Parse wire records from the native shims:
+//   "304\n"
+//   "200\n<etag>\n<manifest json>"
+//   "ERR\n<message>"
+fn UpdateState.apply_wire(mut s: UpdateState, wire: str, current_version: str, platform: UpdatePlatform, now_s: u64) -> str {
+    let raw = std.bytes.of_str(wire)
+    let view = raw.view_of()
+    let nl: u64 = 0
+    while nl < view.len() && view[nl] != 10 { nl += 1 }
+    let tag = std.text.from_utf8_slice(view[0..nl]) catch {
+        std.Malformed { .. } => return s.apply_error("malformed response", now_s)
+    }
+    if tag == "304" {
+        let asked = s.asked
+        s.asked = false
+        s.prefs.last_checked_s = now_s
+        s.dirty = true
+        let .Some(cur) = parse_semver(current_version) else {
+            s.status = .UpToDate
+            return if asked { "Rook $current_version is up to date." } else { "" }
+        }
+        if parse_semver(s.prefs.cached_version) is .Some(cached) && semver_newer(cached, cur) {
+            if asked && s.prefs.dismissed == s.prefs.cached_version { s.prefs.dismissed = "" }
+            let url = if is_allowed_feed_url(s.prefs.cached_url, false) {
+                s.prefs.cached_url.clone()
+            } else {
+                release_page_url(s.prefs.cached_version)
+            }
+            let ver = s.prefs.cached_version.clone()
+            s.status = .Available { version: s.prefs.cached_version.clone(), summary: s.prefs.cached_summary.clone(), url: move url }
+            return if asked { "Rook $ver is available." } else { "" }
+        }
+        s.status = .UpToDate
+        return if asked { "Rook $current_version is up to date." } else { "" }
+    }
+    if tag == "200" {
+        if nl >= view.len() { return s.apply_error("incomplete response", now_s) }
+        let nl2 = nl + 1
+        while nl2 < view.len() && view[nl2] != 10 { nl2 += 1 }
+        if nl2 >= view.len() { return s.apply_error("incomplete response", now_s) }
+        let etag = utf8_opt(view[(nl + 1)..nl2]) ?? ""
+        let .Some(body) = utf8_opt(view[(nl2 + 1)..view.len()]) else {
+            return s.apply_error("invalid UTF-8 manifest", now_s)
+        }
+        let .Some(info) = parse_release_manifest(body, platform) else {
+            return s.apply_error("invalid release manifest", now_s)
+        }
+        s.prefs.etag = sanitize_single_line(etag, 256)
+        return s.apply_release(move info, current_version, now_s)
+    }
+    let msg = if nl + 1 < view.len() {
+        std.text.from_utf8_slice(view[(nl + 1)..view.len()]) catch { std.Malformed { .. } => "network error" }
+    } else {
+        "network error"
+    }
+    s.apply_error(sanitize_single_line(msg, 120), now_s)
+}
+
+priv fn UpdateState.apply_error(mut s: UpdateState, message: str, now_s: u64) -> str {
+    let asked = s.asked
+    s.asked = false
+    // Back off background checks for one hour on failure rather than retrying every launch.
+    if !asked && now_s > UPDATE_CHECK_INTERVAL_S - UPDATE_RETRY_INTERVAL_S {
+        let backoff = now_s - (UPDATE_CHECK_INTERVAL_S - UPDATE_RETRY_INTERVAL_S)
+        if backoff > s.prefs.last_checked_s {
+            s.prefs.last_checked_s = backoff
+            s.dirty = true
+        }
+    }
+    let clean = if message.is_empty() { "network error" } else { message }
+    if asked {
+        s.status = .Failed { message: clean.clone() }
+        return "Couldn’t check for updates ($clean)."
+    }
+    // Keep any already-known release or quiet idle state when a silent check fails offline.
+    if s.status is .Checking {
+        s.status = .Idle
+        s.restore_cached(ROOK_VERSION)
+    }
+    ""
+}
+
+fn UpdateState.dismiss(mut s: UpdateState) {
+    if s.status is .Available { version, .. } {
+        s.prefs.dismissed = version.clone()
+        s.dirty = true
+    }
+}
+
+fn UpdateState.toggle_automatic(mut s: UpdateState) {
+    if s.policy_disabled { return }
+    s.prefs.automatic = !s.prefs.automatic
+    s.dirty = true
+}
+
+priv fn now_epoch_s() -> u64 needs { std.sys.Clock } {
+    let ns = std.num.max(std.sys.Clock.wall().ns, 0).to_u64()
+    ns / 1000000000
+}
+
+fn Board.init_updates(mut b: Board, host: u64) needs { Updater, std.sys.Env, std.sys.Clock } {
+    b.update.policy_disabled = Updater.disabled_by_policy()
+    if b.update.policy_disabled {
+        b.update.status = .Disabled
+        return
+    }
+    b.update.restore_cached(ROOK_VERSION)
+    let now_s = now_epoch_s()
+    if b.update.should_auto_check(now_s) {
+        let _ = b.start_update_check(host, false)
+    }
+}
+
+fn Board.start_update_check(mut b: Board, host: u64, asked: bool) -> bool needs { Updater, std.sys.Env } {
+    if !b.update.begin_check(asked) { return false }
+    let url = update_feed_url()
+    let ua = update_user_agent(current_update_platform())
+    let etag = b.update.prefs.etag.clone()
+    let ub = std.bytes.of_str(url)
+    let uab = std.bytes.of_str(ua)
+    let eb = std.bytes.of_str(etag)
+    if !Updater.start_check(host, ub.view_of(), uab.view_of(), eb.view_of()) {
+        b.update.asked = false
+        b.update.status = if asked { .Failed { message: "check unavailable" } } else { .Idle }
+        return false
+    }
+    true
+}
+
+fn Board.poll_updates(mut b: Board) -> bool needs { Updater, std.sys.Clock, std.sys.Fs } {
+    if !b.update.is_checking() { return false }
+    let buf: Vec<u8> = Vec.filled(UPDATE_POLL_MAX_BYTES, 0)
+    let n = Updater.poll_result(mut buf.items.slice_mut(0, UPDATE_POLL_MAX_BYTES))
+    if n == 0 { return false }
+    let now_s = now_epoch_s()
+    let notice = if n < 0 || n.to_u64() > buf.len() {
+        b.update.apply_error("response too large", now_s)
+    } else {
+        let wire = std.text.from_utf8_slice(buf.view_of()[0..n.to_u64()]) catch {
+            std.Malformed { .. } => "ERR\ninvalid response"
+        }
+        b.update.apply_wire(wire, ROOK_VERSION, current_update_platform(), now_s)
+    }
+    if !notice.is_empty() { b.notice = notice }
+    b.save_updates()
+    true
+}
+
+fn Board.update_action(mut b: Board, action: UpdateAction, host: u64) -> str
+    needs { Updater, std.sys.Env, std.sys.Fs } {
+    match action {
+        .Check => {
+            if b.update.policy_disabled { return "Updates are disabled by policy." }
+            if b.update.is_checking() { return "Checking for updates…" }
+            if b.start_update_check(host, true) { return "Checking for updates…" }
+            "Couldn’t start update check."
+        }
+        .OpenDownload => {
+            let .Some(url) = b.update.available_url() else { return "" }
+            let bytes = std.bytes.of_str(url)
+            if !Updater.open_url(bytes.view_of()) { return "Couldn’t open the download page." }
+            ""
+        }
+        .Dismiss => {
+            b.update.dismiss()
+            b.save_updates()
+            ""
+        }
+        .ToggleAuto => {
+            b.update.toggle_automatic()
+            b.save_updates()
+            ""
+        }
+    }
+}
+
+fn Board.save_updates(mut b: Board) needs { std.sys.Fs } {
+    if !b.update.dirty { return }
+    b.update.dirty = false
+    let .Some(slot) = b.save_slot else { return }
+    let ok = slot.try_store_update(b.update.prefs)
+    if !ok && b.notice.is_empty() { b.notice = "Couldn’t save update preferences on this device." }
+}

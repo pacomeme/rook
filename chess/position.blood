@@ -53,6 +53,21 @@ fn Position.allows(p: Position, origin: u64, target: u64) -> bool {
     p.outcome == .Playing && p.layout.allows(origin, target)
 }
 
+// Accept clicking or dragging the king onto its own rook as castling.
+fn Position.castle_target(p: Position, origin: u64, clicked: u64) -> Option<Square> {
+    if p.outcome != .Playing || origin >= 64 || clicked >= 64 || origin == clicked { return .None }
+    if origin / 8 != clicked / 8 { return .None }
+    let turn = p.layout.turn
+    if p.layout.cells[origin] != .Some(Piece { side: turn, kind: .King }) { return .None }
+    if p.layout.cells[clicked] != .Some(Piece { side: turn, kind: .Rook }) { return .None }
+    let dest: u64 = if clicked > origin {
+        if origin + 2 < 64 { origin + 2 } else { return .None }
+    } else {
+        if origin >= 2 { origin - 2 } else { return .None }
+    }
+    if p.allows(origin, dest) { Square.check(dest) } else { .None }
+}
+
 // A double push matters to repetition only if it enables a legal capture.
 fn Layout.identity(layout: Layout) -> Layout {
     if layout.ep.is_some() && FastBoard.geometry(layout).has_legal_ep() {

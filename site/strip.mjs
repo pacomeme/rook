@@ -7,6 +7,13 @@ const settings = {
   hints: 'Show legal moves',
   animate: 'Animate moves',
   sounds: 'Move sounds',
+  blunderGuard: 'Blunder guard',
+}
+const styleSummaries = {
+  Balanced: 'Mixes tactics, structure and steady play.',
+  Tactician: 'Hunts for sharp attacks and combinations.',
+  Positional: 'Builds space, structure and slow pressure.',
+  Greedy: 'Grabs material and defends what it takes.',
 }
 const promotions = { Queen: 'Q', Rook: 'R', Bishop: 'B', Knight: 'N' }
 const confirmations = {
@@ -173,11 +180,15 @@ export function createStrip(root, action, preview) {
   const turn = element('span', 'turn')
   const status = element('span', 'status')
   const offer = element('span', 'offer', 'Draw offered')
-  const message = element('span', 'message')
-  message.append(status, offer)
+  const leftSub = element('span', 'seat-sub')
+  const leftCaptured = element('span', 'captured')
+  leftCaptured.setAttribute('aria-hidden', 'true')
   const leftMaterial = element('span', 'material-badge')
   leftMaterial.hidden = true
-  turn.append(rook, message, leftMaterial)
+  leftSub.append(leftCaptured, leftMaterial)
+  const message = element('span', 'message')
+  message.append(status, offer, leftSub)
+  turn.append(rook, message)
   const center = element('div', 'center')
   const notation = element('span', 'move')
   const last = button('', () => {
@@ -204,12 +215,18 @@ export function createStrip(root, action, preview) {
   controls.append(takeBack, hint, flip, settingsButton, more)
   const options = tool('Play options', () => open('Options', options), 'mode')
   options.setAttribute('aria-keyshortcuts', 'P')
+  const modeMeta = element('span', 'mode-meta')
+  const rightSub = element('span', 'seat-sub')
+  const rightCaptured = element('span', 'captured')
+  rightCaptured.setAttribute('aria-hidden', 'true')
   const rightMaterial = element('span', 'material-badge')
   rightMaterial.hidden = true
+  rightSub.append(rightCaptured, rightMaterial)
   const mode = element('span', 'caption')
   const compactMode = element('span', 'compact')
+  modeMeta.append(mode, compactMode, rightSub)
   const seat = image(24)
-  options.append(rightMaterial, mode, compactMode, icon('down'), seat)
+  options.append(modeMeta, icon('down'), seat)
   const marker = element('span', 'turn-marker')
   bar.append(turn, center, options, marker)
 
@@ -294,10 +311,11 @@ export function createStrip(root, action, preview) {
   function playOptions() {
     const local = game.level === 'Local'
     const level = game.difficulty
+    const style = game.style || 'Balanced'
     // Reorder the presentation only. Each click commits its engine choice,
     // which may open a confirmation before replacing a game in progress.
-    function group(title) {
-      const row = element('div', 'segments')
+    function group(title, extraClass = '') {
+      const row = element('div', extraClass ? `segments ${extraClass}` : 'segments')
       row.setAttribute('role', 'group')
       row.setAttribute('aria-label', title)
       items.append(element('h3', 'play-heading', title), row)
@@ -310,20 +328,45 @@ export function createStrip(root, action, preview) {
       return item
     }
     const opponent = group('Opponent')
-    const levels = ['Easy', 'Normal', 'Hard']
-    option(opponent, 'Rook', levels.indexOf(level) + 1, !local)
+    const levels = ['Adaptive', 'Beginner', 'Easy', 'Normal', 'Hard']
+    const styles = ['Balanced', 'Tactician', 'Positional', 'Greedy']
+    const levelIdx = Math.max(0, levels.indexOf(level))
+    option(opponent, 'Rook', levelIdx + 1, !local)
     option(opponent, 'Two players', 0, local)
-    const difficulty = group(local ? 'Rook difficulty' : 'Difficulty')
-    const difficultyNote = element('p', 'difficulty-note', 'While playing Rook, change difficulty anytime; your position stays.')
+    const difficulty = group(local ? 'Rook difficulty' : 'Difficulty', 'levels')
+    const difficultyNote = element('p', 'difficulty-note',
+      !local && level === 'Adaptive'
+        ? 'Adapts after each game; change anytime.'
+        : 'Change difficulty or style anytime; your position stays.')
     difficultyNote.id = 'difficulty-note'
     for (const [i, name] of levels.entries()) {
-      option(difficulty, name, i + 1, !local && level === name).setAttribute('aria-describedby', difficultyNote.id)
+      const item = option(difficulty, name, i + 1, !local && level === name)
+      item.setAttribute('aria-describedby', difficultyNote.id)
+      if (name === 'Adaptive') {
+        item.classList.add('adaptive')
+        item.append(element('span', 'adaptive-hint', 'Matches your play'))
+      }
     }
     items.append(difficultyNote)
+    const styleRow = group('Style', 'styles')
+    const styleNote = element('p', 'style-note', styleSummaries[style] || styleSummaries.Balanced)
+    styleNote.id = 'style-note'
+    for (const [i, name] of styles.entries()) {
+      const item = option(styleRow, name, 6 + i, !local && style === name)
+      item.title = styleSummaries[name]
+      item.setAttribute('aria-describedby', styleNote.id)
+      const previewSummary = () => { styleNote.textContent = styleSummaries[name] }
+      const restoreSummary = () => { styleNote.textContent = styleSummaries[style] || styleSummaries.Balanced }
+      item.addEventListener('mouseenter', previewSummary)
+      item.addEventListener('focus', previewSummary)
+      item.addEventListener('mouseleave', restoreSummary)
+      item.addEventListener('blur', restoreSummary)
+    }
+    items.append(styleNote)
     const sides = group(local ? 'Play against Rook as' : 'Play as')
     const pieces = { White: 'K', Random: 'Kk', Black: 'k' }
     for (const [i, name] of Object.keys(pieces).entries()) {
-      const item = option(sides, name, i + 4, !local && game.human === name.toLowerCase())
+      const item = option(sides, name, 10 + i, !local && game.human === name.toLowerCase())
       const art = element('span', 'side-art')
       for (const key of pieces[name]) {
         const piece = image(26)
@@ -332,7 +375,7 @@ export function createStrip(root, action, preview) {
       }
       item.prepend(art)
     }
-    items.append(button('New game', () => action('choose', 7), 'primary'))
+    items.append(button('New game', () => action('choose', 13), 'primary'))
   }
 
   function choices() {
@@ -391,7 +434,7 @@ export function createStrip(root, action, preview) {
     actions.replaceChildren(
       button('Restore defaults', () => {
         draft.set = 'Graphite'
-        for (const key of Object.keys(settings)) draft[key] = key !== 'sounds'
+        for (const key of Object.keys(settings)) draft[key] = key !== 'blunderGuard'
         update()
       }),
       button('Cancel', cancel),
@@ -523,6 +566,29 @@ export function createStrip(root, action, preview) {
     leftMaterial.hidden = !leftAdv
     rightMaterial.textContent = rightAdv ? `+${absMat}` : ''
     rightMaterial.hidden = !rightAdv
+
+    function renderCaptured(node, letters) {
+      const key = `${prefs.set}:${letters}`
+      if (node.dataset.key === key) return
+      node.dataset.key = key
+      node.replaceChildren()
+      let prev = ''
+      for (const ch of letters) {
+        const img = image(14)
+        img.src = sets[prefs.set][ch]
+        if (prev && prev === ch) img.className = 'same'
+        else if (prev) img.className = 'gap'
+        node.append(img)
+        prev = ch
+      }
+      node.hidden = !letters.length
+    }
+    const leftCaps = game.captured?.[left] ?? ''
+    const rightCaps = game.captured?.[right] ?? ''
+    renderCaptured(leftCaptured, game.offered ? '' : leftCaps)
+    renderCaptured(rightCaptured, rightCaps)
+    leftSub.hidden = leftMaterial.hidden && leftCaptured.hidden
+    rightSub.hidden = rightMaterial.hidden && rightCaptured.hidden
 
     const quiet = game.quiet ?? 0
     const reps = game.reps ?? 1

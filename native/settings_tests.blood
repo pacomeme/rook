@@ -27,7 +27,7 @@ test "minimum strip opens review and keeps all three result actions reachable" {
     }
 }
 
-test "native settings window routes all four rows and footer buttons" {
+test "native settings window routes all five rows, update controls and footer buttons" {
     let none = ui.ImageId.none()
     let view = SettingsView {
         editor: Editor { draft: Display {}, focus: 0, board_focus: .None, detached: true },
@@ -36,11 +36,12 @@ test "native settings window routes all four rows and footer buttons" {
     let title = title_height()
     let scene = ui.Scene.open_in<Msg>(2, CAPACITY, WIDTH, SETTINGS_HEIGHT + title)
     let window = ui.Window.headless(.Dark)
-    let targets: [(f32, f32, Setting); 8] = [
+    let targets: [(f32, f32, Setting); 9] = [
         (460.0, 124.0, .Set { set: .Atelier }),
-        (64.0, 380.0, .Coordinates), (520.0, 428.0, .Hints),
-        (200.0, 476.0, .Animate), (520.0, 524.0, .Sounds),
-        (94.0, 586.0, .Reset), (410.0, 586.0, .Cancel), (510.0, 586.0, .Done)
+        (64.0, 368.0, .Coordinates), (520.0, 412.0, .Hints),
+        (200.0, 456.0, .Animate), (520.0, 500.0, .Sounds),
+        (200.0, 544.0, .BlunderGuard),
+        (94.0, 727.0, .Reset), (410.0, 727.0, .Cancel), (510.0, 727.0, .Done)
     ]
     for target in targets {
         let _ = scene.step_outline(view, mut window, ui.OutlineText {})
@@ -51,42 +52,65 @@ test "native settings window routes all four rows and footer buttons" {
         assert control == target.2
         view.pending.clear()
     }
+    let update_targets: [(f32, f32, UpdateAction); 2] = [
+        (486.0, 632.0, .Check), (200.0, 676.0, .ToggleAuto)
+    ]
+    for target in update_targets {
+        let _ = scene.step_outline(view, mut window, ui.OutlineText {})
+        scene.input(mut view, .Down { x: target.0, y: target.1 + title })
+        scene.input(mut view, .Up { x: target.0, y: target.1 + title })
+        assert view.pending.len() == 1
+        let .Update { action } = view.pending[0] else { assert false }
+        assert action == target.2
+        view.pending.clear()
+    }
 }
 
 test "move sounds preview, restore and cancel keep committed preferences separate" {
     let board = bot_board(true)
-    assert !board.display.sounds
+    assert board.display.sounds
+    assert !board.display.blunder_guard
     board.edit(.Open)
     board.edit(.Sounds)
-    assert board.preview().sounds
-    assert !board.display.sounds
-    board.edit(.Done)
+    assert !board.preview().sounds
     assert board.display.sounds
+    board.edit(.Done)
+    assert !board.display.sounds
     board.edit(.Open)
     board.edit(.Reset)
     assert board.preview() == Display {}
     board.edit(.Cancel)
-    assert board.preview().sounds
+    assert !board.preview().sounds
     board.edit(.Open)
     board.edit(.Reset)
     board.edit(.Done)
     assert board.display == Display {}
 }
 
-test "tab reaches all four play switches and escape restores defaults" {
+test "tab reaches all five play switches and escape restores defaults" {
     let board = bot_board(true)
     let grid = Grid.fit(352.0, 400.0, 1.0)
     let point = grid.center(52)
     board.edit(.Open)
-    for control in [Setting.Coordinates, .Hints, .Animate, .Sounds] {
+    for control in [Setting.Coordinates, .Hints, .Animate, .Sounds, .BlunderGuard] {
         board.editor_input(.Tab, grid, point)
         let .Some(editor) = board.editor else { assert false }
         assert CONTROLS[editor.focus] == control
         board.editor_input(.Confirm, grid, point)
     }
-    assert board.preview() == Display { coordinates: false, hints: false, animate: false, sounds: true }
+    assert board.preview() == Display { coordinates: false, hints: false, animate: false, sounds: false, blunder_guard: true }
     board.editor_input(.Cancel, grid, point)
     assert board.preview() == Display {}
+    board.edit(.Open)
+    board.edit(.BlunderGuard)
+    board.edit(.Done)
+    assert board.display.blunder_guard
+    assert board.display.blunder_prompted
+    board.edit(.Open)
+    board.edit(.Reset)
+    board.edit(.Done)
+    assert !board.display.blunder_guard
+    assert board.display.blunder_prompted
 }
 
 test "settings preserve the selected square and keyboard cursor while changing hints" {

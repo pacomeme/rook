@@ -132,7 +132,11 @@ void rook_install_menu(uint64_t host) {
         keyEquivalent:@"," atIndex:0];
     settings.target = rook_menu_target;
     settings.tag = (1 << 8) | ',';
-    [app insertItem:NSMenuItem.separatorItem atIndex:1];
+    NSMenuItem *updates = [app insertItemWithTitle:@"Check for Updates…" action:@selector(command:)
+        keyEquivalent:@"" atIndex:1];
+    updates.target = rook_menu_target;
+    updates.tag = (1 << 8) | 'u';
+    [app insertItem:NSMenuItem.separatorItem atIndex:2];
 
     NSMenuItem *gameItem = [[NSMenuItem alloc] initWithTitle:@"Game" action:nil keyEquivalent:@""];
     NSMenu *game = [[NSMenu alloc] initWithTitle:@"Game"];

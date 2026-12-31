@@ -22,8 +22,8 @@ if (!notices) throw Error('THIRD-PARTY-NOTICES.txt must not be empty.');
 const license = readFileSync('LICENSE', 'utf8').trimEnd();
 if (!license) throw Error('LICENSE must not be empty.');
 
-const MAX_WASM_BYTES = 320 * 1024;
-const MAX_HTML_BYTES = 600 * 1024;
+const MAX_WASM_BYTES = 352 * 1024;
+const MAX_HTML_BYTES = 660 * 1024;
 
 // Keep the Mac UI and its native FFI out of the freestanding Wasm package.
 const stage = mkdtempSync(join(tmpdir(), 'rook-web-'));

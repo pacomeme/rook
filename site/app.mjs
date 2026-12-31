@@ -11,7 +11,9 @@ const help = document.querySelector('#instructions');
 const download = document.querySelector('#download');
 const downloadDialog = document.querySelector('#downloads');
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-const preferences = { set: 'Graphite', hints: true, coordinates: true, animate: true, sounds: false };
+const preferences = { set: 'Graphite', hints: true, coordinates: true, animate: true, sounds: true, blunderGuard: false };
+let adaptiveRating = 500;
+let blunderPrompted = false;
 const announcement = document.querySelector('#announce');
 const restart = document.querySelector('#new');
 const instructions = document.querySelector('#help');
@@ -25,6 +27,9 @@ const library = document.querySelector('#library');
 const copyDialog = document.querySelector('#copy-position');
 const review = document.querySelector('#review');
 const finish = document.querySelector('#finish');
+const guardPrompt = document.querySelector('#guard-prompt');
+const enableGuardBtn = document.querySelector('#enable-guard');
+const dismissGuardBtn = document.querySelector('#dismiss-guard');
 const advice = document.querySelector('#advice');
 
 function suggestDownload() {
@@ -102,8 +107,31 @@ function loadPreferences() {
         if (typeof saved?.set === 'string' && Object.hasOwn(sets, saved.set)) preferences.set = saved.set;
       } else if (typeof saved?.[key] === 'boolean') preferences[key] = saved[key];
     }
+    const rawAdaptive = Number(localStorage.getItem('rook.adaptive'));
+    if (Number.isFinite(rawAdaptive) && rawAdaptive >= 0 && rawAdaptive <= 1000) {
+      adaptiveRating = Math.round(rawAdaptive);
+    }
+    blunderPrompted = preferences.blunderGuard || localStorage.getItem('rook.blunderPrompted') === '1';
   } catch {
     // Local files and private tabs can disallow storage. Play still works.
+  }
+}
+
+function saveBlunderPrompted() {
+  blunderPrompted = true;
+  try {
+    localStorage.setItem('rook.blunderPrompted', '1');
+  } catch {
+    // Storage may be disabled in private tabs or local files.
+  }
+}
+
+function saveAdaptive(next) {
+  adaptiveRating = Math.max(0, Math.min(1000, Math.round(next)));
+  try {
+    localStorage.setItem('rook.adaptive', String(adaptiveRating));
+  } catch {
+    // Storage may be disabled in private tabs or local files.
   }
 }
 
@@ -134,8 +162,19 @@ function start(engine) {
   const reviewOpening = review.querySelector('#review-opening');
   const sparkLine = review.querySelector('#spark-line');
   const sparkFill = review.querySelector('#spark-fill');
+  const scanProgress = review.querySelector('#scan-progress');
+  const reviewMomentsBtn = review.querySelector('#review-moments');
   const momentPips = review.querySelector('#moment-pips');
+  const prevMomentBtn = advice.querySelector('#prev-moment');
+  const nextMomentBtn = advice.querySelector('#next-moment');
+  const previewLineBtn = advice.querySelector('#preview-line');
+  const showMoveBtn = advice.querySelector('#show-move');
+  const playHintBtn = advice.querySelector('#play-hint');
   const showIdea = advice.querySelector('#show-idea');
+  const takeBackBtn = advice.querySelector('#take-back');
+  const playAnywayBtn = advice.querySelector('#play-anyway');
+  const adviceReturn = advice.querySelector('[data-action="return"]');
+  const adviceDismiss = advice.querySelector('[data-action="dismiss"]:not(#take-back)');
   const gallery = document.querySelector('#sets');
   const picker = gallery && setPicker(set => {
     if (state.panel !== 'Closed') return;
@@ -168,21 +207,152 @@ function start(engine) {
   let reviewData = null;
   let renderedMomentsKey = '';
   let retryMoment = null;
+  let storyIndex = null;
+  const storySolved = new Set();
+  let solvedBaseCells = null;
+  let solvedLine = null;
+  let previewTimer = null;
+  let previewState = null;
+  let savedAdviceDetail = '';
   let pendingPromotion = null;
+  let pendingBlunder = null;
+  let guardPromptVisible = false;
+  engine.setAdaptive(adaptiveRating);
 
   function cancelReview() {
     cancelAnimationFrame(reviewFrame);
     reviewFrame = null;
   }
 
+  function stopPreview(restore = true) {
+    if (previewTimer) {
+      clearTimeout(previewTimer);
+      previewTimer = null;
+    }
+    if (!previewState) return;
+    previewState = null;
+    previewLineBtn.textContent = 'Preview';
+    previewLineBtn.setAttribute('aria-label', 'Preview tactical line');
+    if (savedAdviceDetail) {
+      advice.querySelector('span').textContent = savedAdviceDetail;
+      savedAdviceDetail = '';
+    }
+    if (restore && state) {
+      board.render(state, { ...preferences, flipped, animate: false, moved: false, tip });
+    }
+  }
+
+  function applyPreviewMove(cells, move) {
+    const next = cells.slice();
+    const piece = next[move.from];
+    if (!piece) return null;
+    const upper = piece.toUpperCase();
+    const isWhite = piece === upper;
+    // En passant capture clears the pawn on the origin rank.
+    if (upper === 'P' && (move.from % 8) !== (move.to % 8) && !next[move.to]) {
+      next[Math.floor(move.from / 8) * 8 + (move.to % 8)] = '';
+    }
+    // Castling slides the corner rook beside the king.
+    if (upper === 'K' && Math.abs(move.from - move.to) === 2) {
+      const rank = Math.floor(move.from / 8) * 8;
+      const rookFrom = move.to > move.from ? rank + 7 : rank;
+      const rookTo = (move.from + move.to) / 2;
+      next[rookTo] = next[rookFrom];
+      next[rookFrom] = '';
+    }
+    const promoted = move.promotion
+      ? (isWhite ? move.promotion.toUpperCase() : move.promotion.toLowerCase())
+      : piece;
+    next[move.to] = promoted;
+    next[move.from] = '';
+    return next;
+  }
+
+  function previewMovesForCurrent() {
+    if (pendingBlunder && tip?.refutation) {
+      return [
+        { from: pendingBlunder.from, to: pendingBlunder.to, promotion: pendingBlunder.promotion || null },
+        tip.refutation,
+      ];
+    }
+    if (tip && !tip.nudgeOnly && Array.isArray(tip.line) && tip.line.length >= 2) {
+      return tip.line;
+    }
+    if (solvedLine && solvedLine.length >= 2) {
+      return solvedLine;
+    }
+    return [];
+  }
+
+  function togglePreviewLine() {
+    if (previewState) {
+      stopPreview(true);
+      return;
+    }
+    const moves = previewMovesForCurrent();
+    if (moves.length < 2 || !state) return;
+    const baseCells = solvedBaseCells && !tip && !pendingBlunder ? solvedBaseCells : state.cells;
+    const firstCells = applyPreviewMove(baseCells, moves[0]);
+    if (!firstCells) return;
+    savedAdviceDetail = advice.querySelector('span').textContent;
+    previewState = { baseCells: baseCells.slice(), cells: firstCells, moves, step: 1 };
+    previewLineBtn.textContent = 'Stop';
+    previewLineBtn.setAttribute('aria-label', 'Stop preview');
+    const stepBoard = (cells, move, stepIdx) => {
+      const synthetic = {
+        ...state,
+        cells,
+        last: { from: move.from, to: move.to },
+        moves: [...state.moves, ...Array(stepIdx).fill('...')],
+        check: false,
+      };
+      board.render(synthetic, {
+        ...preferences,
+        flipped,
+        animate: preferences.animate && !reduced.matches,
+        moved: true,
+        sounds: false,
+        tip: null,
+      });
+      advice.querySelector('span').textContent = `Previewing line · move ${stepIdx} of ${moves.length}`;
+    };
+    stepBoard(firstCells, moves[0], 1);
+    function advance() {
+      previewTimer = null;
+      if (!previewState) return;
+      if (previewState.step >= previewState.moves.length) {
+        stopPreview(true);
+        return;
+      }
+      const move = previewState.moves[previewState.step];
+      const nextCells = applyPreviewMove(previewState.cells, move);
+      if (!nextCells) {
+        stopPreview(true);
+        return;
+      }
+      previewState.cells = nextCells;
+      previewState.step += 1;
+      stepBoard(nextCells, move, previewState.step);
+      previewTimer = setTimeout(advance, previewState.step >= previewState.moves.length ? 950 : 650);
+    }
+    previewTimer = setTimeout(advance, 650);
+  }
+
   function resetReview() {
     cancelReview();
+    stopPreview(false);
     reviewRecord = null;
     reviewData = null;
+    storyIndex = null;
+    storySolved.clear();
+    solvedBaseCells = null;
+    solvedLine = null;
     renderedMomentsKey = '';
     momentPips.replaceChildren();
     sparkLine.setAttribute('points', '');
     sparkFill.setAttribute('points', '');
+    scanProgress.hidden = true;
+    reviewMomentsBtn.hidden = true;
   }
 
   function scheduleReview() {
@@ -196,6 +366,7 @@ function start(engine) {
       const status = engine.reviewStep(2, 1200);
       reviewData = engine.reviewData();
       if (study.active) renderTimeline(study.moves ?? state.moves);
+      if (!finish.hidden) renderResult();
       if (status === 1) reviewFrame = requestAnimationFrame(step);
     }
     reviewFrame = requestAnimationFrame(step);
@@ -212,53 +383,130 @@ function start(engine) {
     }
   }
 
-  function showAdviceBox({ title, detail, reveal = false }) {
+  function storyMoments() {
+    return reviewData?.finished ? (reviewData.moments ?? []) : [];
+  }
+
+  function showAdviceBox({
+    title,
+    detail,
+    reveal = false,
+    blunder = false,
+    nudge = false,
+    playHint = false,
+    canPreview = false,
+    hasPrev = false,
+    hasNext = false,
+    nextPrimary = false,
+    donePrimary = false,
+  }) {
+    stopPreview(false);
     advice.querySelector('strong').textContent = title;
     advice.querySelector('span').textContent = detail;
     showIdea.hidden = !reveal;
+    showMoveBtn.hidden = !nudge;
+    playHintBtn.hidden = !playHint;
+    previewLineBtn.hidden = !canPreview;
+    previewLineBtn.textContent = 'Preview';
+    prevMomentBtn.hidden = !hasPrev;
+    nextMomentBtn.hidden = !hasNext;
+    nextMomentBtn.classList.toggle('primary', nextPrimary);
+    takeBackBtn.hidden = !blunder;
+    playAnywayBtn.hidden = !blunder;
+    adviceReturn.classList.toggle('primary', donePrimary);
+    adviceReturn.textContent = donePrimary ? 'Done' : 'Return';
+    adviceDismiss.hidden = blunder;
     advice.hidden = false;
     advice.scrollIntoView({ block: 'nearest' });
   }
 
-  function exploreMoment(moment) {
+  function exploreMoment(moment, idx = null) {
+    stopPreview(false);
     if (!seek(moment.ply, study.variation)) return;
+    storyIndex = idx;
+    solvedBaseCells = null;
+    solvedLine = null;
+    const moments = storyMoments();
+    const hasStory = idx !== null && moments.length > 1;
+    if (moment.kind === 'ResourcefulSave') {
+      return revealMoment(moment, idx);
+    }
     retryMoment = moment;
     tip = null;
     board.render(state, { ...preferences, flipped, animate: false, moved: false, tip });
     const moveLabel = (study.moves ?? state.moves)[moment.ply] ?? '';
     const moveNum = moveLabel ? moveLabel.split('.')[0] : String(Math.floor(moment.ply / 2) + 1);
     showAdviceBox({
-      title: `Explore move ${moveNum}`,
+      title: hasStory ? `Moment ${idx + 1}/${moments.length} · Move ${moveNum}` : `Explore move ${moveNum}`,
       detail: 'Try finding a stronger move on the board.',
       reveal: true,
+      hasPrev: hasStory && idx > 0,
+      hasNext: hasStory && idx + 1 < moments.length,
     });
     board.focus();
   }
 
-  function revealMoment(moment) {
+  function revealMoment(moment, idx = storyIndex) {
+    stopPreview(false);
     if (state.moves.length !== moment.ply || study.variation) {
       if (!seek(moment.ply, study.variation)) return;
     }
+    storyIndex = idx;
     retryMoment = null;
-    tip = moment;
+    solvedBaseCells = null;
+    solvedLine = null;
+    tip = { ...moment, nudgeOnly: false };
+    const moments = storyMoments();
+    const hasStory = idx !== null && moments.length > 1;
+    const hasNext = hasStory && idx + 1 < moments.length;
     board.render(state, { ...preferences, flipped, animate: false, moved: false, tip });
     showAdviceBox({
-      title: moment.kind === 'ResourcefulSave' ? moment.title : `Turning point · ${moment.title}`,
+      title: hasStory
+        ? `${idx + 1}/${moments.length} · ${moment.title}`
+        : moment.kind === 'ResourcefulSave' ? moment.title : `Turning point · ${moment.title}`,
       detail: moment.detail,
-      reveal: false,
+      canPreview: Array.isArray(moment.line) && moment.line.length >= 2,
+      hasPrev: hasStory && idx > 0,
+      hasNext,
+      nextPrimary: hasNext,
+      donePrimary: hasStory && !hasNext,
     });
     board.focus();
   }
 
-  function handleRetryOutcome(outcome) {
+  function handleRetryOutcome(outcome, priorCells = null, activeMoment = null) {
+    const moments = storyMoments();
+    const hasStory = storyIndex !== null && moments.length > 1;
+    const hasNext = hasStory && storyIndex + 1 < moments.length;
     if (outcome.accepted) {
+      if (storyIndex !== null) storySolved.add(storyIndex);
+      solvedBaseCells = priorCells;
+      solvedLine = activeMoment?.line ?? null;
       retryMoment = null;
       tip = null;
-      showAdviceBox({ title: outcome.title, detail: outcome.detail, reveal: false });
+      if (study.active) renderTimeline(study.moves ?? state.moves);
+      const allDone = hasStory && storySolved.size >= moments.length;
+      showAdviceBox({
+        title: allDone
+          ? `All ${moments.length} moments explored`
+          : hasStory ? `${outcome.title} · ${storyIndex + 1}/${moments.length}` : outcome.title,
+        detail: outcome.detail,
+        canPreview: Array.isArray(solvedLine) && solvedLine.length >= 2,
+        hasPrev: hasStory && storyIndex > 0,
+        hasNext,
+        nextPrimary: hasNext,
+        donePrimary: hasStory && !hasNext,
+      });
     } else {
       tip = { from: -1, to: -1, refutation: outcome.refutation, focal: [] };
       board.render(state, { ...preferences, flipped, animate: false, moved: false, tip });
-      showAdviceBox({ title: outcome.title, detail: outcome.detail, reveal: true });
+      showAdviceBox({
+        title: outcome.title,
+        detail: outcome.detail,
+        reveal: true,
+        hasPrev: hasStory && storyIndex > 0,
+        hasNext,
+      });
     }
   }
 
@@ -314,29 +562,41 @@ function start(engine) {
       sparkFill.setAttribute('points', '');
     }
 
+    const scanning = !study.variation && !study.practice && reviewData && !reviewData.finished && reviewData.total > 0;
+    scanProgress.hidden = !scanning;
+    if (scanning) {
+      scanProgress.style.setProperty('--scanned', `${Math.min(100, (100 * reviewData.done) / reviewData.total)}%`);
+    }
+
     const moments = !study.variation && !study.practice && end > 0 ? (reviewData?.moments ?? []) : [];
+    reviewMomentsBtn.hidden = !reviewData?.finished || !moments.length || study.variation || study.practice;
+    if (!reviewMomentsBtn.hidden) {
+      reviewMomentsBtn.textContent = moments.length === 1 ? '1 moment' : `${moments.length} moments`;
+    }
     const momentsKey = moments.map(m => `${m.ply}:${m.kind}`).join('|');
     if (momentsKey !== renderedMomentsKey) {
       renderedMomentsKey = momentsKey;
-      momentPips.replaceChildren(...moments.map(moment => {
+      momentPips.replaceChildren(...moments.map((moment, idx) => {
         const pip = document.createElement('button');
         pip.type = 'button';
         pip.className = 'moment-pip';
         pip.dataset.kind = moment.kind;
         pip.dataset.ply = String(moment.ply);
+        pip.dataset.index = String(idx);
         pip.style.left = `${(moment.ply / end) * 100}%`;
         const label = moves[moment.ply] ? `${moves[moment.ply]} · ${moment.title}` : moment.title;
-        pip.setAttribute('aria-label', label);
+        pip.setAttribute('aria-label', `Key moment ${idx + 1} of ${moments.length}: ${label}`);
         pip.title = label;
         pip.addEventListener('click', () => {
-          if (moment.kind === 'ResourcefulSave') revealMoment(moment);
-          else exploreMoment(moment);
+          if (moment.kind === 'ResourcefulSave') revealMoment(moment, idx);
+          else exploreMoment(moment, idx);
         });
         return pip;
       }));
     }
     for (const pip of momentPips.children) {
       pip.setAttribute('aria-current', String(Number(pip.dataset.ply) === ply));
+      pip.dataset.solved = String(storySolved.has(Number(pip.dataset.index)));
     }
 
     scoreMoves(ribbon, moves, ply, action);
@@ -352,11 +612,24 @@ function start(engine) {
     detail.textContent = [count && length, openingTag].filter(Boolean).join('  ·  ');
     detail.hidden = !detail.textContent;
     const explore = finish.querySelector('[data-action="turning"]');
-    explore.hidden = !insight;
-    if (insight) {
+    const moments = storyMoments();
+    if (moments.length >= 2) {
+      explore.hidden = false;
+      explore.textContent = `Explore ${moments.length} moments`;
+      explore.setAttribute('aria-label', `Explore ${moments.length} key moments from this game`);
+    } else if (insight) {
+      explore.hidden = false;
       const number = state.moves[insight.ply].split('.')[0];
       explore.textContent = `Explore ${number}`;
       explore.setAttribute('aria-label', `Explore move ${number}: ${insight.title}`);
+    } else if (moments.length === 1) {
+      explore.hidden = false;
+      const m = moments[0];
+      const number = (state.moves[m.ply] ?? '').split('.')[0] || String(Math.floor(m.ply / 2) + 1);
+      explore.textContent = `Explore ${number}`;
+      explore.setAttribute('aria-label', `Explore move ${number}: ${m.title}`);
+    } else {
+      explore.hidden = true;
     }
   }
 
@@ -370,20 +643,47 @@ function start(engine) {
       resetReview();
       retryMoment = null;
       pendingPromotion = null;
+      pendingBlunder = null;
+      guardPromptVisible = false;
+      engine.setAdaptive(adaptiveRating);
     }
     if (!previous || (!replaced && changedSeat) || fresh) flipped = state.human === 'black';
     const moved = !replaced && !!previous && state.moves.length > previous.moves.length;
     const animate = moved && !dragged && preferences.animate && !reduced.matches;
     const changed = !previous || replaced || fresh || changedSeat || state.moves.length !== previous.moves.length ||
-      state.over !== previous.over || state.level !== previous.level || state.offered !== previous.offered;
+      state.over !== previous.over || state.level !== previous.level || state.style !== previous.style || state.offered !== previous.offered;
     if (changed) {
+      stopPreview(false);
       advice.hidden = true;
       showIdea.hidden = true;
+      showMoveBtn.hidden = true;
+      playHintBtn.hidden = true;
+      previewLineBtn.hidden = true;
+      prevMomentBtn.hidden = true;
+      nextMomentBtn.hidden = true;
+      takeBackBtn.hidden = true;
+      playAnywayBtn.hidden = true;
+      adviceDismiss.hidden = false;
+      pendingBlunder = null;
       tip = null;
       if (study.active && !replaced) study.advance();
       if (!study.active && moved) resetReview();
       if (!study.active && !replaced && (state.moves.length || state.over || history.current)) history.save(state);
       if (!study.active) insight = state.over ? engine.advice(true) : null;
+      if (!study.active && !state.over) guardPromptVisible = false;
+      if (!study.active && !replaced && previous && !previous.over && state.over) {
+        const isDraw = state.status.startsWith('Draw');
+        const humanWon = !isDraw && state.status.toLowerCase().startsWith(state.human);
+        if (state.level === 'Adaptive') {
+          const delta = isDraw ? 15 : humanWon ? 85 : -75;
+          saveAdaptive(adaptiveRating + delta);
+          engine.setAdaptive(adaptiveRating);
+        }
+        if (state.level !== 'Local' && !isDraw && !humanWon &&
+            !preferences.blunderGuard && !blunderPrompted && engine.hasGuardableBlunder()) {
+          guardPromptVisible = true;
+        }
+      }
     }
     if (!study.active && state.over && state.moves.length >= 4) ensureReviewStarted();
     const moves = study.moves ?? state.moves;
@@ -399,6 +699,7 @@ function start(engine) {
     restart.hidden = state.over || study.active;
     finish.hidden = !state.over || study.active;
     if (!finish.hidden) renderResult();
+    guardPrompt.hidden = !guardPromptVisible || !state.over || study.active;
     renderTimeline(moves);
     if (replaced || !previous || state.status !== previous.status || previous.moves.length !== state.moves.length ||
         state.offered !== previous.offered) {
@@ -439,23 +740,41 @@ function start(engine) {
   }
 
   function play(from, to, gesture) {
+    stopPreview(false);
     const retrying = retryMoment && study.active && !study.practice && state.moves.length === retryMoment.ply;
-    const promotes = retrying && state.cells[from]?.toUpperCase() === 'P' &&
+    const promotes = state.cells[from]?.toUpperCase() === 'P' &&
       (Math.floor(to / 8) === 0 || Math.floor(to / 8) === 7) &&
       state.legal.some(([a, b]) => a === from && b === to);
     if (retrying && !promotes) {
       const activeMoment = retryMoment;
+      const priorCells = state.cells.slice();
       const outcome = engine.checkRetry({ from, to }, activeMoment);
       // Keep the same side to move so the player can immediately try again.
       if (outcome && !outcome.accepted) return handleRetryOutcome(outcome);
       if (!engine.move(from, to)) return;
       render(gesture);
-      if (outcome) handleRetryOutcome(outcome);
+      if (outcome) handleRetryOutcome(outcome, priorCells, activeMoment);
       return;
     }
+    if (!retrying && !promotes && preferences.blunderGuard && !study.active && !state.over && !state.bot) {
+      const warn = engine.checkBlunder(from, to);
+      if (warn) {
+        pendingBlunder = { from: warn.from, to: warn.to, promotion: warn.promotion || '', gesture };
+        tip = { from: warn.from, to: warn.to, refutation: warn.refutation, focal: [] };
+        board.render(state, { ...preferences, flipped, animate: false, moved: false, tip });
+        showAdviceBox({
+          title: warn.title,
+          detail: warn.detail,
+          blunder: true,
+          canPreview: Boolean(warn.refutation),
+        });
+        return;
+      }
+    }
+    pendingBlunder = null;
     if (!engine.move(from, to)) return;
-    if (retrying && promotes && engine.state().panel === 'Promotion') {
-      pendingPromotion = { from, to };
+    if (promotes && engine.state().panel === 'Promotion') {
+      pendingPromotion = { from, to, gesture };
     }
     render(gesture);
   }
@@ -466,6 +785,7 @@ function start(engine) {
     resetReview();
     retryMoment = null;
     pendingPromotion = null;
+    guardPromptVisible = false;
     if (imported) {
       history.reset();
       history.save(engine.state());
@@ -595,6 +915,7 @@ function start(engine) {
   });
 
   function seek(ply, main = false) {
+    stopPreview(false);
     const entering = !study.active;
     if (state.panel !== 'Closed') engine.command('Cancel');
     if (entering && state.moves.length > 0) ensureReviewStarted();
@@ -604,17 +925,26 @@ function start(engine) {
       announcement.textContent = 'This position is unavailable.';
       return;
     }
-    if (retryMoment && (ply !== retryMoment.ply || main)) retryMoment = null;
+    if (retryMoment && (ply !== retryMoment.ply || main)) {
+      retryMoment = null;
+      storyIndex = null;
+    }
+    solvedBaseCells = null;
+    solvedLine = null;
     pendingPromotion = null;
     board.cancel();
     render({ replaced: true });
     if (retryMoment && state.moves.length === retryMoment.ply) {
+      const moments = storyMoments();
+      const hasStory = storyIndex !== null && moments.length > 1;
       const moveLabel = (study.moves ?? state.moves)[retryMoment.ply] ?? '';
       const moveNum = moveLabel ? moveLabel.split('.')[0] : String(Math.floor(retryMoment.ply / 2) + 1);
       showAdviceBox({
-        title: `Explore move ${moveNum}`,
+        title: hasStory ? `Moment ${storyIndex + 1}/${moments.length} · Move ${moveNum}` : `Explore move ${moveNum}`,
         detail: 'Try finding a stronger move on the board.',
         reveal: true,
+        hasPrev: hasStory && storyIndex > 0,
+        hasNext: hasStory && storyIndex + 1 < moments.length,
       });
     }
     const step = review.querySelector('.steps button:enabled');
@@ -623,18 +953,35 @@ function start(engine) {
     return true;
   }
 
+  function revealHint() {
+    if (!tip || !tip.nudgeOnly) return;
+    tip = { ...tip, nudgeOnly: false };
+    board.render(state, { ...preferences, flipped, animate: false, moved: false, tip });
+    showAdviceBox({
+      title: tip.title,
+      detail: tip.detail,
+      playHint: !state.bot && !state.over,
+      canPreview: Array.isArray(tip.line) && tip.line.length >= 2,
+    });
+    board.focus();
+  }
+
   function suggest(turning) {
+    stopPreview(false);
     if (!turning && (state.bot || state.over)) return;
     if (state.panel !== 'Closed') engine.command('Cancel');
     if (turning) {
-      let result = !study.active && state.over ? insight : null;
-      if (!result && reviewData?.finished && reviewData.moments?.length) {
-        result = reviewData.moments.find(m => m.kind === 'TurningPoint' || m.kind === 'MissedChance')
-          ?? reviewData.moments[0];
+      const moments = storyMoments();
+      if (moments.length) {
+        let pick = moments.findIndex((m, i) => !storySolved.has(i) && (m.kind === 'TurningPoint' || m.kind === 'MissedChance'));
+        if (pick < 0) pick = 0;
+        return exploreMoment(moments[pick], pick);
       }
+      let result = !study.active && state.over ? insight : null;
       result ??= engine.advice(true);
-      if (result) return exploreMoment(result);
+      if (result) return exploreMoment(result, null);
       retryMoment = null;
+      storyIndex = null;
       tip = null;
       render();
       showAdviceBox({
@@ -645,14 +992,29 @@ function start(engine) {
       board.focus();
       return;
     }
+    // Pressing Hint a second time while a Stage-1 nudge is showing reveals the arrow.
+    if (tip && tip.nudgeOnly && !advice.hidden) return revealHint();
     retryMoment = null;
+    storyIndex = null;
+    solvedBaseCells = null;
+    solvedLine = null;
     const result = engine.advice(false);
-    tip = result;
+    if (!result) {
+      tip = null;
+      render();
+      showAdviceBox({
+        title: 'No hint available',
+        detail: 'Try another position.',
+      });
+      board.focus();
+      return;
+    }
+    tip = { ...result, nudgeOnly: true };
     render();
     showAdviceBox({
-      title: result ? result.title : 'No hint available',
-      detail: result?.detail || 'Try another position.',
-      reveal: false,
+      title: result.title,
+      detail: result.nudge || 'Look closely at the highlighted piece.',
+      nudge: true,
     });
     board.focus();
   }
@@ -670,16 +1032,40 @@ function start(engine) {
         break;
       case 'choose': {
         const choice = state.choices[arg];
-        const retryPromo = state.panel === 'Promotion' && pendingPromotion &&
+        const savedPromo = pendingPromotion;
+        const retryPromo = state.panel === 'Promotion' && savedPromo &&
           retryMoment && study.active && !study.practice && state.moves.length === retryMoment.ply;
         const promoLetters = ['Q', 'R', 'B', 'N'];
+        const promoLetter = promoLetters[arg] ?? 'Q';
+        const priorCells = state.cells.slice();
+        const activeMoment = retryMoment;
         const outcome = retryPromo
           ? engine.checkRetry(
-              { from: pendingPromotion.from, to: pendingPromotion.to, promotion: promoLetters[arg] ?? 'Q' },
+              { from: savedPromo.from, to: savedPromo.to, promotion: promoLetter },
               retryMoment,
             )
           : null;
         pendingPromotion = null;
+        if (state.panel === 'Promotion' && savedPromo && !retryPromo && preferences.blunderGuard && !study.active && !state.over) {
+          engine.command('Cancel');
+          const warn = engine.checkBlunder(savedPromo.from, savedPromo.to, promoLetter);
+          if (warn) {
+            pendingBlunder = { from: warn.from, to: warn.to, promotion: promoLetter, gesture: savedPromo.gesture };
+            tip = { from: warn.from, to: warn.to, refutation: warn.refutation, focal: [] };
+            render();
+            board.render(state, { ...preferences, flipped, animate: false, moved: false, tip });
+            showAdviceBox({
+              title: warn.title,
+              detail: warn.detail,
+              blunder: true,
+              canPreview: Boolean(warn.refutation),
+            });
+            return;
+          }
+          engine.move(savedPromo.from, savedPromo.to, promoLetter);
+          render(savedPromo.gesture);
+          return;
+        }
         if (outcome && !outcome.accepted) engine.command('Cancel');
         else engine.choose(arg);
         const after = engine.state();
@@ -689,7 +1075,23 @@ function start(engine) {
           return render({ fresh: true });
         }
         render();
-        if (outcome) handleRetryOutcome(outcome);
+        if (outcome) handleRetryOutcome(outcome, priorCells, activeMoment);
+        return;
+      }
+      case 'play-anyway': {
+        const saved = pendingBlunder;
+        pendingBlunder = null;
+        advice.hidden = true;
+        takeBackBtn.hidden = true;
+        playAnywayBtn.hidden = true;
+        adviceDismiss.hidden = false;
+        tip = null;
+        if (saved && engine.move(saved.from, saved.to, saved.promotion)) {
+          render(saved.gesture);
+        } else {
+          render();
+        }
+        board.focus();
         return;
       }
       case 'undo':
@@ -702,14 +1104,50 @@ function start(engine) {
       case 'open-game': return showGameDialog();
       case 'history': return showHistory();
       case 'hint': return suggest(false);
+      case 'reveal-hint': return revealHint();
+      case 'play-hint': {
+        stopPreview(false);
+        const target = tip;
+        if (!target || target.nudgeOnly || state.bot || state.over) return;
+        tip = null;
+        advice.hidden = true;
+        if (engine.move(target.from, target.to, target.promotion || '')) render();
+        else render();
+        board.focus();
+        return;
+      }
+      case 'preview-line': return togglePreviewLine();
+      case 'prev-moment': {
+        const moments = storyMoments();
+        if (storyIndex === null || storyIndex <= 0 || !moments.length) return;
+        return exploreMoment(moments[storyIndex - 1], storyIndex - 1);
+      }
+      case 'next-moment': {
+        const moments = storyMoments();
+        if (storyIndex === null || storyIndex + 1 >= moments.length) return;
+        return exploreMoment(moments[storyIndex + 1], storyIndex + 1);
+      }
       case 'turning': return suggest(true);
       case 'reveal':
-        if (retryMoment) return revealMoment(retryMoment);
+        if (retryMoment) return revealMoment(retryMoment, storyIndex);
         return;
       case 'dismiss':
+        stopPreview(false);
         advice.hidden = true;
         showIdea.hidden = true;
+        showMoveBtn.hidden = true;
+        playHintBtn.hidden = true;
+        previewLineBtn.hidden = true;
+        prevMomentBtn.hidden = true;
+        nextMomentBtn.hidden = true;
+        takeBackBtn.hidden = true;
+        playAnywayBtn.hidden = true;
+        adviceDismiss.hidden = false;
         retryMoment = null;
+        storyIndex = null;
+        solvedBaseCells = null;
+        solvedLine = null;
+        pendingBlunder = null;
         tip = null;
         render();
         board.focus();
@@ -722,11 +1160,15 @@ function start(engine) {
       case 'main': return seek(study.fork, true);
       case 'review': return seek(Math.max(0, state.moves.length - 1));
       case 'practice':
+        stopPreview(false);
         if (state.panel !== 'Closed') engine.command('Cancel');
         if (!study.active && state.moves.length > 0) ensureReviewStarted();
         if (!study.active) originalFlip = flipped;
         if (!study.play()) return render();
         retryMoment = null;
+        storyIndex = null;
+        solvedBaseCells = null;
+        solvedLine = null;
         pendingPromotion = null;
         flipped = engine.state().human === 'black';
         board.cancel();
@@ -734,8 +1176,12 @@ function start(engine) {
         board.focus();
         return;
       case 'return':
+        stopPreview(false);
         if (!study.leave()) return;
         retryMoment = null;
+        storyIndex = null;
+        solvedBaseCells = null;
+        solvedLine = null;
         pendingPromotion = null;
         flipped = originalFlip;
         board.cancel();
@@ -752,6 +1198,10 @@ function start(engine) {
         break;
       case 'save':
         Object.assign(preferences, arg);
+        if (preferences.blunderGuard) {
+          saveBlunderPrompted();
+          guardPromptVisible = false;
+        }
         try {
           localStorage.setItem('rook.display', JSON.stringify(preferences));
         } catch {
@@ -774,11 +1224,45 @@ function start(engine) {
   for (const control of document.querySelectorAll('[data-action]')) {
     control.addEventListener('click', () => action(control.dataset.action));
   }
+  function dismissGuardPrompt() {
+    saveBlunderPrompted();
+    guardPromptVisible = false;
+    guardPrompt.hidden = true;
+    board.focus();
+  }
+  enableGuardBtn.addEventListener('click', () => {
+    preferences.blunderGuard = true;
+    saveBlunderPrompted();
+    guardPromptVisible = false;
+    guardPrompt.hidden = true;
+    try {
+      localStorage.setItem('rook.display', JSON.stringify(preferences));
+    } catch {
+      // Retain the preference for this page when storage is disabled.
+    }
+    announcement.textContent = 'Blunder guard is on. Change it anytime in Settings.';
+    board.focus();
+  });
+  dismissGuardBtn.addEventListener('click', dismissGuardPrompt);
   document.addEventListener('keydown', event => {
     if (event.defaultPrevented || state.panel !== 'Closed' || event.isComposing || event.altKey ||
         event.metaKey || event.ctrlKey || event.target.closest('dialog, input, textarea, select, [role="radio"]')) return;
+    if (event.key === 'Escape' && previewState) {
+      stopPreview(true);
+      return;
+    }
     if (event.key === 'Escape' && !advice.hidden) {
       action('dismiss');
+      return;
+    }
+    if (event.key === 'Escape' && !guardPrompt.hidden) {
+      dismissGuardPrompt();
+      return;
+    }
+    if (event.key.toLowerCase() === 'h' && !event.repeat && !state.bot && !state.over) {
+      event.preventDefault();
+      event.stopPropagation();
+      action('hint');
       return;
     }
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;

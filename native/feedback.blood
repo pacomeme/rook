@@ -6,9 +6,15 @@ extern service Feedback {
 }
 
 @derive(Copy, Eq)
-priv enum Contact { Move, Capture, Castle, Check }
+priv enum Contact { Move, Capture, Castle, Check, Promote, Win, Draw }
 
-priv fn contact(before: Layout, m: Move, check: bool) -> Contact {
+priv fn contact(before: Layout, m: Move, check: bool, outcome: Outcome) -> Contact {
+    match outcome {
+        .Won { .. } => return .Win
+        .Drawn { .. } => return .Draw
+        .Playing => {}
+    }
+    if m.promotion.is_some() { return .Promote }
     if check { return .Check }
     if before.capture(m.origin, m.target) { return .Capture }
     if before.cells[m.origin] is .Some(Piece { kind: .King, .. }) &&
@@ -27,8 +33,13 @@ priv fn knock(t: f64, speed: f64, grain: f64) -> f64 {
 }
 
 priv fn Contact.wav(effect: Contact, variation: u64) -> std.bytes.Bytes {
-    // Mono signed 16-bit PCM, 24 kHz. Leave room for the second piece.
-    let count: u64 = if effect == .Castle { 4320 } else { 2880 }
+    // Mono signed 16-bit PCM, 24 kHz. Leave room for multi-tap cues.
+    let count: u64 = match effect {
+        .Castle => 4320
+        .Promote | .Draw => 4800
+        .Win => 6480
+        .Move | .Capture | .Check => 2880
+    }
     let bytes = (count * 2).to_u32()
     let out = std.bytes.Bytes.with_capacity(44 + count * 2)
     out.push_str("RIFF")
@@ -57,6 +68,13 @@ priv fn Contact.wav(effect: Contact, variation: u64) -> std.bytes.Bytes {
             .Castle => 0.62 * knock(t, 0.89 * speed, grain) +
                 (if t >= 0.065 { 0.48 * knock(t - 0.065, 1.07 * speed, grain) } else { 0.0 })
             .Check => 0.64 * knock(t, 1.17 * speed, grain)
+            .Promote => 0.50 * knock(t, 1.05 * speed, grain) +
+                (if t >= 0.048 { 0.58 * knock(t - 0.048, 1.38 * speed, grain) } else { 0.0 })
+            .Win => 0.58 * knock(t, 0.85 * speed, grain) +
+                (if t >= 0.075 { 0.52 * knock(t - 0.075, 1.27 * speed, grain) } else { 0.0 }) +
+                (if t >= 0.145 { 0.44 * knock(t - 0.145, 1.50 * speed, grain) } else { 0.0 })
+            .Draw => 0.42 * knock(t, 0.92 * speed, grain) +
+                (if t >= 0.085 { 0.38 * knock(t - 0.085, 0.86 * speed, grain) } else { 0.0 })
         }
         out.push_u16_le(((sample.to_i64() + 65536) % 65536).to_u16())
     }
@@ -82,12 +100,12 @@ fn Board.feedback(mut b: Board, before: Layout, previous_ply: u64, msg: Msg) nee
     if b.game.position.ply != previous_ply + 1 { return }
     // A restore, review step or return to live play can also advance one ply.
     let human = match msg {
-        .Input { .. } | .Choose { command: .Promote { .. } } => true
+        .Input { .. } | .Choose { command: .Promote { .. } } | .Tool { tool: .PlayAnyway } | .Tool { tool: .PlayHint } => true
         .Think { .. } => false
-        .Choose { .. } | .Continue | .Tool { .. } | .Frame { .. } | .ReviewTick { .. } | .Settings { .. } => return
+        .Choose { .. } | .Continue | .Tool { .. } | .Frame { .. } | .ReviewTick { .. } | .PreviewStep { .. } | .Settings { .. } | .Update { .. } => return
     }
     let .Some(m) = b.game.position.last else { return }
-    let effect = contact(before, m, b.game.position.check)
+    let effect = contact(before, m, b.game.position.check, b.game.position.outcome)
     if b.game.glide.is_some() {
         b.landing = .Some(Landing { effect, human, variation: previous_ply })
         return
@@ -96,20 +114,23 @@ fn Board.feedback(mut b: Board, before: Layout, previous_ply: u64, msg: Msg) nee
     Feedback.play(wav.view_of(), human)
 }
 
-test "wooden contacts distinguish check, castling and en passant" {
+test "wooden contacts distinguish check, castling, en passant, promotion and game over" {
     let before = Layout.opening()
     let pawn = Move { origin: 52, target: 36 }
-    assert contact(before, pawn, false) == .Move
-    assert contact(before, pawn, true) == .Check
+    assert contact(before, pawn, false, .Playing) == .Move
+    assert contact(before, pawn, true, .Playing) == .Check
+    assert contact(before, pawn, true, .Won { side: .White, reason: .Mate }) == .Win
+    assert contact(before, pawn, false, .Drawn { reason: .Stalemate }) == .Draw
+    assert contact(before, Move { origin: 8, target: 0, promotion: .Some(.Queen) }, false, .Playing) == .Promote
     before.cells[62] = .None
-    assert contact(before, Move { origin: 60, target: 62 }, false) == .Castle
+    assert contact(before, Move { origin: 60, target: 62 }, false, .Playing) == .Castle
     before.cells[28] = before.cells[52]
     before.ep = .Some(19)
-    assert contact(before, Move { origin: 28, target: 19 }, false) == .Capture
-    for effect in [Contact.Move, Contact.Capture, Contact.Castle, Contact.Check] {
+    assert contact(before, Move { origin: 28, target: 19 }, false, .Playing) == .Capture
+    for effect in [Contact.Move, Contact.Capture, Contact.Castle, Contact.Check, Contact.Promote, Contact.Win, Contact.Draw] {
         let wav = effect.wav(0)
         let alternate = effect.wav(1)
-        assert wav.len() <= 44 + 4320 * 2
+        assert wav.len() <= 44 + 6480 * 2
         assert std.bytes.load_u32_le(wav.view_of(), 40).to_u64() == wav.len() - 44
         assert std.bytes.load_u16_le(wav.view_of(), 44) == 0
         let different: u64 = 0

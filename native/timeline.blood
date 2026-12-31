@@ -44,26 +44,43 @@ priv fn scrubber(mut v: ui.View<Msg>, b: Board, ply: u64, end: u64, w: f64) {
             }
         }
         block(mut v, "rail", 6.0, 10.0, travel, 2.0, solid(mut v, 0x565A56))
+        if main_line && b.review_pass is .Some(rp) && !rp.is_finished() && end > 0 {
+            let (done_n, total_n) = rp.progress()
+            if total_n > 0 && done_n > 0 {
+                let scan_w = travel * (done_n.to_f64() / total_n.to_f64()).clamp(0.0, 1.0)
+                let scan_style = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(ACCENT, 0.35)) })
+                block(mut v, "scan", 6.0, 10.0, scan_w, 2.0, scan_style)
+            }
+        }
         if fill > 0.0 { block(mut v, "played", 6.0, 10.0, fill, 2.0, solid(mut v, ACCENT)) }
         let thumb = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(ACCENT, 1.0)), corners: .Circle })
         block(mut v, "thumb", fill, 5.0, 12.0, 12.0, thumb)
         if main_line && b.review_pass is .Some(rp) && end > 0 {
             let moments = rp.moments()
             for idx in 0..moments.len() {
-                let px = 2.0 + (std.num.min(moments[idx].ply, end).to_f64() / end.to_f64()) * travel
-                let pip_color: u32 = if moments[idx].kind == .ResourcefulSave { 0x8ECAE6 } else { ACCENT }
-                let pip_label = "Key moment: ${moments[idx].title}"
-                let pip_style = v.style(ui.Style {
-                    bg: .Some(ui.Color.from_rgb(pip_color, 0.92)),
-                    hover_bg: .Some(ui.Color.from_rgb(LABEL, 1.0)),
-                    border: .Some(ui.Color.from_rgb(INK, 0.85)),
-                    border_w: 1.0,
+                let px = 6.0 + (std.num.min(moments[idx].ply, end).to_f64() / end.to_f64()) * travel
+                let solved = idx < 4 && b.story_solved[idx]
+                let active = moments[idx].ply == ply
+                let pip_color: u32 = if solved { LABEL } else if moments[idx].kind == .ResourcefulSave { 0x8ECAE6 } else { ACCENT }
+                let pip_label = "Key moment ${idx + 1} of ${moments.len()}: ${moments[idx].title}"
+                let clear_hit = v.style(ui.Style {
+                    bg: .Some(ui.Color.clear()),
+                    hover_bg: .Some(ui.Color.from_rgb(LABEL, 0.14)),
                     corners: .Circle
                 })
-                v.stack("pip$idx", at(px, 7.0)) { mut v =>
-                    v.button_box("jump", "", .Fixed { pt: 8.0 }, .Fixed { pt: 8.0 }, pip_style,
+                let dot_size: f64 = if active { 10.0 } else { 8.0 }
+                let dot_off = (18.0 - dot_size) * 0.5
+                let dot_style = v.style(ui.Style {
+                    bg: .Some(ui.Color.from_rgb(pip_color, 0.95)),
+                    border: .Some(ui.Color.from_rgb(INK, 0.9)),
+                    border_w: 1.25,
+                    corners: .Circle
+                })
+                v.stack("pip$idx", at(px - 9.0, 2.0)) { mut v =>
+                    v.button_box("jump", "", .Fixed { pt: 18.0 }, .Fixed { pt: 18.0 }, clear_hit,
                         .Tool { tool: .JumpMoment { index: idx } })
                     v.describe_label(pip_label)
+                    block(mut v, "dot", dot_off, dot_off, dot_size, dot_size, dot_style)
                 }
             }
         }
@@ -135,9 +152,11 @@ fn review_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
     let progress = if b.game.bot_turn() { "Thinking…" } else { "$ply/$end" }
     let wide = w >= 464.0
     let eco = p.opening_info()
+    let moment_count = b.story_count()
+    let has_finish_story = finished && (moment_count > 0 || b.insight.is_some())
     let back = if wide { 116.0f64 } else { 62.0f64 }
     let start: f64 = if !finished { if wide && eco.is_some() { 148.0 } else { 76.0 } } else if wide { 166.0 } else { 148.0 }
-    let action = w - back - (if finished { 8.0 } else { 84.0 })
+    let action = w - back - (if finished && !has_finish_story { 8.0 } else { 84.0 })
     let step = std.num.min(42.0, (action - start) / 4.0)
     let x = (start + action - step * 4.0) / 2.0
     if finished {
@@ -162,6 +181,9 @@ fn review_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
     study_button(mut v, "end", x + step * 3.0, 6.0, step, "›|", .Seek { ply: end }, 0, false, "End position", .Transport)
     if b.game.position.outcome == .Playing && b.game.mode == .Local {
         study_button(mut v, "practice", action, 6.0, 76.0, "Play Rook", .Practice)
+    } else if has_finish_story {
+        let cap = if moment_count >= 2 { "Explore $moment_count" } else { "Explore" }
+        study_button(mut v, "story", action, 6.0, 76.0, cap, .Analyze, 0, true, "Explore key moments")
     } else if !finished {
         study_button(mut v, "analysis", action, 6.0, 76.0, "Analyze", .Analyze)
     }
@@ -169,7 +191,12 @@ fn review_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
         .Return, 0, false, "Return to game")
     block(mut v, "actions", w - back - 8.0, 14.0, 1.0, 16.0, study_rule(mut v))
     scrubber(mut v, b, ply, end, w)
-    ribbon(mut v, p, ply, w - 80.0)
+    let show_moments_pill = wide && moment_count > 0 && b.variation.is_none() && b.game.mode == .Local
+    ribbon(mut v, p, ply, if show_moments_pill { w - 160.0 } else { w - 80.0 })
+    if show_moments_pill {
+        let cap = if moment_count == 1 { "1 moment" } else { "$moment_count moments" }
+        study_button(mut v, "moments", w - 150.0, 60.0, 78.0, cap, .Analyze, 0, false, "Explore key moments")
+    }
     block(mut v, "divider", w - 68.0, 67.0, 1.0, 18.0, study_rule(mut v))
     study_button(mut v, "notation", w - 64.0, 60.0, 56.0, "Moves", .Moves, 0, false, "Open scoresheet")
 }

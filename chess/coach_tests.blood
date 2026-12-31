@@ -414,3 +414,69 @@ test "Position.check_retry accepts exact and strong alternatives and refutes blu
     assert bad.refutation == .Some(Move { origin: 3, target: 39 })
     assert bad.detail.contains("Qh4#")
 }
+
+test "Position.check_blunder catches mate-in-1 and hanging pieces without flagging safe moves" {
+    // 1. Allows mate-in-1 (Fool's Mate: 1. f3 e5 2. g4?)
+    let fools = Position.opening()
+    assert fools.play(53, 45)
+    assert fools.play(12, 28)
+    let warn_mate = fools.check_blunder(Move { origin: 54, target: 38 })
+    assert warn_mate.is_some()
+    if warn_mate is .Some(w) {
+        assert w.title == "Checkmate threat"
+        assert w.refutation == .Some(Move { origin: 3, target: 39 })
+    }
+    // Safe alternative e4 is not flagged.
+    assert fools.check_blunder(Move { origin: 52, target: 36 }).is_none()
+
+    // 2. Moves queen directly onto an attacked undefended square.
+    let .Some(hang_q) = Position.from_fen("6k1/8/8/3n4/8/8/4Q3/4K3 w - - 0 1") else { assert false; return }
+    let warn_q = hang_q.check_blunder(Move { origin: 52, target: 44 })
+    assert warn_q.is_some()
+    if warn_q is .Some(w) {
+        assert w.title == "Undefended queen"
+        assert w.refutation == .Some(Move { origin: 27, target: 44 })
+    }
+    // Moving queen to a safe square e4 is not flagged.
+    assert hang_q.check_blunder(Move { origin: 52, target: 36 }).is_none()
+
+    // 3. Moves a defender away leaving a rook newly hanging.
+    let .Some(defend_r) = Position.from_fen("4k3/4r3/8/8/8/8/4R3/3Q2K1 w - - 0 1") else { assert false; return }
+    let warn_r = defend_r.check_blunder(Move { origin: 59, target: 56 })
+    assert warn_r.is_some()
+    if warn_r is .Some(w) {
+        assert w.title == "Exposed rook"
+        assert w.refutation == .Some(Move { origin: 12, target: 52 })
+    }
+}
+
+test "Position.has_guardable_blunder identifies games where a side blundered" {
+    let .Some(fools) = Position.from_pgn("1. f3 e5 2. g4 Qh4# 0-1") else { assert false; return }
+    assert fools.has_guardable_blunder(.White)
+    assert !fools.has_guardable_blunder(.Black)
+
+    let .Some(clean) = Position.from_pgn("1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 *") else { assert false; return }
+    assert !clean.has_guardable_blunder(.White)
+    assert !clean.has_guardable_blunder(.Black)
+
+    let .Some(hung) = Position.from_pgn("1. e4 e5 2. Qh5 Nc6 3. Qxe5+ Nxe5 *") else { assert false; return }
+    assert hung.has_guardable_blunder(.White)
+    assert !hung.has_guardable_blunder(.Black)
+}
+
+test "hint provides a spoiler-free nudge and a validated preview line" {
+    let fork_pos = Position.start(diagram("r3k3/8/8/1N6/8/8/8/4K3", .White))
+    let .Some(advice) = fork_pos.hint() else { assert false; return }
+    assert advice.title == "Fork"
+    assert !advice.nudge.is_empty()
+    assert advice.nudge.contains("knight") && advice.nudge.contains("b5")
+    assert !advice.nudge.contains("Nc7") && !advice.nudge.contains("c7")
+    assert !advice.line.is_empty()
+    assert advice.line[0] == advice.suggestion
+    // Every move in the preview line must be legal in sequence.
+    let cur = fork_pos.layout.clone()
+    for m in advice.line {
+        let .Some(next) = cur.after(m) else { assert false; return }
+        cur = next
+    }
+}

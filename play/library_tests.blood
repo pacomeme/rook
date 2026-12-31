@@ -107,3 +107,22 @@ test "legacy resume rejects custom root even when opening moves replay" {
     assert opening.position.play(52, 36)
     assert opening.save().is_some()
 }
+
+test "R2 library records round-trip Beginner, Adaptive, and all four AI styles" {
+    for level in [Level.Beginner, .Easy, .Normal, .Hard, .Adaptive] {
+        for style in STYLES {
+            let g = Game.computer_opening()
+            g.level = level
+            g.style = style
+            assert g.position.play(52, 36)
+            let rec = g.record()
+            if style == .Balanced {
+                assert !rec.contains(":T") && !rec.contains(":P") && !rec.contains(":G")
+            }
+            let .Some(loaded) = Game.load_record(rec) else { assert false; return }
+            assert loaded.level == level
+            assert loaded.style == style
+            assert loaded.record() == rec
+        }
+    }
+}

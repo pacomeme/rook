@@ -8,7 +8,7 @@ enum Panel {
     More
     Options
     ConfirmNew
-    ConfirmMode { mode: Mode, level: Level, human: Side }
+    ConfirmMode { mode: Mode, level: Level, style: Style = .Balanced, human: Side }
     ConfirmResign
     Promotion { origin: Square, target: Square }
 }
@@ -20,6 +20,7 @@ enum Command {
     Options
     ChooseLocal
     ChooseComputer { level: Level }
+    ChooseStyle { style: Style }
     ChooseSide { side: Side }
     ChooseRandom
     ConfirmMode
@@ -77,9 +78,11 @@ fn Game.status(g: Game) -> str {
 
 fn Level.label(level: Level) -> str {
     match level {
+        .Beginner => "Beginner"
         .Easy => "Easy"
         .Normal => "Normal"
         .Hard => "Hard"
+        .Adaptive => "Adaptive"
     }
 }
 
@@ -94,6 +97,7 @@ fn Command.title(c: Command, p: Position) -> str {
         .Options => "Play options…"
         .ChooseLocal => "Two players"
         .ChooseComputer { level } => "Computer · ${level.label()}"
+        .ChooseStyle { style } => "Style · ${style.label()}"
         .ChooseSide { side } => "Play as ${side.name()}…"
         .ChooseRandom => "Random side…"
         .ConfirmMode => "Switch and start over"
@@ -140,8 +144,11 @@ fn Game.choices(g: Game) -> Vec<Command> {
         }
         .Options => {
             choices.push(.ChooseLocal)
-            for level in [Level.Easy, .Normal, .Hard] {
+            for level in [Level.Adaptive, .Beginner, .Easy, .Normal, .Hard] {
                 choices.push(.ChooseComputer { level })
+            }
+            for style in STYLES {
+                choices.push(.ChooseStyle { style })
             }
             choices.push(.ChooseSide { side: .White })
             choices.push(.ChooseRandom)
@@ -203,37 +210,49 @@ fn Game.command(mut g: Game, c: Command, random_side: Side = .White) {
             g.open_panel(.Options)
             if g.mode == .Computer {
                 g.cursor = match g.level {
-                    .Easy => 1
-                    .Normal => 2
-                    .Hard => 3
+                    .Adaptive => 1
+                    .Beginner => 2
+                    .Easy => 3
+                    .Normal => 4
+                    .Hard => 5
                 }
             }
         }
         .ChooseLocal => {
             let level = g.level
-            g.choose_mode(.Local, level, .White)
+            let style = g.style
+            g.choose_mode(.Local, level, style, .White)
         }
         .ChooseComputer { level } => {
             let human = g.human
-            g.choose_mode(.Computer, level, human)
+            let style = g.style
+            g.choose_mode(.Computer, level, style, human)
+        }
+        .ChooseStyle { style } => {
+            let level = g.level
+            let human = g.human
+            g.choose_mode(.Computer, level, style, human)
         }
         .ChooseSide { side } => {
             let level = g.level
-            g.choose_mode(.Computer, level, side)
+            let style = g.style
+            g.choose_mode(.Computer, level, style, side)
         }
         .ChooseRandom => {
             let level = g.level
+            let style = g.style
             if g.position.outcome == .Playing && g.position.ply > 0 {
-                g.open_panel(.ConfirmMode { mode: .Computer, level, human: random_side })
+                g.open_panel(.ConfirmMode { mode: .Computer, level, style, human: random_side })
             } else {
                 g.mode = .Computer
                 g.human = random_side
                 g.position = Position.opening()
             }
         }
-        .ConfirmMode => if pending is .ConfirmMode { mode, level, human } {
+        .ConfirmMode => if pending is .ConfirmMode { mode, level, style, human } {
             g.mode = mode
             g.level = level
+            g.style = style
             g.human = human
             g.position = Position.opening()
         }
@@ -256,14 +275,16 @@ fn Game.command(mut g: Game, c: Command, random_side: Side = .White) {
     }
 }
 
-fn Game.choose_mode(mut g: Game, mode: Mode, level: Level, human: Side) {
+fn Game.choose_mode(mut g: Game, mode: Mode, level: Level, style: Style, human: Side) {
     if mode == g.mode && human == g.human {
         g.level = level
+        g.style = style
     } else if g.position.outcome == .Playing && g.position.ply > 0 {
-        g.open_panel(.ConfirmMode { mode, level, human })
+        g.open_panel(.ConfirmMode { mode, level, style, human })
     } else {
         g.mode = mode
         g.level = level
+        g.style = style
         g.human = human
         g.position = Position.opening()
     }

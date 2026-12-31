@@ -1,21 +1,21 @@
 Package {
     name: "rook"
-    version: "0.4.0"
+    version: "0.5.0"
     toolchain: "0.0.26"
     caps: [.Stdio, .Env, .Fs, .Clock]
     entry: "rook.main"
     windows: Windows { icon: "packaging/rook.ico", product: "Rook", description: "Rook chess" }
     ffi: Ffi {
-        symbols: ["rook_reduce_motion", "rook_install_menu", "rook_prepare", "rook_light", "rook_path", "rook_window", "rook_feedback"]
+        symbols: ["rook_reduce_motion", "rook_install_menu", "rook_prepare", "rook_light", "rook_path", "rook_window", "rook_feedback", "rook_update_disabled", "rook_update_start", "rook_update_poll", "rook_update_open_url"]
         macos: Link {
-            c_sources: ["mac/preferences.m", "mac/feedback.m"]
+            c_sources: ["mac/preferences.m", "mac/feedback.m", "mac/update.m"]
             c_flags: ["-fobjc-arc"]
             frameworks: ["AppKit", "UniformTypeIdentifiers"]
         }
-        linux: Link { c_sources: ["linux/preferences.c", "linux/feedback.c"], libs: ["gio-2.0", "gobject-2.0", "glib-2.0", "dl", "pthread"] }
+        linux: Link { c_sources: ["linux/preferences.c", "linux/feedback.c", "linux/update.c"], libs: ["gio-2.0", "gobject-2.0", "glib-2.0", "dl", "pthread"] }
         windows: Link {
-            c_sources: ["windows/preferences.c", "windows/feedback.c"]
-            libs: ["user32", "comdlg32", "advapi32", "winmm"]
+            c_sources: ["windows/preferences.c", "windows/feedback.c", "windows/update.c"]
+            libs: ["user32", "comdlg32", "advapi32", "winmm", "winhttp", "shell32"]
             ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
         }
     }

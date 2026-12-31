@@ -14,12 +14,21 @@ struct Advice {
     refutation: Option<Move> = .None
     win_before: u64 = 50
     win_after: u64 = 50
+    nudge: str = ""
+    line: Vec<Move> = []
 }
 
 struct RetryOutcome {
     accepted: bool
     title: str
     detail: str
+    refutation: Option<Move> = .None
+}
+
+struct BlunderWarning {
+    title: str
+    detail: str
+    move_played: Move
     refutation: Option<Move> = .None
 }
 
@@ -102,6 +111,74 @@ priv fn format_san(before: Layout, m: Move) -> str {
         }
     }
     san
+}
+
+priv fn piece_kind_name(kind: Kind) -> str {
+    match kind {
+        .Pawn => "pawn"
+        .Knight => "knight"
+        .Bishop => "bishop"
+        .Rook => "rook"
+        .Queen => "queen"
+        .King => "king"
+    }
+}
+
+// Validate a short tactical preview line (up to 4 plies) starting with `first`.
+priv fn preview_line(before: Layout, first: Move, pv: Vec<Move>) -> Vec<Move> {
+    let out = Vec.with_capacity<Move>(4)
+    let .Some(cur) = before.after(first) else { return out }
+    out.push(first)
+    if !pv.is_empty() && pv[0] == first {
+        let limit = std.num.min(pv.len(), 4)
+        for i in 1..limit {
+            let next_m = pv[i]
+            let .Some(after) = cur.after(next_m) else { break }
+            out.push(next_m)
+            cur = after
+        }
+    }
+    out
+}
+
+priv const NUDGE_TAILS: [(str, str); 22] = [
+    ("Mate in one", "can deliver checkmate in one."),
+    ("Back-rank mate", "can deliver checkmate in one."),
+    ("Smothered mate", "can deliver checkmate in one."),
+    ("Forced mate", "starts a forcing mating attack."),
+    ("Stalemate", "can force a draw."),
+    ("Promotion", "can advance to promote."),
+    ("Free capture", "can win an undefended piece."),
+    ("Winning capture", "has a strong capture available."),
+    ("Consider a capture", "has a strong capture available."),
+    ("Fork", "can attack two targets at once."),
+    ("Pin", "can pin an enemy piece."),
+    ("Skewer", "can line up a skewer."),
+    ("Discovered check", "uncovers a check when it moves."),
+    ("Discovered attack", "opens a hidden attack when it moves."),
+    ("Trapped piece", "can cut off an enemy piece."),
+    ("Escape check", "has the safest answer to check."),
+    ("Castling", "can castle to safety."),
+    ("Give check", "has a forcing check."),
+    ("Knight outpost", "has a protected outpost."),
+    ("Passed pawn", "can push as a passed pawn."),
+    ("Open file", "can claim an active file."),
+    ("Develop a piece", "can develop off the back rank."),
+]
+
+// Stage-1 coaching nudge: points to the right piece and motif without giving
+// away the destination square or move notation.
+fn nudge_for_move(before: Layout, m: Move, title: str) -> str {
+    let origin = sq_name(m.origin)
+    let piece_name = if before.cells[m.origin] is .Some(p) { piece_kind_name(p.kind) } else { "piece" }
+    let tail = if title == "Take the center" { "can claim central space." } else { "has a strong move here." }
+    for pair in NUDGE_TAILS {
+        if pair.0 == title {
+            tail = pair.1
+            break
+        }
+    }
+    "Your $piece_name on $origin $tail"
 }
 
 priv fn wp_rounded(cp: i64) -> u64 {
@@ -634,6 +711,8 @@ fn Position.hint(p: Position) -> Option<Advice> {
     if immediate_mate(p.layout) is .Some(mate) {
         let (title, detail, focal) = classify_move(p.layout, mate, [mate], SEARCH_MATE - 1)
         let wp = wp_rounded(SEARCH_MATE - 1)
+        let nudge = nudge_for_move(p.layout, mate, title)
+        let line = preview_line(p.layout, mate, [mate])
         return .Some(Advice {
             ply: p.ply,
             title,
@@ -643,7 +722,9 @@ fn Position.hint(p: Position) -> Option<Advice> {
             focal,
             refutation: .None,
             win_before: wp,
-            win_after: wp
+            win_after: wp,
+            nudge,
+            line
         })
     }
     let s = Search.start_bounded(p, 4, 4, std.u64.MAX, std.u64.MAX, Personality.balanced())
@@ -653,6 +734,8 @@ fn Position.hint(p: Position) -> Option<Advice> {
     let cp = s.score()
     let (title, detail, focal) = classify_move(p.layout, m, pv, cp)
     let wp = wp_rounded(cp)
+    let nudge = nudge_for_move(p.layout, m, title)
+    let line = preview_line(p.layout, m, pv)
     .Some(Advice {
         ply: p.ply,
         title,
@@ -662,7 +745,9 @@ fn Position.hint(p: Position) -> Option<Advice> {
         focal,
         refutation: .None,
         win_before: wp,
-        win_after: wp
+        win_after: wp,
+        nudge,
+        line
     })
 }
 
@@ -775,7 +860,9 @@ fn GameReview.finalize_moments(mut r: GameReview) {
                 focal: [Square.check(enemy_k), .None],
                 refutation: .None,
                 win_before: w_before,
-                win_after: 100
+                win_after: 100,
+                nudge: nudge_for_move(before, played, "Mate in one"),
+                line: preview_line(before, played, [played])
             })
             scores.push(10_000)
             prev_drop = drop
@@ -796,7 +883,9 @@ fn GameReview.finalize_moments(mut r: GameReview) {
                 focal: [Square.check(enemy_k), .None],
                 refutation: ref_opt,
                 win_before: w_before,
-                win_after: w_after
+                win_after: w_after,
+                nudge: nudge_for_move(before, mm, "Mate in one"),
+                line: preview_line(before, mm, [mm])
             })
             scores.push(10_000)
             prev_drop = drop
@@ -822,7 +911,9 @@ fn GameReview.finalize_moments(mut r: GameReview) {
                 focal,
                 refutation: .None,
                 win_before: w_before,
-                win_after: w_after
+                win_after: w_after,
+                nudge: nudge_for_move(before, played, "Resourceful save"),
+                line: preview_line(before, played, r.pvs[ply])
             })
             scores.push(prio)
             prev_drop = drop
@@ -833,7 +924,7 @@ fn GameReview.finalize_moments(mut r: GameReview) {
         if best_m != played {
             if ply > 0 && prev_drop >= 12 && drop >= 12 {
                 let best_san = format_san(before, best_m)
-                let (_, _, focal) = classify_move(before, best_m, r.pvs[ply], mover_best_cp)
+                let (motif_title, _, focal) = classify_move(before, best_m, r.pvs[ply], mover_best_cp)
                 let mult: u64 = if crosses_threshold(w_before, w_after) { drop * 3 / 2 } else { drop }
                 cands.push(Advice {
                     ply,
@@ -844,7 +935,9 @@ fn GameReview.finalize_moments(mut r: GameReview) {
                     focal,
                     refutation: ref_opt,
                     win_before: w_before,
-                    win_after: w_after
+                    win_after: w_after,
+                    nudge: nudge_for_move(before, best_m, motif_title),
+                    line: preview_line(before, best_m, r.pvs[ply])
                 })
                 scores.push(mult + 20)
                 prev_drop = drop
@@ -863,7 +956,9 @@ fn GameReview.finalize_moments(mut r: GameReview) {
                     focal,
                     refutation: ref_opt,
                     win_before: w_before,
-                    win_after: w_after
+                    win_after: w_after,
+                    nudge: nudge_for_move(before, best_m, title),
+                    line: preview_line(before, best_m, r.pvs[ply])
                 })
                 scores.push(prio)
             }
@@ -1062,7 +1157,9 @@ fn Position.turning_point(p: Position) -> Option<Advice> {
                     kind: .TurningPoint,
                     focal: [enemy_k, .None],
                     win_before: 100,
-                    win_after: 50
+                    win_after: 50,
+                    nudge: nudge_for_move(layout, m, "Mate in one"),
+                    line: preview_line(layout, m, [m])
                 })
             }
             if played_mate {
@@ -1078,7 +1175,9 @@ fn Position.turning_point(p: Position) -> Option<Advice> {
                     kind: .TurningPoint,
                     focal: [enemy_k, .None],
                     win_before: 50,
-                    win_after: 100
+                    win_after: 100,
+                    nudge: nudge_for_move(layout, played, "Mate in one"),
+                    line: preview_line(layout, played, [played])
                 })
             }
 
@@ -1104,7 +1203,9 @@ fn Position.turning_point(p: Position) -> Option<Advice> {
                     detail,
                     suggestion: m,
                     kind: .TurningPoint,
-                    focal: [.Some(m.target), .None]
+                    focal: [.Some(m.target), .None],
+                    nudge: nudge_for_move(layout, m, if unattacked { "Free capture" } else { "Winning capture" }),
+                    line: preview_line(layout, m, [m])
                 })
                 rank = score
             }
@@ -1130,4 +1231,143 @@ fn Position.turning_point(p: Position) -> Option<Advice> {
         return pick
     }
     .None
+}
+
+// Find the opponent's strongest legal capture onto target_sq and its SEE gain.
+priv fn best_capture_onto(b: FastBoard, attacker_side: u64, target_sq: u64) -> (Option<Move>, i64) {
+    if target_sq >= 64 || attacker_side > 1 { return (.None, 0) }
+    let probe = if b.turn.to_u64() == attacker_side { b.clone() } else { b.make_null() }
+    let atts = probe.attackers(target_sq, attacker_side)
+    if atts == 0 { return (.None, 0) }
+    let ksq = probe.kings[attacker_side].to_u64()
+    let pinned = probe.pinned(attacker_side)
+    let best_m: Option<Move> = .None
+    let best: i64 = -1_000_000
+    while atts != 0 {
+        let asq = atts.trailing_zeros()
+        atts &= atts - 1
+        let k = board_kind_at(probe, asq)
+        if k == BB_KING && probe.is_attacked(target_sq, attacker_side ^ 1) { continue }
+        if k != BB_KING && ((pinned >> asq) & 1) != 0 && ((line_bb(ksq, asq) >> target_sq) & 1) == 0 {
+            continue
+        }
+        let promo: Option<Promotion> = if k == BB_PAWN && (target_sq / 8 == 0 || target_sq / 8 == 7) {
+            .Some(.Queen)
+        } else { .None }
+        let m = Move { origin: Square(asq), target: Square(target_sq), promotion: promo }
+        let sc = probe.see(m)
+        if best_m.is_none() || sc > best {
+            best = sc
+            best_m = .Some(m)
+        }
+    }
+    (best_m, best)
+}
+
+priv fn has_safe_alternative(fb: FastBoard, layout: Layout, skip: Move) -> bool {
+    let moves = Vec.with_capacity<Move>(48)
+    fb.generate_legal(.All, mut moves)
+    for alt in moves {
+        if alt == skip { continue }
+        if fb.see(alt) < 0 { continue }
+        if layout.after(alt) is .Some(after_alt) {
+            if immediate_mate(after_alt).is_none() { return true }
+        }
+    }
+    false
+}
+
+// Fast, instant opt-in blunder check for casual players: flags moves that allow
+// immediate checkmate-in-1 or hang a minor/major piece cleanly (SEE loss >= 250)
+// whenever a safer legal alternative exists.
+fn Position.check_blunder(p: Position, m: Move) -> Option<BlunderWarning> {
+    if p.outcome != .Playing { return .None }
+    let .Some(after) = p.layout.after(m) else { return .None }
+    let .Some(moved_piece) = p.layout.cells[m.origin] else { return .None }
+    // Never interrupt a move that delivers checkmate or stalemate.
+    if !after.has_move() { return .None }
+
+    let fb = FastBoard.from_layout(p.layout)
+    let after_fb = fb.make_move(m)
+    let us = fb.turn.to_u64()
+    let them = us ^ 1
+    let san = format_san(p.layout, m)
+
+    // 1. Allows immediate checkmate-in-1.
+    if immediate_mate(after) is .Some(mate_m) {
+        if has_safe_alternative(fb, p.layout, m) {
+            let mate_san = format_san(after, mate_m)
+            return .Some(BlunderWarning {
+                title: "Checkmate threat",
+                detail: "$san allows $mate_san. Play anyway or take back?",
+                move_played: m,
+                refutation: .Some(mate_m)
+            })
+        }
+        return .None
+    }
+
+    // 2. Moves a piece onto a square where it is cleanly lost (SEE <= -250).
+    let move_see = fb.see(m)
+    let moved_kind = board_kind_at(after_fb, m.target)
+    if move_see <= -250 && moved_kind >= BB_KNIGHT && moved_kind <= BB_QUEEN {
+        let (cap_m, cap_see) = best_capture_onto(after_fb, them, m.target)
+        if cap_m is .Some(ref_m) && cap_see >= 250 && has_safe_alternative(fb, p.layout, m) {
+            let ref_san = format_san(after, ref_m)
+            let name = kind_name_idx(moved_kind)
+            return .Some(BlunderWarning {
+                title: "Undefended $name",
+                detail: "$san leaves your $name on ${sq_name(m.target)} exposed to $ref_san.",
+                move_played: m,
+                refutation: .Some(ref_m)
+            })
+        }
+    }
+
+    // 3. Leaves another minor/major piece newly hanging after moving a defender away.
+    let gained: i64 = if fb.is_capture(m) && move_see > 0 { move_see } else { 0 }
+    if gained < 200 {
+        let own_pieces = (after_fb.pieces[BB_KNIGHT] | after_fb.pieces[BB_BISHOP] |
+            after_fb.pieces[BB_ROOK] | after_fb.pieces[BB_QUEEN]) & after_fb.colors[us] &
+            ((1u64 << m.target) ^ ALL_SQUARES)
+        let worst_sq: u64 = 64
+        let worst_see: i64 = 249
+        let worst_ref: Option<Move> = .None
+        while own_pieces != 0 {
+            let sq = own_pieces.trailing_zeros()
+            own_pieces &= own_pieces - 1
+            let (after_cap, after_see) = best_capture_onto(after_fb, them, sq)
+            if after_cap.is_none() || after_see <= worst_see { continue }
+            let (_, before_see) = best_capture_onto(fb, them, sq)
+            if before_see >= 250 { continue }
+            worst_sq = sq
+            worst_see = after_see
+            worst_ref = after_cap
+        }
+        if worst_sq < 64 && worst_ref is .Some(ref_m) && has_safe_alternative(fb, p.layout, m) {
+            let vkind = board_kind_at(after_fb, worst_sq)
+            let vname = kind_name_idx(vkind)
+            let ref_san = format_san(after, ref_m)
+            return .Some(BlunderWarning {
+                title: "Exposed $vname",
+                detail: "$san leaves your $vname on ${sq_name(worst_sq)} open to $ref_san.",
+                move_played: m,
+                refutation: .Some(ref_m)
+            })
+        }
+    }
+    .None
+}
+
+// True when `side` played at least one move that Blunder guard would have
+// flagged (allowing immediate checkmate-in-1 or cleanly hanging a piece).
+fn Position.has_guardable_blunder(p: Position, side: Side) -> bool {
+    let cur = p.root()
+    for m in p.played {
+        if cur.layout.turn == side && cur.check_blunder(m).is_some() {
+            return true
+        }
+        if !cur.commit(m) { break }
+    }
+    false
 }

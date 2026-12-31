@@ -3,7 +3,22 @@ namespace rook
 // Cooperative explicit-stack iterative deepening alpha-beta engine running
 // directly on FastBoard, TranspositionTable, Tapered HCE, and Win% Softmax.
 @derive(Copy, Eq)
-enum Level { Easy, Normal, Hard }
+enum Level { Beginner, Easy, Normal, Hard, Adaptive }
+
+@derive(Copy, Eq)
+enum AdaptiveOutcome { HumanWin, Draw, RookWin }
+
+const ADAPTIVE_DEFAULT: u64 = 500
+const ADAPTIVE_MAX: u64 = 1000
+
+fn adaptive_next(rating: u64, outcome: AdaptiveOutcome) -> u64 {
+    let cur = std.num.min(rating, ADAPTIVE_MAX)
+    match outcome {
+        .HumanWin => std.num.min(cur + 85, ADAPTIVE_MAX)
+        .Draw => std.num.min(cur + 15, ADAPTIVE_MAX)
+        .RookWin => cur.saturating_sub(75)
+    }
+}
 
 const SEARCH_LIMIT: i64 = 1_000_000
 const SEARCH_MATE: i64 = 100_000
@@ -70,6 +85,7 @@ struct Search {
     priv tt: TranspositionTable
     priv personality: Personality
     priv level: Level = .Normal
+    priv adaptive: u64 = ADAPTIVE_DEFAULT
     priv killers: [Option<Move>; 96] = [.None; 96]
     priv history_table: Vec<i32>
     priv pv_table: Vec<u16>
@@ -140,20 +156,46 @@ priv fn victim_value(board: FastBoard, m: Move) -> i64 {
     }
 }
 
-fn Level.limits(level: Level) -> (u64, u64) {
+fn Level.limits_for(level: Level, adaptive: u64) -> (u64, u64) {
     match level {
+        .Beginner => (2u64, 100_000_000u64)
         .Easy => (3u64, 150_000_000u64)
         .Normal => (6u64, 450_000_000u64)
         .Hard => (24u64, 1_000_000_000u64)
+        .Adaptive => {
+            let r = std.num.min(adaptive, ADAPTIVE_MAX)
+            if r < 200 { (2u64, 110_000_000u64) }
+            else if r < 420 { (3u64, 160_000_000u64) }
+            else if r < 680 { (5u64, 340_000_000u64) }
+            else if r < 860 { (7u64, 550_000_000u64) }
+            else { (16u64, 850_000_000u64) }
+        }
+    }
+}
+
+fn Level.limits(level: Level) -> (u64, u64) {
+    level.limits_for(ADAPTIVE_DEFAULT)
+}
+
+priv fn Level.q_limit_for(level: Level, adaptive: u64) -> u64 {
+    match level {
+        .Beginner => 0u64
+        .Easy => 2u64
+        .Normal => 6u64
+        .Hard => 8u64
+        .Adaptive => {
+            let r = std.num.min(adaptive, ADAPTIVE_MAX)
+            if r < 200 { 0u64 }
+            else if r < 420 { 2u64 }
+            else if r < 680 { 5u64 }
+            else if r < 860 { 6u64 }
+            else { 8u64 }
+        }
     }
 }
 
 priv fn Level.q_limit(level: Level) -> u64 {
-    match level {
-        .Easy => 2u64
-        .Normal => 6u64
-        .Hard => 8u64
-    }
+    level.q_limit_for(ADAPTIVE_DEFAULT)
 }
 
 fn Search.start_bounded(p: Position, depth_limit: u64, q_limit: u64,
@@ -248,17 +290,34 @@ fn Search.start(p: Position, level: Level, now_ns: u64) -> Search {
     s
 }
 
-// Seeded choices use Win% Softmax with adaptive temperature on Easy and tight
-// opening variation in the first 12 plies on Normal and Hard.
-fn Search.start_varied(p: Position, level: Level, now_ns: u64, seed: u64) -> Search {
-    let s = Search.start(p, level, now_ns)
+// Seeded choices use Win% Softmax with adaptive temperature on Beginner/Easy/Adaptive
+// and tight opening variation in the first 12 plies on Normal and Hard.
+fn Search.start_styled(p: Position, level: Level, style: Style, adaptive: u64, now_ns: u64, seed: u64) -> Search {
+    let clamped = std.num.min(adaptive, ADAPTIVE_MAX)
+    let (depth_limit, duration) = level.limits_for(clamped)
+    let s = Search.start_bounded(p, depth_limit, level.q_limit_for(clamped), now_ns, duration, Personality.from_style(style))
+    s.level = level
+    s.adaptive = clamped
     if s.finished { return s }
     s.margin = match level {
+        .Beginner => 650
         .Easy => 400
         .Normal => if p.ply < 12 { 40 } else { 0 }
         .Hard => if p.ply < 12 { 12 } else { 0 }
+        .Adaptive => {
+            if clamped < 250 { 550 }
+            else if clamped < 500 { 360 }
+            else if clamped < 750 { 110 }
+            else if p.ply < 12 { 18 } else { 0 }
+        }
     }
-    if (level != .Easy && p.ply < 16) || (level == .Easy && p.ply < 4) {
+    let book_ply: u64 = match level {
+        .Beginner => 2
+        .Easy => 4
+        .Normal | .Hard => 16
+        .Adaptive => if clamped < 250 { 2 } else if clamped < 500 { 6 } else { 14 }
+    }
+    if p.ply < book_ply {
         s.book_reply = book_move(p, seed, s.personality.style)
     }
     if s.margin == 0 { return s }
@@ -270,6 +329,10 @@ fn Search.start_varied(p: Position, level: Level, now_ns: u64, seed: u64) -> Sea
     search_order(root_board, mut s.stack[0].moves)
     s.choice = .Some(s.stack[0].moves[0])
     s
+}
+
+fn Search.start_varied(p: Position, level: Level, now_ns: u64, seed: u64) -> Search {
+    Search.start_styled(p, level, .Balanced, ADAPTIVE_DEFAULT, now_ns, seed)
 }
 
 // The last completed iteration, or an ordered legal fallback before depth 1.
@@ -823,6 +886,19 @@ priv fn Search.complete_iteration(mut s: Search) {
         if root_score.abs() < SEARCH_MATE - 1000 {
             let best_wp = win_probability(root_score)
             let (temp, max_gap): (f64, i64) = match s.level {
+                .Beginner => {
+                    let close: u64 = 0
+                    for sc in s.root_scores {
+                        if sc > -(SEARCH_MATE - 1000) && root_score - sc <= 250 {
+                            close += 1
+                        }
+                    }
+                    let t: f64 = if close <= 1 { 0.160 }
+                        else if close == 2 { 0.190 }
+                        else if close == 3 { 0.215 }
+                        else { 0.240 }
+                    (t, s.margin)
+                }
                 .Easy => {
                     let close: u64 = 0
                     for sc in s.root_scores {
@@ -838,6 +914,13 @@ priv fn Search.complete_iteration(mut s: Search) {
                 }
                 .Normal => (0.016, std.num.min(35, s.margin))
                 .Hard => (0.008, std.num.min(12, s.margin))
+                .Adaptive => {
+                    let r = s.adaptive
+                    if r < 250 { (0.145, s.margin) }
+                    else if r < 500 { (0.075, s.margin) }
+                    else if r < 750 { (0.028, std.num.min(110, s.margin)) }
+                    else { (0.010, std.num.min(18, s.margin)) }
+                }
             }
             let n = std.num.min(n_moves, s.root_scores.len())
             let weights = Vec.with_capacity<u64>(n)
