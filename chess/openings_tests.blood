@@ -1,0 +1,165 @@
+namespace rook
+
+priv fn play_seq(pairs: [(u64, u64)]) -> Position {
+    let p = Position.opening()
+    for pair in pairs {
+        assert p.play(pair.0, pair.1)
+    }
+    p
+}
+
+test "opening tables are strictly sorted with zero duplicate 48-bit keys" {
+    assert ECO_ENTRIES.len() >= 220
+    for i in 1..ECO_ENTRIES.len() {
+        assert (ECO_ENTRIES[i - 1] >> 16) < (ECO_ENTRIES[i] >> 16)
+    }
+    assert BOOK_KEYS.len() >= 200
+    for i in 1..BOOK_KEYS.len() {
+        assert (BOOK_KEYS[i - 1] >> 16) < (BOOK_KEYS[i] >> 16)
+    }
+}
+
+test "opening book varies first moves and replies legally across seeds and styles" {
+    let start = Position.opening()
+    let seen_e4 = false
+    let seen_d4 = false
+    let seen_c4 = false
+    let seen_nf3 = false
+    for seed in 0..128 {
+        let .Some(m) = book_move(start, seed, .Balanced) else { assert false; return }
+        assert start.layout.after(m).is_some()
+        if m == (Move { origin: 52, target: 36 }) { seen_e4 = true }
+        if m == (Move { origin: 51, target: 35 }) { seen_d4 = true }
+        if m == (Move { origin: 50, target: 34 }) { seen_c4 = true }
+        if m == (Move { origin: 62, target: 45 }) { seen_nf3 = true }
+    }
+    assert seen_e4 && seen_d4 && seen_c4 && seen_nf3
+
+    // Replies to 1. e4 vary and Tactician favors sharp replies while Positional favors solid ones.
+    let after_e4 = play_seq([(52, 36)])
+    let seen_e5 = false
+    let seen_c5 = false
+    let seen_e6 = false
+    let seen_c6 = false
+    let tac_sharp: u64 = 0
+    let pos_solid: u64 = 0
+    let tac_solid: u64 = 0
+    let pos_sharp: u64 = 0
+    for seed in 0..128 {
+        let .Some(bm) = book_move(after_e4, seed, .Balanced) else { assert false; return }
+        assert after_e4.layout.after(bm).is_some()
+        if bm == (Move { origin: 12, target: 28 }) { seen_e5 = true }
+        if bm == (Move { origin: 10, target: 26 }) { seen_c5 = true }
+        if bm == (Move { origin: 12, target: 20 }) { seen_e6 = true }
+        if bm == (Move { origin: 10, target: 18 }) { seen_c6 = true }
+
+        let .Some(tm) = book_move(after_e4, seed, .Tactician) else { assert false; return }
+        if tm == (Move { origin: 10, target: 26 }) || tm == (Move { origin: 12, target: 28 }) ||
+            tm == (Move { origin: 11, target: 27 }) || tm == (Move { origin: 6, target: 21 }) {
+            tac_sharp += 1
+        }
+        if tm == (Move { origin: 12, target: 20 }) || tm == (Move { origin: 10, target: 18 }) {
+            tac_solid += 1
+        }
+
+        let .Some(pm) = book_move(after_e4, seed, .Positional) else { assert false; return }
+        if pm == (Move { origin: 12, target: 20 }) || pm == (Move { origin: 10, target: 18 }) {
+            pos_solid += 1
+        }
+        if pm == (Move { origin: 10, target: 26 }) || pm == (Move { origin: 12, target: 28 }) {
+            pos_sharp += 1
+        }
+    }
+    assert seen_e5 && seen_c5 && seen_e6 && seen_c6
+    assert tac_sharp > pos_sharp
+    assert pos_solid > tac_solid
+
+    // Replies to 1. d4 vary across Nf6, d5, e6, f5, g6.
+    let after_d4 = play_seq([(51, 35)])
+    let seen_nf6 = false
+    let seen_d5 = false
+    for seed in 0..64 {
+        let .Some(m) = book_move(after_d4, seed, .Balanced) else { assert false; return }
+        assert after_d4.layout.after(m).is_some()
+        if m == (Move { origin: 6, target: 21 }) { seen_nf6 = true }
+        if m == (Move { origin: 11, target: 27 }) { seen_d5 = true }
+    }
+    assert seen_nf6 && seen_d5
+
+    // Deterministic for the same seed.
+    assert book_move(start, 42, .Balanced) == book_move(start, 42, .Balanced)
+}
+
+priv fn check_opening(pairs: [(u64, u64)], eco: str, name: str, ply: u64) {
+    let p = play_seq(pairs)
+    let .Some(info) = p.opening_info() else { assert false; return }
+    assert info.eco == eco
+    assert info.name == name
+    assert info.ply == ply
+    assert p.layout.opening_name() == .Some((eco.clone(), name.clone()))
+}
+
+test "Position.opening_info recognizes 15 classic ECO openings and tracks deepest ply" {
+    check_opening([(52, 36), (12, 28), (62, 45), (1, 18), (61, 34)], "C50", "Italian Game", 5)
+    check_opening([(52, 36), (12, 28), (62, 45), (1, 18), (61, 25)], "C60", "Ruy Lopez", 5)
+    check_opening([(52, 36), (10, 26)], "B20", "Sicilian Defense", 2)
+    check_opening([(52, 36), (10, 26), (62, 45), (11, 19), (51, 35), (26, 35), (45, 35), (6, 21), (57, 42), (8, 16)],
+        "B90", "Sicilian Defense: Najdorf", 10)
+    check_opening([(52, 36), (12, 20)], "C00", "French Defense", 2)
+    check_opening([(52, 36), (10, 18)], "B10", "Caro-Kann Defense", 2)
+    check_opening([(51, 35), (11, 27), (50, 34)], "D06", "Queen's Gambit", 3)
+    check_opening([(51, 35), (11, 27), (50, 34), (12, 20)], "D30", "Queen's Gambit Declined", 4)
+    check_opening([(51, 35), (11, 27), (50, 34), (10, 18)], "D10", "Slav Defense", 4)
+    check_opening([(51, 35), (6, 21), (50, 34), (14, 22)], "E60", "King's Indian Defense", 4)
+    check_opening([(51, 35), (6, 21), (50, 34), (12, 20), (57, 42), (5, 33)], "E20", "Nimzo-Indian Defense", 6)
+    check_opening([(51, 35), (11, 27), (58, 37)], "D02", "London System", 3)
+    check_opening([(50, 34)], "A10", "English Opening", 1)
+    check_opening([(52, 36), (12, 28), (62, 45), (1, 18), (51, 35), (28, 35), (45, 35)], "C45", "Scotch Game", 7)
+    check_opening([(52, 36), (12, 28), (62, 45), (6, 21)], "C42", "Petrov's Defense", 4)
+
+    // Starting position with no moves has no opening info.
+    assert Position.opening().opening_info().is_none()
+
+    // Continuing past the deepest known ECO line retains the deepest match.
+    let deep = play_seq([(52, 36), (12, 28), (62, 45), (1, 18), (61, 34), (5, 26), (60, 62), (11, 19)])
+    let .Some(deep_info) = deep.opening_info() else { assert false; return }
+    assert deep_info.eco == "C50"
+    assert deep_info.name == "Italian Game"
+    assert deep_info.ply == 5
+}
+
+test "opening lookup is transposition invariant and ignores non-standard roots and late plies" {
+    // 1. d4 Nf6 2. c4 e6 3. Nc3 Bb4 == 1. c4 e6 2. Nc3 Nf6 3. d4 Bb4 -> Nimzo-Indian Defense
+    let direct = play_seq([(51, 35), (6, 21), (50, 34), (12, 20), (57, 42), (5, 33)])
+    let trans = play_seq([(50, 34), (12, 20), (57, 42), (6, 21), (51, 35), (5, 33)])
+    assert direct.layout.zobrist() == trans.layout.zobrist()
+    let .Some(i1) = direct.opening_info() else { assert false; return }
+    let .Some(i2) = trans.opening_info() else { assert false; return }
+    assert i1.eco == "E20" && i1.name == "Nimzo-Indian Defense"
+    assert i2.eco == "E20" && i2.name == "Nimzo-Indian Defense"
+
+    // Non-standard root FEN returns None for both opening_info and book_move.
+    let .Some(custom) = Position.from_fen("rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2") else {
+        assert false; return
+    }
+    assert custom.opening_info().is_none()
+    assert book_move(custom, 0, .Balanced).is_none()
+    assert custom.play(62, 45)
+    assert custom.opening_info().is_none()
+    assert book_move(custom, 0, .Balanced).is_none()
+
+    let .Some(odds) = Position.from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBN1 w Qkq - 0 1") else {
+        assert false; return
+    }
+    assert odds.opening_info().is_none()
+    assert book_move(odds, 0, .Balanced).is_none()
+
+    // Ply >= 16 or finished outcome returns None from book_move.
+    let late = Position.opening()
+    late.ply = 16
+    assert book_move(late, 0, .Balanced).is_none()
+
+    let ended = Position.opening()
+    ended.outcome = .Drawn { reason: .Agreement }
+    assert book_move(ended, 0, .Balanced).is_none()
+}

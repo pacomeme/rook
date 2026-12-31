@@ -22,6 +22,7 @@
 }
 
 #guide { position: absolute; inset: 0; width: 100%; z-index: 3; pointer-events: none; }
+#guide [hidden] { display: none; }
 #board.dragging #guide { display: none; }
 
 #board [role="row"] {

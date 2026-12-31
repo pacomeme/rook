@@ -20,6 +20,7 @@ struct Position {
     last: Option<Move> = .None
     quiet: u64 = 0
     history: Vec<Layout>
+    history_hashes: Vec<u64> = []
     scoresheet: Vec<str> = []
     played: Vec<Move> = []
     check: bool = false
@@ -35,7 +36,11 @@ fn Position.opening() -> Position {
 }
 
 fn Position.start(layout: Layout) -> Position {
-    let p = Position { layout: layout.clone(), history: Vec.with_capacity<Layout>(151) }
+    let p = Position {
+        layout: layout.clone(),
+        history: Vec.with_capacity<Layout>(151),
+        history_hashes: Vec.with_capacity<u64>(151)
+    }
     p.record()
     p
 }
@@ -50,27 +55,28 @@ fn Position.allows(p: Position, origin: u64, target: u64) -> bool {
 
 // A double push matters to repetition only if it enables a legal capture.
 fn Layout.identity(layout: Layout) -> Layout {
-    let .Some(b) = layout.ep else { return layout.clone() }
-    for a in 0..64 {
-        if layout.cells[a] == .Some(Piece { side: layout.turn, kind: .Pawn }) &&
-            a % 8 != b % 8 && layout.allows(a, b) { return layout.clone() }
+    if layout.ep.is_some() && FastBoard.geometry(layout).has_legal_ep() {
+        return layout.clone()
     }
     let key = layout.clone()
     key.ep = .None
     key
 }
 
-priv fn Position.count(p: Position, key: Layout) -> u64 {
+priv fn Position.count(p: Position, key: Layout, hash: u64) -> u64 {
     let n: u64 = 0
-    for earlier in p.history {
-        if earlier == key { n += 1 }
+    for i in 0..p.history.len() {
+        if i < p.history_hashes.len() && p.history_hashes[i] != hash { continue }
+        if p.history[i] == key { n += 1 }
     }
     n
 }
 
 priv fn Position.record(mut p: Position) {
     let key = p.layout.identity()
+    let hash = p.layout.zobrist()
     p.history.push(key.clone())
+    p.history_hashes.push(hash)
     let side = p.layout.turn
     p.check = p.layout.checked(side)
     if !p.layout.has_move() {
@@ -78,7 +84,7 @@ priv fn Position.record(mut p: Position) {
                     else { .Drawn { reason: .Stalemate } }
     } else if p.layout.dead() {
         p.outcome = .Drawn { reason: .Dead }
-    } else if p.count(key) >= 5 {
+    } else if p.count(key, hash) >= 5 {
         p.outcome = .Drawn { reason: .Fivefold }
     } else if p.quiet >= 150 {
         p.outcome = .Drawn { reason: .SeventyFive }
@@ -86,7 +92,8 @@ priv fn Position.record(mut p: Position) {
 }
 
 fn Layout.resets(p: Layout, m: Move) -> bool {
-    p.cells[m.origin] == .Some(Piece { side: p.turn, kind: .Pawn }) || p.cells[m.target].is_some()
+    p.cells[m.origin] == .Some(Piece { side: p.turn, kind: .Pawn }) ||
+        (p.cells[m.target] is .Some(other) && other.side != p.turn)
 }
 
 fn Position.play(mut p: Position, origin: u64, target: u64) -> bool {
@@ -103,7 +110,10 @@ fn Position.commit(mut p: Position, m: Move) -> bool
     if p.root_fen.is_none() { p.root_fen = .Some(p.fen()) }
     let text = p.layout.algebraic(m, piece)
     let reset = p.layout.resets(m)
-    if reset || next.rights != p.layout.rights { p.history.clear() }
+    if reset || next.rights != p.layout.rights {
+        p.history.clear()
+        p.history_hashes.clear()
+    }
     p.quiet = if reset { 0 } else { p.quiet + 1 }
     p.offered = false
     p.declined = false
@@ -132,10 +142,10 @@ fn Position.claimable(p: Position, intended: Option<Move>) -> Option<Draw> {
     if intended is .Some(m) {
         let .Some(next) = p.layout.after(m) else { return .None }
         if p.layout.resets(m) { return .None }
-        if p.count(next.identity()) >= 2 { return .Some(.Threefold) }
+        if p.count(next.identity(), next.zobrist()) >= 2 { return .Some(.Threefold) }
         if p.quiet >= 99 { return .Some(.Fifty) }
     } else {
-        if p.count(p.layout.identity()) >= 3 { return .Some(.Threefold) }
+        if p.count(p.layout.identity(), p.layout.zobrist()) >= 3 { return .Some(.Threefold) }
         if p.quiet >= 100 { return .Some(.Fifty) }
     }
     .None

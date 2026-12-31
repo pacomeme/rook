@@ -276,7 +276,7 @@ Lead native **More** with **Moves / Games / Tools**. Moves is this scoresheet, G
 
 **Hint** suggests one legal move in the displayed position. Mark its origin, draw an arrow to the destination and explain the idea below the board. Keep every legal move playable. Remove the arrow on a move, dismissal or change of position.
 
-**Turning point** looks through at most the first 120 half-moves for a mate in one or a capture on an unattacked square, played or missed. **Explore** opens the position just before the suggested move with the arrow already visible. If no tactic qualifies, omit Explore. Keep deeper evaluation and game-wide ratings out of this panel.
+**Explore** returns to the position just before a tactic. Let the player try a move before revealing the arrow and explanation with **Show idea**. If no tactic qualifies, omit Explore. Keep the evaluation chart and key moments on the review timeline, away from live play.
 
 ### Sharing
 

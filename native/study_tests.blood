@@ -221,3 +221,140 @@ test "a fresh board after a FEN import preserves the zero move position" {
         assert games[1].game.position.fen() == fen
     }
 }
+
+test "frame-sliced review pass advances via ReviewTick and stops cleanly" {
+    let b = bot_board(true)
+    let cmds = ui.Cmds.new<Msg>()
+    assert b.load_document("1. f3 e5 2. g4 Qh4# 0-1", false)
+    b.update(.Tool { tool: .Review }, mut cmds, 0)
+    assert b.review.is_some()
+    assert b.review_pass.is_some()
+    let gen = b.review_generation
+    let ticks: u64 = 0
+    for _ in 0..16 {
+        let next_tick: Option<Msg> = .None
+        while cmds.pop() is .Some(eff) {
+            if eff is .After { msg: .ReviewTick { .. }, .. } {
+                let .After { msg, .. } = eff else { assert false; return }
+                next_tick = .Some(msg)
+            }
+        }
+        let .Some(tick) = next_tick else { break }
+        ticks += 1
+        b.update(tick, mut cmds, 0)
+    }
+    assert ticks > 0
+    assert cmds.is_empty()
+    if b.review_pass is .Some(rp) {
+        assert rp.is_finished()
+        assert rp.win_series().len() == 5
+    } else {
+        assert false
+    }
+    // Stale ReviewTick from an earlier generation is ignored.
+    b.update(.ReviewTick { generation: gen - 1 }, mut cmds, 0)
+    assert cmds.is_empty()
+}
+
+test "retry-first explore refutes weak tries, accepts strong tries, and supports RevealIdea" {
+    let b = bot_board(true)
+    let cmds = ui.Cmds.new<Msg>()
+    assert b.load_document("1. f3 e5 2. g4 Qh4# 0-1", false)
+    b.update(.Tool { tool: .Analyze }, mut cmds, 0)
+    assert b.review.is_some() && b.game.panel == .Closed
+    assert b.game.position.ply == 3
+    assert b.advice.is_some() && b.retry_hidden && b.retry_moment.is_some()
+
+    // Weak move (a7-a6) is rewound and gives feedback without spoiling the answer.
+    let grid = Grid.fit(576.0, 624.0, 1.0)
+    for sq in [8u64, 16u64] {
+        let point = grid.center(sq)
+        b.update(.Input { action: .Down, point, grid }, mut cmds, 0)
+        b.update(.Input { action: .Up, point, grid }, mut cmds, 0)
+    }
+    assert b.game.position.ply == 3
+    assert b.retry_hidden && b.retry_moment.is_some()
+    if b.retry_feedback is .Some(bad) {
+        assert !bad.accepted
+    } else {
+        assert false
+    }
+
+    // RevealIdea reveals the arrow and motif copy.
+    b.update(.Tool { tool: .RevealIdea }, mut cmds, 0)
+    assert !b.retry_hidden && b.retry_feedback.is_none() && b.advice.is_some()
+
+    // Re-enter Analyze and play the winning Qh4#.
+    b.update(.Tool { tool: .Analyze }, mut cmds, 0)
+    assert b.retry_hidden && b.retry_moment.is_some()
+    for sq in [3u64, 39u64] {
+        let point = grid.center(sq)
+        b.update(.Input { action: .Down, point, grid }, mut cmds, 0)
+        b.update(.Input { action: .Up, point, grid }, mut cmds, 0)
+    }
+    assert b.game.position.ply == 4
+    assert b.retry_moment.is_none() && !b.retry_hidden
+    if b.retry_feedback is .Some(good) {
+        assert good.accepted
+    } else {
+        assert false
+    }
+}
+
+test "choosing an underpromotion completes an Explore retry and preserves the game" {
+    let b = bot_board(true)
+    let cmds = ui.Cmds.new<Msg>()
+    let fen = "8/8/8/8/K1q5/8/1p6/k7 w - - 0 1"
+    assert b.load_document("[SetUp \"1\"]\n[FEN \"$fen\"]\n\n1. Ka3 b1=N# 0-1", false)
+    let original = b.game.record()
+    b.update(.Tool { tool: .Analyze }, mut cmds, 0)
+    assert b.retry_hidden && b.game.position.ply == 1
+    let grid = Grid.fit(352.0, 448.0, 1.0)
+    for sq in [49u64, 57u64] {
+        let point = grid.center(sq)
+        b.update(.Input { action: .Down, point, grid }, mut cmds, 0)
+        b.update(.Input { action: .Up, point, grid }, mut cmds, 0)
+    }
+    assert b.game.panel is .Promotion { .. }
+    b.update(.Choose { command: .Promote { kind: .Knight } }, mut cmds, 0)
+    let .Some(feedback) = b.retry_feedback else { assert false; return }
+    assert feedback.accepted && b.game.position.notation() == "1... b1=N#"
+    b.update(.Tool { tool: .Return }, mut cmds, 0)
+    assert b.game.record() == original
+}
+
+test "JumpMoment seeks to a key moment and clears review_pass on live Return" {
+    let b = bot_board(true)
+    let cmds = ui.Cmds.new<Msg>()
+    assert b.load_document("1. f3 e5 2. g4 Qh4# 0-1", false)
+    b.update(.Tool { tool: .Review }, mut cmds, 0)
+    for _ in 0..16 {
+        let next_tick: Option<Msg> = .None
+        while cmds.pop() is .Some(eff) {
+            if eff is .After { msg: .ReviewTick { .. }, .. } {
+                let .After { msg, .. } = eff else { assert false; return }
+                next_tick = .Some(msg)
+            }
+        }
+        let .Some(tick) = next_tick else { break }
+        b.update(tick, mut cmds, 0)
+    }
+    let m0_ply: u64 = if b.review_pass is .Some(rp) {
+        assert !rp.moments().is_empty()
+        rp.moments()[0].ply
+    } else {
+        assert false
+        0
+    }
+    b.update(.Tool { tool: .JumpMoment { index: 0 } }, mut cmds, 0)
+    assert b.game.position.ply == m0_ply
+    assert b.advice.is_some()
+
+    // Live game Return clears review_pass.
+    let live = bot_board(true)
+    assert live.game.position.play(52, 36)
+    live.update(.Tool { tool: .Review }, mut cmds, 0)
+    assert live.review_pass.is_some()
+    live.update(.Tool { tool: .Return }, mut cmds, 0)
+    assert live.review.is_none() && live.review_pass.is_none()
+}

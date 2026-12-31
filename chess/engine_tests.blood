@@ -2,7 +2,7 @@ namespace rook
 
 // Saturating the total deadline keeps tactical tests independent of machine speed.
 priv fn engine_finish(mut s: Search, nodes: u64) {
-    for _ in 0..512 {
+    for _ in 0..32768 {
         if s.advance(std.u64.MAX, nodes) { return }
     }
     assert s.finished
@@ -18,6 +18,8 @@ test "engine finds immediate mate and leaves the real position intact" {
     engine_finish(mut s, 128)
     let mate = Move { origin: 3, target: 39 }
     assert s.best() == .Some(mate)
+    assert s.score() == SEARCH_MATE - 1
+    assert s.pv() == [mate]
     assert p.layout == before.layout
     assert p.history == before.history
     assert p.scoresheet == before.scoresheet
@@ -83,6 +85,8 @@ test "engine resumes one node at a time with the same result as a large slice" {
     let p = Position.start(diagram("6k1/8/5p2/8/4P3/8/R7/6K1", .White))
     let sliced = Search.start(p, .Easy, std.u64.MAX)
     let whole = Search.start(p, .Easy, std.u64.MAX)
+    sliced.depth_limit = 2
+    whole.depth_limit = 2
     let fallback = sliced.best()
     assert !sliced.advance(0, 128)
     assert !sliced.advance(std.u64.MAX, 0)
@@ -94,6 +98,8 @@ test "engine resumes one node at a time with the same result as a large slice" {
     engine_finish(mut whole, 128)
     assert sliced.depth == 2
     assert sliced.best() == whole.best()
+    assert sliced.score() == whole.score()
+    assert sliced.pv() == whole.pv()
     assert sliced.stack[0].score == whole.stack[0].score
 }
 
@@ -228,21 +234,26 @@ test "engine varied searches retain immediate mates and avoid a poisoned capture
     }
 }
 
-test "engine levels resolve a promotion tactic at different search depths" {
+test "engine levels resolve a promotion tactic and respect depth bounds" {
     let p = Position.start(diagram("8/k1P5/2K5/8/8/8/8/8", .White))
+    let shallow = Search.start_varied(p, .Easy, std.u64.MAX, 7)
+    shallow.depth_limit = 2
     let easy = Search.start_varied(p, .Easy, std.u64.MAX, 7)
     let normal = Search.start_varied(p, .Normal, std.u64.MAX, 7)
     let hard = Search.start_varied(p, .Hard, std.u64.MAX, 7)
+    engine_finish(mut shallow, 128)
     engine_finish(mut easy, 128)
     engine_finish(mut normal, 128)
     engine_finish(mut hard, 128)
-    assert easy.depth == 2
-    assert normal.depth == 3
-    assert hard.depth == 5
-    assert easy.stack[0].score < 90_000
-    assert normal.stack[0].score == 99_997
-    assert hard.stack[0].score == 99_997
-    for choice in [normal.best(), hard.best()] {
+    assert shallow.metrics().1 == 2
+    assert shallow.score() < 90_000
+    assert easy.metrics().1 == 3
+    assert normal.metrics().1 == 3
+    assert hard.metrics().1 == 3
+    assert easy.score() == 99_997
+    assert normal.score() == 99_997
+    assert hard.score() == 99_997
+    for choice in [shallow.best(), easy.best(), normal.best(), hard.best()] {
         let .Some(m) = choice else { assert false; return }
         let next = p.clone()
         assert next.commit(m)
@@ -254,14 +265,20 @@ test "engine normal and hard seeded openings vary after completed searches" {
     let p = Position.opening()
     for level in [Level.Normal, Level.Hard] {
         let first = Search.start_varied(p, level, std.u64.MAX, 0)
-        let second = Search.start_varied(p, level, std.u64.MAX, 2)
+        first.depth_limit = 3
         engine_finish(mut first, 128)
-        engine_finish(mut second, 128)
         let .Some(a) = first.best() else { assert false; return }
-        let .Some(b) = second.best() else { assert false; return }
-        assert a != b
         assert p.layout.after(a).is_some()
-        assert p.layout.after(b).is_some()
+        let varied = false
+        for seed in 1..16 {
+            let other = Search.start_varied(p, level, std.u64.MAX, seed)
+            other.depth_limit = 3
+            engine_finish(mut other, 128)
+            let .Some(b) = other.best() else { assert false; return }
+            assert p.layout.after(b).is_some()
+            if b != a { varied = true }
+        }
+        assert varied
     }
 }
 
@@ -272,25 +289,118 @@ test "engine seeded searches preserve results across slice sizes" {
     engine_finish(mut single, 1)
     engine_finish(mut batch, 128)
     assert single.best() == batch.best()
+    assert single.score() == batch.score()
     assert single.stack[0].score == batch.stack[0].score
     assert single.root_scores == batch.root_scores
 }
 
-// Fixed seed and unlimited deadline make this a repeatable search-work sample,
-// not a wall-clock or playing-strength benchmark.
-test "engine opening levels have measured bounded search work" {
-    let p = Position.opening()
-    let levels = [Level.Easy, Level.Normal, Level.Hard]
-    let expected = [98u64, 661u64, 19535u64]
-    for i in 0..levels.len() {
-        let s = Search.start_varied(p, levels[i], std.u64.MAX, 7)
-        let nodes: u64 = 0
-        for _ in 0..30_000 {
-            if s.finished { break }
-            let _ = s.advance(std.u64.MAX, 1)
-            nodes += 1
+test "engine Easy makes weighted meaningful inaccuracies without allowing mate" {
+    let p = Position.start(diagram("6k1/8/8/3p4/4P3/8/8/6K1", .White))
+    let missed = false
+    for seed in 0..32 {
+        let s = Search.start_varied(p, .Easy, std.u64.MAX, seed)
+        engine_finish(mut s, 128)
+        let .Some(chosen) = s.best() else { assert false; return }
+        for i in 0..s.stack[0].moves.len() {
+            if s.stack[0].moves[i] == chosen {
+                let gap = s.stack[0].score - s.root_scores[i]
+                assert gap >= 0 && gap < s.margin
+                if gap >= 50 { missed = true }
+            }
         }
-        assert s.finished
-        assert nodes == expected[i]
     }
+    assert missed
+
+    let threat = Position.opening()
+    for pair in [(52u64, 36u64), (12, 28), (61, 34), (1, 18), (59, 31)] {
+        assert threat.play(pair.0, pair.1)
+    }
+    for seed in 0..16 {
+        let s = Search.start_varied(threat, .Easy, std.u64.MAX, seed)
+        engine_finish(mut s, 128)
+        let .Some(m) = s.best() else { assert false; return }
+        let next = threat.clone()
+        assert next.commit(m)
+        for reply in next.layout.moves() {
+            let after = next.clone()
+            assert after.commit(reply)
+            assert after.outcome != .Won { side: .White, reason: .Mate }
+        }
+    }
+}
+
+test "engine reports only completed depth and preserves its choice at the node boundary" {
+    let p = Position.opening()
+    let s = Search.start_varied(p, .Hard, std.u64.MAX, 7)
+    let fallback = s.best()
+    assert !s.advance(std.u64.MAX, 1)
+    assert s.metrics() == (1u64, 0u64)
+    assert s.best() == fallback
+    assert !s.advance(std.u64.MAX, 19)
+    assert s.metrics() == (20u64, 1u64)
+    let completed = s.best()
+    assert !s.advance(std.u64.MAX, 1)
+    assert s.metrics() == (21u64, 1u64)
+    assert s.best() == completed
+}
+
+test "engine Hard completes deep search with TT PVS and LMR and returns valid PV and top_two" {
+    let p = Position.start(diagram("6k1/8/5p2/8/4P3/8/R7/6K1", .White))
+    let s = Search.start(p, .Hard, std.u64.MAX)
+    s.depth_limit = 8
+    engine_finish(mut s, 512)
+    assert s.metrics().1 == 8
+    let .Some(best) = s.best() else { assert false; return }
+    assert s.score() == s.stack[0].score
+    let pv = s.pv()
+    assert !pv.is_empty()
+    assert pv[0] == best
+    let line = p.clone()
+    for m in pv {
+        assert line.commit(m)
+    }
+    let (first, second) = s.top_two()
+    assert first == .Some((best, s.score()))
+    let .Some((m2, s2)) = second else { assert false; return }
+    assert m2 != best
+    assert s2 <= s.score()
+    assert p.layout.after(m2).is_some()
+
+    // Deterministic slice-size invariance at depth 4 with TT, PVS, and LMR active.
+    let single = Search.start(p, .Hard, std.u64.MAX)
+    let batch = Search.start(p, .Hard, std.u64.MAX)
+    single.depth_limit = 4
+    batch.depth_limit = 4
+    engine_finish(mut single, 1)
+    engine_finish(mut batch, 64)
+    assert single.best() == batch.best()
+    assert single.score() == batch.score()
+    assert single.pv() == batch.pv()
+    assert single.metrics() == batch.metrics()
+}
+
+test "engine solves mate in 3 with full PV and Search.start_bounded personality" {
+    let p = Position.start(diagram("2rr2k1/5ppp/8/8/8/8/4Q3/3RR1K1", .White))
+    let s = Search.start(p, .Normal, std.u64.MAX)
+    engine_finish(mut s, 256)
+    let rxd8 = Move { origin: 59, target: 3 }
+    assert s.best() == .Some(rxd8)
+    assert s.score() == SEARCH_MATE - 5
+    let pv = s.pv()
+    assert pv.len() == 5
+    assert pv[0] == rxd8
+    let line = p.clone()
+    for m in pv {
+        assert line.commit(m)
+    }
+    assert line.outcome == .Won { side: .White, reason: .Mate }
+
+    let open = Position.opening()
+    let tac = Search.start_bounded(open, 2, 4, std.u64.MAX, 1_000_000_000, Personality.tactician())
+    let bal = Search.start_bounded(open, 2, 4, std.u64.MAX, 1_000_000_000, Personality.balanced())
+    engine_finish(mut tac, 256)
+    engine_finish(mut bal, 256)
+    assert tac.metrics().1 == 2
+    assert bal.metrics().1 == 2
+    assert tac.score() > bal.score()
 }

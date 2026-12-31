@@ -1,10 +1,11 @@
 namespace rook
 
 // The track spans the entire line, while the ribbon follows the selected ply.
-priv fn scrubber(mut v: ui.View<Msg>, ply: u64, end: u64, w: f64) {
+priv fn scrubber(mut v: ui.View<Msg>, b: Board, ply: u64, end: u64, w: f64) {
     let spec = ui.kit.SliderSpec { max: end.to_f32(), step: 1.0 }
     let travel = w - 32.0
     let fill = travel * ui.kit.slider_ratio(ply.to_f32(), spec).to_f64()
+    let main_line = b.variation.is_none() && b.game.mode == .Local
     v.stack("scrubber", at(10.0, 38.0)) { mut v =>
         if end > 0 {
             let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
@@ -18,10 +19,54 @@ priv fn scrubber(mut v: ui.View<Msg>, ply: u64, end: u64, w: f64) {
                 if target == ply { .None } else { .Some(.Tool { tool: .Seek { ply: target } }) }
             })
         }
+        if main_line && b.review_pass is .Some(rp) && end > 0 {
+            let series = rp.win_series()
+            if series.len() >= 2 {
+                let tw = travel.to_f32()
+                let ef = end.to_f32()
+                v.stack("contour", at(6.0, 2.0)) { mut v =>
+                    v.canvas_static("sparkline", ui.Size.new(tw, 18.0)) { mut ctx =>
+                        let base_style = ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.from_rgb(CONTROL_MUTED, 0.16) }
+                        ctx.line(ui.canvas.Pt.new(0.0, 9.0), ui.canvas.Pt.new(tw, 9.0), base_style)
+                        let line_style = ui.canvas.StrokeStyle { width: 1.25, ink: ui.Color.from_rgb(CONTROL_MUTED, 0.45) }
+                        let prev = ui.canvas.Pt.new(0.0, ((100.0 - series[0].to_f32()) / 100.0 * 18.0).clamp(1.0, 17.0))
+                        for i in 1..series.len() {
+                            let ix = std.num.min(i, end).to_f32()
+                            let x_i = (ix / ef) * tw
+                            let y_i = ((100.0 - series[i].to_f32()) / 100.0 * 18.0).clamp(1.0, 17.0)
+                            let cur = ui.canvas.Pt.new(x_i, y_i)
+                            ctx.line(prev, cur, line_style)
+                            prev = cur
+                        }
+                    }
+                    v.decorative()
+                }
+            }
+        }
         block(mut v, "rail", 6.0, 10.0, travel, 2.0, solid(mut v, 0x565A56))
         if fill > 0.0 { block(mut v, "played", 6.0, 10.0, fill, 2.0, solid(mut v, ACCENT)) }
         let thumb = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(ACCENT, 1.0)), corners: .Circle })
         block(mut v, "thumb", fill, 5.0, 12.0, 12.0, thumb)
+        if main_line && b.review_pass is .Some(rp) && end > 0 {
+            let moments = rp.moments()
+            for idx in 0..moments.len() {
+                let px = 2.0 + (std.num.min(moments[idx].ply, end).to_f64() / end.to_f64()) * travel
+                let pip_color: u32 = if moments[idx].kind == .ResourcefulSave { 0x8ECAE6 } else { ACCENT }
+                let pip_label = "Key moment: ${moments[idx].title}"
+                let pip_style = v.style(ui.Style {
+                    bg: .Some(ui.Color.from_rgb(pip_color, 0.92)),
+                    hover_bg: .Some(ui.Color.from_rgb(LABEL, 1.0)),
+                    border: .Some(ui.Color.from_rgb(INK, 0.85)),
+                    border_w: 1.0,
+                    corners: .Circle
+                })
+                v.stack("pip$idx", at(px, 7.0)) { mut v =>
+                    v.button_box("jump", "", .Fixed { pt: 8.0 }, .Fixed { pt: 8.0 }, pip_style,
+                        .Tool { tool: .JumpMoment { index: idx } })
+                    v.describe_label(pip_label)
+                }
+            }
+        }
     }
 }
 
@@ -66,6 +111,20 @@ priv fn ribbon(mut v: ui.View<Msg>, p: Position, ply: u64, width: f64) {
     }
 }
 
+fn fit_eco_line(mut v: ui.View<Msg>, info: OpeningInfo, font: ui.Font, max_w: f64) -> str {
+    let full = "${info.eco} · ${info.name}"
+    if v.measure_text(full, font).to_f64() <= max_w { return full }
+    let eco_only = info.eco.clone()
+    if max_w <= v.measure_text("$eco_only · …", font).to_f64() { return eco_only }
+    let n = info.name.len()
+    for cut in 0..n {
+        let len = n - cut
+        let candidate = "${info.eco} · ${info.name[0..len]}…"
+        if v.measure_text(candidate, font).to_f64() <= max_w { return candidate }
+    }
+    eco_only
+}
+
 fn review_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
     block(mut v, "strip", 0.0, 0.0, w, STRIP, solid(mut v, b.preview().set.palette().strip))
     let p = b.line().position
@@ -75,20 +134,28 @@ fn review_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
     let finished = b.game.position.outcome != .Playing
     let progress = if b.game.bot_turn() { "Thinking…" } else { "$ply/$end" }
     let wide = w >= 464.0
+    let eco = p.opening_info()
+    let back = if wide { 116.0f64 } else { 62.0f64 }
+    let start: f64 = if !finished { if wide && eco.is_some() { 148.0 } else { 76.0 } } else if wide { 166.0 } else { 148.0 }
+    let action = w - back - (if finished { 8.0 } else { 84.0 })
+    let step = std.num.min(42.0, (action - start) / 4.0)
+    let x = (start + action - step * 4.0) / 2.0
     if finished {
-        label(mut v, "mode", 12.0, 3.0, "$mode  ·  $progress", text_style(mut v, 11.0, ui.FACE_MEDIUM, 0xBCBFB9))
+        let top = if eco is .Some(info) && wide { "$mode  ·  $progress  ·  ${info.eco}" } else { "$mode  ·  $progress" }
+        label(mut v, "mode", 12.0, 3.0, top, text_style(mut v, 11.0, ui.FACE_MEDIUM, 0xBCBFB9))
         label(mut v, "result", 12.0, 20.0, b.game.status(),
             text_style(mut v, if wide { 12.0 } else { 10.0 }, ui.FACE_SEMIBOLD, LABEL), true)
+    } else if eco is .Some(info) {
+        let top = if wide { "$mode  ·  $progress" } else { mode }
+        label(mut v, "mode", 12.0, 3.0, top, text_style(mut v, 12.0, ui.FACE_SEMIBOLD, LABEL))
+        let sub_font = ui.Font.sized(11.0, ui.FACE_MEDIUM)
+        let sub = fit_eco_line(mut v, info, sub_font, std.num.max(24.0, x - 18.0))
+        label(mut v, "opening", 12.0, 21.0, sub, text_style(mut v, 11.0, ui.FACE_MEDIUM, 0xBCBFB9))
     } else {
         label(mut v, "mode", 12.0, 3.0, mode, text_style(mut v, 13.0, ui.FACE_SEMIBOLD, LABEL))
         label(mut v, "progress", 12.0, 21.0, progress,
             text_style(mut v, if progress.len() > 9 { 9.0 } else { 11.0 }, ui.FACE_MONO, 0xBCBFB9), true)
     }
-    let back = if wide { 116.0f64 } else { 62.0f64 }
-    let start: f64 = if !finished { 76.0 } else if wide { 166.0 } else { 148.0 }
-    let action = w - back - (if finished { 8.0 } else { 84.0 })
-    let step = std.num.min(42.0, (action - start) / 4.0)
-    let x = (start + action - step * 4.0) / 2.0
     study_button(mut v, "first", x, 6.0, step, "|‹", .Seek { ply: 0 }, 0, false, "Start position", .Transport)
     study_button(mut v, "previous", x + step, 6.0, step, "‹", .Seek { ply: ply.saturating_sub(1) }, 0, false, "Previous move", .Transport)
     study_button(mut v, "next", x + step * 2.0, 6.0, step, "›", .Seek { ply: std.num.min(ply + 1, end) }, 0, false, "Next move", .Transport)
@@ -101,7 +168,7 @@ fn review_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
     study_button(mut v, "return", w - back - 8.0, 6.0, back, if wide { "Return to game" } else { "Return" },
         .Return, 0, false, "Return to game")
     block(mut v, "actions", w - back - 8.0, 14.0, 1.0, 16.0, study_rule(mut v))
-    scrubber(mut v, ply, end, w)
+    scrubber(mut v, b, ply, end, w)
     ribbon(mut v, p, ply, w - 80.0)
     block(mut v, "divider", w - 68.0, 67.0, 1.0, 18.0, study_rule(mut v))
     study_button(mut v, "notation", w - 64.0, 60.0, 56.0, "Moves", .Moves, 0, false, "Open scoresheet")

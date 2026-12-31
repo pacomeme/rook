@@ -1,0 +1,337 @@
+namespace rook
+
+priv fn ray_walk(sq: u64, occ: u64, dirs: [(i64, i64); 4]) -> u64 {
+    let r0 = (sq / 8).to_i64()
+    let f0 = (sq % 8).to_i64()
+    let mask: u64 = 0
+    for (dx, dy) in dirs {
+        for step in 1..8 {
+            let d = step.to_i64()
+            let x = f0 + dx * d
+            let y = r0 + dy * d
+            if x < 0 || x >= 8 || y < 0 || y >= 8 { break }
+            let target = (y * 8 + x).to_u64()
+            mask |= 1u64 << target
+            if ((occ >> target) & 1) != 0 { break }
+        }
+    }
+    mask
+}
+
+test "Kindergarten sliding attacks match ray walking across all 64 squares" {
+    let ortho: [(i64, i64); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)]
+    let diag: [(i64, i64); 4] = [(-1, -1), (1, -1), (-1, 1), (1, 1)]
+    let samples: [u64; 8] = [
+        0u64,
+        0xFFFFFFFFFFFFFFFFu64,
+        0xFF818181818181FFu64,
+        0x007E7E7E7E7E7E00u64,
+        0xAA55AA55AA55AA55u64,
+        0x55AA55AA55AA55AAu64,
+        0x0102040810204080u64,
+        0x8040201008040201u64
+    ]
+    for sq in 0..64 {
+        for base_occ in samples {
+            std.r#test.assert_eq("rook_bb sq=$sq", rook_attacks_bb(sq, base_occ), ray_walk(sq, base_occ, ortho))
+            std.r#test.assert_eq("bishop_bb sq=$sq", bishop_attacks_bb(sq, base_occ), ray_walk(sq, base_occ, diag))
+        }
+        let sq_occ = 1u64 << sq
+        assert rook_attacks_bb(sq, sq_occ) == ray_walk(sq, sq_occ, ortho)
+        assert bishop_attacks_bb(sq, sq_occ) == ray_walk(sq, sq_occ, diag)
+        for seed in 1..24 {
+            let occ = splitmix64(sq * 100 + seed)
+            assert rook_attacks_bb(sq, occ) == ray_walk(sq, occ, ortho)
+            assert bishop_attacks_bb(sq, occ) == ray_walk(sq, occ, diag)
+            assert queen_attacks_bb(sq, occ) == (ray_walk(sq, occ, ortho) | ray_walk(sq, occ, diag))
+        }
+    }
+}
+
+test "between_bb and line_bb agree with geometry on aligned and non-aligned squares" {
+    for a in 0..64 {
+        assert between_bb(a, a) == 0
+        assert line_bb(a, a) == 0
+        let ar = (a / 8).to_i64()
+        let af = (a % 8).to_i64()
+        for b in 0..64 {
+            if a == b { continue }
+            let dx = (b % 8).to_i64() - af
+            let dy = (b / 8).to_i64() - ar
+            let aligned = dx == 0 || dy == 0 || dx.abs() == dy.abs()
+            if !aligned {
+                assert between_bb(a, b) == 0
+                assert line_bb(a, b) == 0
+                continue
+            }
+            let steps = std.num.max(dx.abs(), dy.abs())
+            let sx = dx / steps
+            let sy = dy / steps
+            let expected_between: u64 = 0
+            for i in 1..steps {
+                let sq = ((ar + sy * i) * 8 + (af + sx * i)).to_u64()
+                expected_between |= 1u64 << sq
+            }
+            assert between_bb(a, b) == expected_between
+            let expected_line: u64 = (1u64 << a) | (1u64 << b)
+            for s in [-1i64, 1i64] {
+                for step in 1..8 {
+                    let x = af + sx * s * step.to_i64()
+                    let y = ar + sy * s * step.to_i64()
+                    if x < 0 || x >= 8 || y < 0 || y >= 8 { break }
+                    expected_line |= 1u64 << (y * 8 + x).to_u64()
+                }
+            }
+            assert line_bb(a, b) == expected_line
+        }
+    }
+}
+
+priv fn assert_fast_board_parity(p: Layout) {
+    let fb = FastBoard.from_layout(p)
+    assert fb.to_layout() == p
+    assert fb.in_check() == p.checked(p.turn)
+    assert fb.has_legal_move() == p.has_move()
+    assert fb.insufficient() == p.insufficient()
+
+    let expected_all: Vec<Move> = []
+    let expected_tactical: Vec<Move> = []
+    for a in 0..64 {
+        for b in 0..64 {
+            if !p.allows(a, b) { continue }
+            if p.promotes(a, b) {
+                for promo in PROMOTIONS {
+                    let m = Move { origin: Square(a), target: Square(b), promotion: .Some(promo) }
+                    expected_all.push(m)
+                    expected_tactical.push(m)
+                }
+            } else {
+                let m = Move { origin: Square(a), target: Square(b) }
+                expected_all.push(m)
+                if p.capture(a, b) { expected_tactical.push(m) }
+            }
+        }
+    }
+
+    let got_all: Vec<Move> = []
+    fb.generate_legal(.All, mut got_all)
+    assert got_all == expected_all
+    assert fb.has_legal_move() == !got_all.is_empty()
+
+    let got_tactical: Vec<Move> = []
+    fb.generate_legal(.Tactical, mut got_tactical)
+    assert got_tactical == expected_tactical
+
+    for m in got_all {
+        let .Some(next_p) = p.after(m) else {
+            assert false
+            return
+        }
+        let next_fb = fb.make_move(m)
+        let fresh_fb = FastBoard.from_layout(next_p)
+        assert next_fb == fresh_fb
+        assert next_fb.hash == fresh_fb.hash
+        assert next_fb.key() == next_p.zobrist()
+        assert next_fb.to_layout() == next_p
+    }
+}
+
+test "FastBoard movegen, make_move, and incremental Zobrist match Layout across tricky fixtures" {
+    let start = Layout.opening()
+    assert_fast_board_parity(start)
+
+    let kiwi = diagram("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R", .White)
+    kiwi.rights = [true; 4]
+    assert_fast_board_parity(kiwi)
+    for m in kiwi.moves() {
+        let .Some(next) = kiwi.after(m) else { assert false; return }
+        assert_fast_board_parity(next)
+    }
+
+    let promo = diagram("r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1", .White)
+    promo.rights = [true, true, false, false]
+    assert_fast_board_parity(promo)
+
+    let ep_pin = diagram("8/8/8/KPp4r/8/8/8/4k3", .White)
+    ep_pin.ep = .Some(18)
+    assert !ep_pin.fast().has_legal_ep()
+    assert_fast_board_parity(ep_pin)
+
+    let ep_legal = diagram("4k3/8/8/3pP3/8/8/8/4K3", .White)
+    ep_legal.ep = .Some(19)
+    assert ep_legal.fast().has_legal_ep()
+    assert_fast_board_parity(ep_legal)
+
+    // White king e4 (36) checked by Black pawn d5 (27); EP e5xd6 resolves check.
+    let ep_in_check = diagram("4k3/8/8/3pP3/4K3/8/8/8", .White)
+    ep_in_check.ep = .Some(19)
+    assert ep_in_check.fast().has_legal_ep()
+    assert_fast_board_parity(ep_in_check)
+
+    let double_check = diagram("4k3/8/5N2/8/8/8/4R3/4K3", .Black)
+    assert double_check.fast().in_check()
+    assert_fast_board_parity(double_check)
+
+    let stalemate = diagram("7k/5Q2/5K2/8/8/8/8/8", .Black)
+    assert !stalemate.fast().in_check()
+    assert !stalemate.fast().has_legal_move()
+    assert_fast_board_parity(stalemate)
+}
+
+test "Chess960 castling in Layout and FastBoard handles swapped and adjacent rooks" {
+    // K=f1 (61), Rq=c1 (58), Rk=g1 (62)
+    let p = diagram("r3k2r/8/8/8/8/8/8/2R2KR1", .White)
+    p.rights = [true, true, true, true]
+    p.castle_rooks = [0, 7, 2, 6]
+    assert_fast_board_parity(p)
+
+    let oo = Move { origin: 61, target: 62 }
+    assert p.allows(61, 62)
+    let .Some(after_oo) = p.after(oo) else { assert false; return }
+    assert after_oo.cells[62] == .Some(Piece { side: .White, kind: .King })
+    assert after_oo.cells[61] == .Some(Piece { side: .White, kind: .Rook })
+    assert !after_oo.rights[2] && !after_oo.rights[3]
+    assert p.fast().make_move(oo) == after_oo.fast()
+
+    let ooo = Move { origin: 61, target: 58 }
+    assert p.allows(61, 58)
+    let .Some(after_ooo) = p.after(ooo) else { assert false; return }
+    assert after_ooo.cells[58] == .Some(Piece { side: .White, kind: .King })
+    assert after_ooo.cells[59] == .Some(Piece { side: .White, kind: .Rook })
+    assert after_ooo.cells[61].is_none()
+    assert p.fast().make_move(ooo) == after_ooo.fast()
+
+    // K=c1 (58), Rq=b1 (57); Black rook on a1 attacks c1 once Rb1 moves to d1.
+    let unsafe_960 = diagram("4k3/8/8/8/8/8/8/rRK5", .White)
+    unsafe_960.rights[2] = true
+    unsafe_960.castle_rooks[2] = 1
+    assert !unsafe_960.allows(58, 57)
+    assert_fast_board_parity(unsafe_960)
+}
+
+test "FastBoard.key excludes illegal EP and make_null flips turn and clears EP" {
+    let p = Position.opening()
+    assert p.play(52, 36)
+    let fb = p.layout.fast()
+    assert !fb.has_legal_ep()
+    assert fb.key() == fb.hash
+
+    let no_ep = p.layout.clone()
+    no_ep.ep = .None
+    assert p.layout.zobrist() == no_ep.zobrist()
+
+    let nulled = fb.make_null()
+    assert nulled.turn == WHITE_IDX.to_u8()
+    assert nulled.ep == 64u8
+    assert nulled.hash == (fb.hash ^ zobrist_side())
+
+    // Legal EP affects key.
+    let ep_board = diagram("4k3/8/8/3pP3/8/8/8/4K3", .White)
+    ep_board.ep = .Some(19)
+    let ep_fb = ep_board.fast()
+    assert ep_fb.has_legal_ep()
+    assert ep_fb.key() == (ep_fb.hash ^ zobrist_ep(3))
+
+    // History hashes stay synced in Position.
+    assert p.history.len() == p.history_hashes.len()
+    assert p.history_hashes[0] == p.layout.zobrist()
+}
+
+test "FastBoard.see evaluates undefended, equal, losing, X-ray, EP, and promotion captures" {
+    let undefended = diagram("4k3/8/8/3p4/8/8/8/3QK3", .White)
+    let qxp = Move { origin: 59, target: 27 }
+    assert undefended.see(qxp) == 100
+    assert undefended.fast().see_ge(qxp, 100)
+    assert !undefended.fast().see_ge(qxp, 101)
+
+    let equal = diagram("4k3/3r4/8/3r4/8/8/8/3RK3", .White)
+    let rxr = Move { origin: 59, target: 27 }
+    assert equal.see(rxr) == 0
+    assert equal.fast().see_ge(rxr, 0)
+    assert !equal.fast().see_ge(rxr, 1)
+
+    let losing = diagram("4k3/8/4p3/3p4/8/8/8/3QK3", .White)
+    assert losing.see(qxp) == -800
+    assert !losing.fast().see_ge(qxp, 0)
+    assert losing.fast().see_ge(qxp, -800)
+
+    let battery_win = diagram("3rk3/8/8/3p4/8/3R4/8/3QK3", .White)
+    let r_xray = Move { origin: 43, target: 27 }
+    assert battery_win.see(r_xray) == 100
+
+    let battery_lose = diagram("3rk3/3r4/8/3p4/8/3R4/8/3QK3", .White)
+    assert battery_lose.see(r_xray) == -400
+
+    let ep_even = diagram("4k3/2p5/8/3pP3/8/8/8/4K3", .White)
+    ep_even.ep = .Some(19)
+    assert ep_even.see(Move { origin: 28, target: 19 }) == 0
+
+    let ep_xray = diagram("3rk3/8/8/3pP3/8/8/8/3RK3", .White)
+    ep_xray.ep = .Some(19)
+    assert ep_xray.see(Move { origin: 28, target: 19 }) == 100
+
+    let quiet_promo = diagram("3r4/4P2k/8/8/8/8/8/4K3", .White)
+    assert quiet_promo.see(Move { origin: 12, target: 4, promotion: .Some(.Queen) }) == -100
+
+    let cap_promo = diagram("3rrk2/4P3/8/8/8/8/8/4K3", .White)
+    assert cap_promo.see(Move { origin: 12, target: 3, promotion: .Some(.Queen) }) == 400
+
+    let king_xray = diagram("8/8/4k3/3p4/8/8/3Q4/3RK3", .White)
+    assert king_xray.see(Move { origin: 51, target: 27 }) == 100
+}
+
+test "TranspositionTable packs moves, normalizes mate plies, and enforces replacement" {
+    let tt = TranspositionTable.with_entries(1000)
+    assert tt.entries.len() == 1024
+    assert tt.mask == 1023
+
+    let promos: [Option<Promotion>; 5] = [.None, .Some(.Queen), .Some(.Rook), .Some(.Bishop), .Some(.Knight)]
+    for promo in promos {
+        let m = Move { origin: Square(12), target: Square(4), promotion: promo }
+        let packed = pack_move(m)
+        assert packed != 0u16
+        assert unpack_move(packed) == .Some(m)
+    }
+    assert unpack_move(0u16).is_none()
+
+    let k1 = splitmix64(1)
+    assert tt.probe(k1, 0).is_none()
+
+    let m1 = Move { origin: 52, target: 36 }
+    tt.store(k1, 45, 4, TT_EXACT, .Some(m1), 1)
+    assert tt.probe(k1, 3) == .Some((45, 4, TT_EXACT, .Some(m1)))
+
+    // Key collision on same index rejects wrong upper 32 bits.
+    let k1_collide = k1 ^ (1u64 << 40)
+    assert tt.probe(k1_collide, 0).is_none()
+
+    // Shallower different-key entry in same age does NOT replace depth 4.
+    tt.store(k1_collide, 99, 1, TT_LOWER, .None, 0)
+    assert tt.probe(k1, 0) == .Some((45, 4, TT_EXACT, .Some(m1)))
+
+    // Same key with None best_move preserves existing best_move.
+    tt.store(k1, 60, 5, TT_LOWER, .None, 1)
+    assert tt.probe(k1, 0) == .Some((60, 5, TT_LOWER, .Some(m1)))
+
+    // Depth >= existing.depth - 2 replaces different key even in same age.
+    tt.store(k1_collide, -12, 3, TT_UPPER, .None, 0)
+    assert tt.probe(k1_collide, 0) == .Some((-12, 3, TT_UPPER, .None))
+
+    // Newer age replaces deeper old-age entry.
+    tt.store(k1, 10, 12, TT_EXACT, .Some(m1), 0)
+    tt.new_search()
+    tt.store(k1_collide, 22, 1, TT_EXACT, .None, 0)
+    assert tt.probe(k1_collide, 0) == .Some((22, 1, TT_EXACT, .None))
+
+    // Mate score ply normalization (winning and losing).
+    let k2 = splitmix64(2)
+    let k3 = splitmix64(3)
+    tt.store(k2, 99_996, 6, TT_EXACT, .None, 2)
+    assert tt.probe(k2, 5) == .Some((99_993, 6, TT_EXACT, .None))
+    tt.store(k3, -99_996, 6, TT_EXACT, .None, 2)
+    assert tt.probe(k3, 5) == .Some((-99_993, 6, TT_EXACT, .None))
+
+    tt.clear()
+    assert tt.probe(k2, 0).is_none()
+    assert tt.age == 0u8
+}

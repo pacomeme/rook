@@ -1,6 +1,6 @@
 // The homepage and the offline file share one board and engine.
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { downloadsModule } from './downloads.mjs';
@@ -22,6 +22,9 @@ if (!notices) throw Error('THIRD-PARTY-NOTICES.txt must not be empty.');
 const license = readFileSync('LICENSE', 'utf8').trimEnd();
 if (!license) throw Error('LICENSE must not be empty.');
 
+const MAX_WASM_BYTES = 320 * 1024;
+const MAX_HTML_BYTES = 600 * 1024;
+
 // Keep the Mac UI and its native FFI out of the freestanding Wasm package.
 const stage = mkdtempSync(join(tmpdir(), 'rook-web-'));
 function stageSources(paths) {
@@ -33,10 +36,12 @@ function stageSources(paths) {
 
 try {
   stageSources([
-    'chess/layout.blood', 'chess/position.blood', 'chess/notation.blood',
+    'chess/layout.blood', 'chess/bitboard.blood', 'chess/tt.blood', 'chess/openings.blood',
+    'chess/position.blood', 'chess/notation.blood',
     'chess/endgame.blood', 'chess/evaluation.blood', 'chess/engine.blood',
     'chess/interchange.blood', 'chess/coach.blood', 'play/library.blood',
-    'play/session.blood', 'play/input.blood', 'play/grid.blood', 'play/commands.blood', 'play/resume.blood',
+    'play/session.blood', 'play/input.blood', 'play/grid.blood', 'play/commands.blood',
+    'play/resume.blood',
   ]);
   copyFileSync('web/bridge.blood.in', join(stage, 'bridge.blood'));
   writeFileSync(join(stage, 'package.blood'), `Package {
@@ -50,6 +55,11 @@ try {
     '--opt', 'z', '--lto', 'full', '-o', 'rook.wasm'], target);
   mkdirSync('build/site', { recursive: true });
   copyFileSync(join(stage, 'rook.wasm'), 'build/rook.wasm');
+  const wasmBytes = statSync('build/rook.wasm').size;
+  console.log(`Built build/rook.wasm (${wasmBytes} bytes / ${MAX_WASM_BYTES} max)`);
+  if (wasmBytes > MAX_WASM_BYTES) {
+    throw Error(`build/rook.wasm exceeds byte budget: ${wasmBytes} > ${MAX_WASM_BYTES}`);
+  }
   // Reuse the engine sources with the native compiler, without desktop UI or GPU libraries.
   rmSync(join(stage, 'bridge.blood'));
   stageSources(['art/graphite.blood', 'art/sets.blood', 'web/art.blood']);
@@ -70,7 +80,12 @@ try {
     .concat(`\n${stamp}<!--\n${license}\n\n${notices}\n-->\n`);
   writeFileSync('build/site/play.html', page);
   copyFileSync('build/site/play.html', 'build/Rook.html');
+  const htmlBytes = statSync('build/Rook.html').size;
   console.log(`Built build/site/play.html (${Buffer.byteLength(page)} bytes)`);
+  console.log(`Built build/Rook.html (${htmlBytes} bytes / ${MAX_HTML_BYTES} max)`);
+  if (htmlBytes > MAX_HTML_BYTES) {
+    throw Error(`build/Rook.html exceeds byte budget: ${htmlBytes} > ${MAX_HTML_BYTES}`);
+  }
   const layout = readFileSync('site/home.html', 'utf8');
   const [intro, details] = layout.split('<!-- board -->');
   if (!details) throw Error('Missing board slot in site/home.html');

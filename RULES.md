@@ -10,7 +10,7 @@ Click **Rook · Normal** below the board or press **P** to open **Play options**
 
 Changing difficulty keeps your position. Under **Play as**, choose **White**, **Random** or **Black**. Changing opponents or color starts a fresh game. **Random** starts a fresh game even if you get the same color. Rook asks for confirmation before replacing a game in progress and makes the opening move when you play Black. **New game** keeps your opponent, color and difficulty.
 
-The [search](chess/engine.blood) looks ahead up to 2, 3 or 5 half-moves respectively, with extra search for captures, promotions and escapes from check. It searches progressively, varies some close choices and may stop before its depth limit. It yields between short bursts of work so you can still use the menus. Opening a menu interrupts the search; closing it resumes play. The levels have no assigned Elo ratings.
+**Easy** leaves more chances to recover by sometimes choosing a plausible alternative. **Normal** plays a steadier practice game. **Hard** searches deeper for tactics and defenses. Rook can draw on a small offline opening book. Its [search](chess/engine.blood) works within a time limit and yields so the board stays responsive. Opening a menu interrupts the search; closing it resumes play. The levels have no assigned Elo ratings.
 
 ## Play a move
 
@@ -19,6 +19,8 @@ Click the piece and its destination, drag it, or use Tab, the arrow keys and Spa
 Use **More** (the three dots, or **M**) to claim a draw, resign or start over. Choose **New game** above the board in the browser or press **⌘N** on Mac (**Ctrl+N** on Windows or Linux). Confirm before replacing an unfinished game.
 
 Use **Undo**, **Hint** and **Flip** below the board. Undo against the computer takes you back to your previous turn. Open **Settings** to preview coordinates, legal-move markers, animation and move sounds; sounds are off by default. **Done** saves the choices when storage is available.
+
+A number such as **+3** beside a player shows their material advantage in pawn units. Near the last move, **2×** means the position has occurred twice. **30/50** counts progress toward a fifty-move draw claim. A pawn move or capture resets that count.
 
 Desktop keeps up to 50 recent games on the device; open **More → Games** to revisit one. In the browser, **Games** lists locally stored games and launch resumes the latest unfinished one. If browser storage is blocked or full, games may only remain in the current tab. Export a PGN to keep a copy. A downloaded `Rook.html` can also use **More → Save game** and **Open game…** for a portable `.rook` file, even when storage for local pages is blocked.
 
@@ -30,13 +32,15 @@ Select the last move to open the timeline. Drag the slider, select a move or ste
 
 Play another move to try a variation, or choose **Play Rook** to practice from that position. **Return to game** restores the original game and board orientation. On desktop, Escape also returns when no piece, hint or menu is active.
 
-**Hint** draws an arrow and explains one legal move. Play the suggestion, choose a different move or press Escape to dismiss the hint. After a game, **Explore** takes you to the position just before a tactic. Rook checks the first 120 half-moves for mate in one and captures on unattacked squares, including missed chances. If it finds no clear tactic, use **Review** to explore the game yourself.
+**Hint** draws an arrow and explains one legal move. Play the suggestion, choose a different move or press Escape to dismiss the hint.
+
+In review, the timeline chart shows how Rook estimates White’s chances changed during the game. Analysis runs locally and can take a moment. Select a marker to revisit a key position. After a game, **Explore** takes you back to a tactic when Rook finds one. Try a move on the board or choose **Show idea** to reveal the suggestion. Rook can accept more than one move. These are quick estimates and can miss stronger lines.
 
 On desktop, **More → Tools** offers undo, flip, hint, analysis, PGN and FEN actions. Shortcuts: **H** hint, **A** turning point, **Shift+P** practice, **G** games, **F** flip, **M** More and **P** play options. Use **⌘Z/O/S/C/V** on Mac, or **Ctrl+Z/O/S/C/V** on Windows and Linux, to undo, open PGN, export PGN, copy FEN or paste FEN. **⌘,** or **Ctrl+,** opens settings; **⌘Shift+N** or **Ctrl+Shift+N** opens another window.
 
 Desktop opens UTF-8 PGN files up to 256 KiB and copies or pastes FEN through the clipboard. The browser opens `.rook`, `.pgn` or `.fen` files, or pasted PGN/FEN; it exports PGN and copies FEN. PGN import supports up to 256 KiB and 4,096 half-moves; unsupported or invalid games are rejected. PGN is an interchange format, not a substitute for the portable `.rook` file’s game settings.
 
-PGN exchange keeps the main line, starting position and result. Comments, variations and player metadata are omitted. When the moves alone don’t establish the reported result, Rook displays a win as a resignation and a draw as an agreement. In review, export PGN to keep the line through the displayed move before returning. The Linux file picker needs Zenity or KDialog. On macOS you can also open a PGN with Rook from Finder.
+PGN exchange keeps the main line, starting position and result. For recognized openings, Rook shows the opening name and ECO code in **Moves** and adds them to exported PGN. Comments, variations and player metadata are omitted. When the moves alone don’t establish the reported result, Rook displays a win as a resignation and a draw as an agreement. In review, export PGN to keep the line through the displayed move before returning. The Linux file picker needs Zenity or KDialog. On macOS you can also open a PGN with Rook from Finder.
 
 ## Claim a draw
 
@@ -102,3 +106,5 @@ make differential
 `make differential` compares every legal move, the played move's notation, and the resulting board state and automatic outcome against Python's `chess` 1.11.2 at 9,801 plies in 50 deterministic games. The board check includes the side to move, castling rights, en passant target, and halfmove clock. Six additional scenarios cover intended threefold, automatic fivefold, claims at 99 and 100 halfmoves, and the automatic draw at 150 halfmoves with checkmate precedence. Claims leave the board and scoresheet unchanged. Python generates test data; the app runs offline.
 
 `make endgame-differential` checks seven positions separately. It compares Rook's dead-position and one-sided mating decisions with a search of legal continuations in python-chess. For three fixtures the search exhausts the reachable layout graph; for the other four it finds a cooperative mate in one or two plies. This check ignores repetition and halfmove counters and applies only to the listed positions. It fails if a search reaches its 20,000-layout limit without a result.
+
+See [difficulty calibration](verification/DIFFICULTY.md) for paired matches, tactical benchmarks, latency probes and the player study protocol.

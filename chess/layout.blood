@@ -13,6 +13,14 @@ enum Kind { Pawn, Knight, Bishop, Rook, Queen, King }
 
 pub type Square = u64 where self < 64
 
+impl std.Eq for Square {
+    fn eq(a: Square, b: Square) -> bool {
+        let x: u64 = a
+        let y: u64 = b
+        x == y
+    }
+}
+
 @derive(Copy, Eq)
 pub enum Promotion { Queen, Rook, Bishop, Knight }
 
@@ -52,6 +60,7 @@ struct Layout {
     turn: Side = .White
     // Index by the rook's original corner: a8, h8, a1, h1.
     rights: [bool; 4] = [false; 4]
+    castle_rooks: [u8; 4] = [0, 7, 0, 7]
     ep: Option<u64> = .None
 }
 
@@ -79,7 +88,7 @@ fn Layout.promotes(p: Layout, a: u64, b: u64) -> bool {
 }
 
 fn Layout.capture(p: Layout, a: u64, b: u64) -> bool {
-    p.cells[b].is_some() || (p.ep == .Some(b) && a % 8 != b % 8 &&
+    (p.cells[b] is .Some(other) && other.side != p.turn) || (p.ep == .Some(b) && a % 8 != b % 8 &&
         p.cells[a] == .Some(Piece { side: p.turn, kind: .Pawn }))
 }
 
@@ -107,43 +116,34 @@ fn Layout.attacks(p: Layout, piece: Piece, a: u64, b: u64) -> bool {
     true
 }
 
-priv const ATTACK_RAYS: [(i64, i64); 8] = [
-    (-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)
-]
+@budget(max_heap_allocs: 0)
+fn Layout.fast(p: Layout) -> FastBoard {
+    FastBoard.from_layout(p)
+}
 
+@budget(max_heap_allocs: 0)
+fn Layout.zobrist(p: Layout) -> u64 {
+    FastBoard.from_layout(p).key()
+}
+
+@budget(max_heap_allocs: 0)
+fn Layout.attackers(p: Layout, sq: Square, by: Side) -> u64 {
+    FastBoard.geometry(p).attackers(sq, if by == .White { WHITE_IDX } else { BLACK_IDX })
+}
+
+@budget(max_heap_allocs: 0)
+fn Layout.pinned(p: Layout, side: Side) -> u64 {
+    FastBoard.geometry(p).pinned(if side == .White { WHITE_IDX } else { BLACK_IDX })
+}
+
+@budget(max_heap_allocs: 0)
+fn Layout.see(p: Layout, m: Move) -> i64 {
+    FastBoard.geometry(p).see(m)
+}
+
+@budget(max_heap_allocs: 0)
 fn Layout.attacked(p: Layout, square: Square, by: Side) -> bool {
-    let knights = KNIGHT_TARGETS[square]
-    for _ in 0..knights.popcount() {
-        let i = knights.trailing_zeros()
-        knights &= knights - 1
-        if p.cells[i] == .Some(Piece { side: by, kind: .Knight }) { return true }
-    }
-
-    let file = (square % 8).to_i64()
-    let rank = (square / 8).to_i64()
-    // Only the first occupied square on a ray can attack along that ray.
-    for (dx, dy) in ATTACK_RAYS {
-        let diagonal = dx != 0 && dy != 0
-        for step in 1..8 {
-            let distance = step.to_i64()
-            let x = file + dx * distance
-            let y = rank + dy * distance
-            if x < 0 || x >= 8 || y < 0 || y >= 8 { break }
-            let i = (y * 8 + x).to_u64()
-            let .Some(piece) = p.cells[i] else { continue }
-            if piece.side != by { break }
-            let attacks = match piece.kind {
-                .Knight => false
-                .Bishop => diagonal
-                .Rook => !diagonal
-                .Queen => true
-                .King | .Pawn => distance == 1 && p.attacks(piece, i, square)
-            }
-            if attacks { return true }
-            break
-        }
-    }
-    false
+    FastBoard.geometry(p).is_attacked(square, if by == .White { WHITE_IDX } else { BLACK_IDX })
 }
 
 priv fn Layout.king(p: Layout, side: Side) -> Option<Square> {
@@ -174,29 +174,34 @@ priv fn Layout.pawn_step(p: Layout, a: u64, b: u64) -> bool {
     dy == forward || (a / 8 == home && dy == 2 * forward && p.cells[(a + b) / 2].is_none())
 }
 
-priv fn corner(square: u64) -> u64 {
-    (square / 56) * 2 + square % 8 / 7
-}
-
 priv fn Layout.revoke(mut p: Layout, square: u64) {
-    if square == 0 || square == 7 || square == 56 || square == 63 {
-        p.rights[corner(square)] = false
-    }
+    if square == p.castle_rooks[0].to_u64() { p.rights[0] = false }
+    if square == p.castle_rooks[1].to_u64() { p.rights[1] = false }
+    if square == 56 + p.castle_rooks[2].to_u64() { p.rights[2] = false }
+    if square == 56 + p.castle_rooks[3].to_u64() { p.rights[3] = false }
 }
 
-priv fn Layout.castle(p: Layout, a: u64, b: u64) -> bool {
-    let base: u64 = if p.turn == .White { 56 } else { 0 }
-    if a != base + 4 || (b != base + 2 && b != base + 6) { return false }
-    let rook = if b < a { base } else { base + 7 }
-    if !p.rights[corner(rook)] || p.cells[rook] != .Some(Piece { side: p.turn, kind: .Rook }) {
-        return false
+priv fn Layout.castle_wing(p: Layout, a: u64, base: u64, wing: u64, rook: u64, queenside: bool) -> bool {
+    if a / 8 != base / 8 || a == rook || !p.rights[wing] { return false }
+    if p.cells[rook] != .Some(Piece { side: p.turn, kind: .Rook }) { return false }
+    let king_dest = base + (if queenside { 2u64 } else { 6u64 })
+    let rook_dest = base + (if queenside { 3u64 } else { 5u64 })
+    let k_lo = std.num.min(a, king_dest)
+    let k_hi = std.num.max(a, king_dest)
+    for i in k_lo..=k_hi {
+        if i != a && i != rook && p.cells[i].is_some() { return false }
     }
-    for i in (std.num.min(a, rook) + 1)..std.num.max(a, rook) {
-        if p.cells[i].is_some() { return false }
+    let r_lo = std.num.min(rook, rook_dest)
+    let r_hi = std.num.max(rook, rook_dest)
+    for i in r_lo..=r_hi {
+        if i != a && i != rook && p.cells[i].is_some() { return false }
     }
-    // With the king initially safe, its departure cannot uncover an attack
-    // on the transit square. Test the destination on the completed board.
-    !p.attacked(Square(a), p.turn.other()) && !p.attacked(Square((a + b) / 2), p.turn.other())
+    // With the king initially safe, test start and transit squares before moving;
+    // the destination square is checked on the completed board.
+    for i in k_lo..=k_hi {
+        if (i == a || i != king_dest) && p.attacked(Square(i), p.turn.other()) { return false }
+    }
+    true
 }
 
 fn Layout.after(p: Layout, m: Move) -> Option<Layout> {
@@ -212,36 +217,72 @@ priv fn Layout.after_with_king(p: Layout, m: Move, king: Option<Square>) -> Opti
     if a == b { return .None }
     let .Some(piece) = p.cells[a] else { return .None }
     if piece.side != p.turn { return .None }
-    if p.cells[b] is .Some(other) {
+    let base: u64 = if p.turn == .White { 56 } else { 0 }
+    let q_wing: u64 = if p.turn == .White { 2 } else { 0 }
+    let k_wing = q_wing + 1
+    let q_rook = base + p.castle_rooks[q_wing].to_u64()
+    let k_rook = base + p.castle_rooks[k_wing].to_u64()
+    let castle = false
+    let queenside = false
+    let wing = q_wing
+    let rook = q_rook
+    if piece.kind == .King && a / 8 == base / 8 {
+        if a == base + 4 && b == base + 2 && p.castle_rooks[q_wing] == 0u8 {
+            castle = true
+            queenside = true
+            wing = q_wing
+            rook = q_rook
+        } else if a == base + 4 && b == base + 6 && p.castle_rooks[k_wing] == 7u8 {
+            castle = true
+            queenside = false
+            wing = k_wing
+            rook = k_rook
+        } else if p.cells[b] == .Some(Piece { side: p.turn, kind: .Rook }) {
+            if b == q_rook && (a != base + 4 || p.castle_rooks[q_wing] != 0u8) {
+                castle = true
+                queenside = true
+                wing = q_wing
+                rook = q_rook
+            } else if b == k_rook && (a != base + 4 || p.castle_rooks[k_wing] != 7u8) {
+                castle = true
+                queenside = false
+                wing = k_wing
+                rook = k_rook
+            }
+        }
+    }
+    if !castle && p.cells[b] is .Some(other) {
         if other.side == p.turn || other.kind == .King { return .None }
     }
-    let castle = piece.kind == .King && (a.to_i64() - b.to_i64()).abs() == 2
     if piece.kind == .Pawn {
         if !p.pawn_step(a, b) { return .None }
     } else if castle {
-        if !p.castle(a, b) { return .None }
+        if !p.castle_wing(a, base, wing, rook, queenside) { return .None }
     } else if !p.attacks(piece, a, b) { return .None }
     if p.promotes(a, b) != m.promotion.is_some() { return .None }
     let kind = if m.promotion is .Some(promotion) { promotion.kind() } else { piece.kind }
     let next = p.clone()
-    next.cells[a] = .None
-    next.cells[b] = .Some(Piece { side: piece.side, kind })
     next.ep = .None
-    if piece.kind == .Pawn {
-        if a % 8 != b % 8 && p.cells[b].is_none() { next.cells[a / 8 * 8 + b % 8] = .None }
-        if (a.to_i64() - b.to_i64()).abs() == 16 { next.ep = .Some((a + b) / 2) }
+    if castle {
+        let king_dest = base + (if queenside { 2u64 } else { 6u64 })
+        let rook_dest = base + (if queenside { 3u64 } else { 5u64 })
+        next.cells[a] = .None
+        next.cells[rook] = .None
+        next.cells[king_dest] = .Some(Piece { side: piece.side, kind: .King })
+        next.cells[rook_dest] = .Some(Piece { side: piece.side, kind: .Rook })
+    } else {
+        next.cells[a] = .None
+        next.cells[b] = .Some(Piece { side: piece.side, kind })
+        if piece.kind == .Pawn {
+            if a % 8 != b % 8 && p.cells[b].is_none() { next.cells[a / 8 * 8 + b % 8] = .None }
+            if (a.to_i64() - b.to_i64()).abs() == 16 { next.ep = .Some((a + b) / 2) }
+        }
     }
     next.revoke(a)
     next.revoke(b)
     if piece.kind == .King {
-        let base: u64 = if piece.side == .White { 56 } else { 0 }
-        next.revoke(base)
-        next.revoke(base + 7)
-        if castle {
-            let rook = if b < a { base } else { base + 7 }
-            next.cells[(a + b) / 2] = p.cells[rook]
-            next.cells[rook] = .None
-        }
+        next.rights[q_wing] = false
+        next.rights[k_wing] = false
     }
     let square = if piece.kind != .King && king.is_some() { king } else { next.king(piece.side) }
     let .Some(square) = square else { return .None }
@@ -263,65 +304,9 @@ fn Layout.allows(p: Layout, a: u64, b: u64) -> bool {
     p.preview(origin, target, .None).is_some()
 }
 
-// Geometry only: blockers, occupancy, rights and check still go through after.
-priv fn target_masks(kind: Kind, side: Side) -> [u64; 64] {
-    let masks: [u64; 64] = [0; 64]
-    for a in 0..64 {
-        for b in 0..64 {
-            if a == b { continue }
-            let dx = ((b % 8).to_i64() - (a % 8).to_i64()).abs()
-            let dy = (b / 8).to_i64() - (a / 8).to_i64()
-            let forward = if side == .White { -dy } else { dy }
-            let home: u64 = if side == .White { 6 } else { 1 }
-            let base: u64 = if side == .White { 56 } else { 0 }
-            let reaches = match kind {
-                .Pawn => (forward == 1 && dx <= 1) || (a / 8 == home && forward == 2 && dx == 0)
-                .Knight => dx * dy.abs() == 2
-                .Bishop => dx == dy.abs()
-                .Rook => dx == 0 || dy == 0
-                .Queen => dx == 0 || dy == 0 || dx == dy.abs()
-                .King => (dx <= 1 && dy.abs() <= 1) || (a == base + 4 && dy == 0 && dx == 2)
-            }
-            if reaches { masks[a] |= (1u64 << b) }
-        }
-    }
-    masks
-}
-
-priv const PAWN_WHITE_TARGETS: [u64; 64] = target_masks(.Pawn, .White)
-priv const PAWN_BLACK_TARGETS: [u64; 64] = target_masks(.Pawn, .Black)
-priv const KNIGHT_TARGETS: [u64; 64] = target_masks(.Knight, .White)
-priv const BISHOP_TARGETS: [u64; 64] = target_masks(.Bishop, .White)
-priv const ROOK_TARGETS: [u64; 64] = target_masks(.Rook, .White)
-priv const QUEEN_TARGETS: [u64; 64] = target_masks(.Queen, .White)
-priv const KING_WHITE_TARGETS: [u64; 64] = target_masks(.King, .White)
-priv const KING_BLACK_TARGETS: [u64; 64] = target_masks(.King, .Black)
-
-priv fn Piece.targets(piece: Piece, origin: Square) -> u64 {
-    match piece.kind {
-        .Pawn => if piece.side == .White { PAWN_WHITE_TARGETS[origin] } else { PAWN_BLACK_TARGETS[origin] }
-        .Knight => KNIGHT_TARGETS[origin]
-        .Bishop => BISHOP_TARGETS[origin]
-        .Rook => ROOK_TARGETS[origin]
-        .Queen => QUEEN_TARGETS[origin]
-        .King => if piece.side == .White { KING_WHITE_TARGETS[origin] } else { KING_BLACK_TARGETS[origin] }
-    }
-}
-
+@budget(max_heap_allocs: 0)
 fn Layout.has_move(p: Layout) -> bool {
-    let king = p.king(p.turn)
-    if king.is_none() { return false }
-    for a in 0..64 {
-        let .Some(piece) = p.cells[a] else { continue }
-        if piece.side != p.turn { continue }
-        let targets = piece.targets(Square(a))
-        for _ in 0..targets.popcount() {
-            let b = targets.trailing_zeros()
-            targets &= targets - 1
-            if p.preview(Square(a), Square(b), king).is_some() { return true }
-        }
-    }
-    false
+    FastBoard.geometry(p).has_legal_move()
 }
 
 fn Layout.moves(p: Layout) -> Vec<Move> {
@@ -330,45 +315,9 @@ fn Layout.moves(p: Layout) -> Vec<Move> {
     moves
 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 enum MoveSet { All, Tactical }
 
-// Quiescence still needs en passant and quiet promotions, as well as captures.
-priv fn Layout.tactical_targets(p: Layout) -> (u64, u64) {
-    let captures: u64 = 0
-    for i in 0..p.cells.len() {
-        let .Some(piece) = p.cells[i] else { continue }
-        if piece.side != p.turn { captures |= 1u64 << i }
-    }
-    let back_ranks: u64 = 0xff000000000000ff
-    let pawn_targets = captures | back_ranks
-    if p.ep is .Some(ep) && ep < 64 { pawn_targets |= 1u64 << ep }
-    (captures, pawn_targets)
-}
-
 fn Layout.collect_moves(p: Layout, set: MoveSet, mut moves: Vec<Move>) {
-    moves.clear()
-    let king = p.king(p.turn)
-    if king.is_none() { return }
-    let (targets_other, targets_pawn) = match set {
-        .All => (std.u64.MAX, std.u64.MAX)
-        .Tactical => p.tactical_targets()
-    }
-    for a in 0..64 {
-        let .Some(piece) = p.cells[a] else { continue }
-        if piece.side != p.turn { continue }
-        let allowed = if piece.kind == .Pawn { targets_pawn } else { targets_other }
-        let targets = piece.targets(Square(a)) & allowed
-        // Least significant bit first, preserving ascending square order.
-        for _ in 0..targets.popcount() {
-            let b = targets.trailing_zeros()
-            targets &= targets - 1
-            let .Some(m) = p.preview(Square(a), Square(b), king) else { continue }
-            if m.promotion.is_some() {
-                for k in PROMOTIONS {
-                    moves.push(Move { origin: m.origin, target: m.target, promotion: .Some(k) })
-                }
-            } else { moves.push(m) }
-        }
-    }
+    FastBoard.geometry(p).generate_legal(set, mut moves)
 }

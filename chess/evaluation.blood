@@ -1,156 +1,840 @@
 namespace rook
 
-// Static centipawn evaluation and move ordering for the offline opponent.
+// Fast, bitboard-accelerated tapered HCE, move ordering, personalities, and win% curve.
 const FULL_PHASE: i64 = 24
+const WIN_PROB_K: f64 = 0.00368208
 
-priv fn material(kind: Kind) -> i64 {
-    match kind {
-        .Pawn => 100
-        .Knight => 320
-        .Bishop => 335
-        .Rook => 500
-        .Queen => 900
-        .King => 0
+// Ron Friederich PeSTO piece values (P, N, B, R, Q, K).
+priv const MG_VAL: [i64; 6] = [82, 337, 365, 477, 1025, 0]
+priv const EG_VAL: [i64; 6] = [94, 281, 297, 512, 936, 0]
+priv const MVV_VAL: [i64; 6] = [100, 320, 335, 500, 900, 1000]
+priv const PHASE_WEIGHTS: [i64; 6] = [0, 1, 1, 2, 4, 0]
+
+priv const FILE_A: u64 = 0x0101010101010101
+priv const FILE_H: u64 = 0x8080808080808080
+priv const NOT_FILE_A: u64 = 0xfefefefefefefefe
+priv const NOT_FILE_H: u64 = 0x7f7f7f7f7f7f7f7f
+
+priv fn init_file_masks() -> [u64; 8] {
+    let masks: [u64; 8] = [0; 8]
+    for f in 0..8 { masks[f] = FILE_A << f }
+    masks
+}
+
+priv fn init_adjacent_files() -> [u64; 8] {
+    let masks: [u64; 8] = [0; 8]
+    for f in 0..8 {
+        if f > 0 { masks[f] |= FILE_A << (f - 1) }
+        if f < 7 { masks[f] |= FILE_A << (f + 1) }
+    }
+    masks
+}
+
+priv fn init_rank_masks() -> [u64; 8] {
+    let masks: [u64; 8] = [0; 8]
+    for r in 0..8 { masks[r] = 0xffu64 << (r * 8) }
+    masks
+}
+
+priv fn init_passed_mask(side_idx: u64) -> [u64; 64] {
+    let masks: [u64; 64] = [0; 64]
+    for sq in 0..64 {
+        let r = sq / 8
+        let f = sq % 8
+        let f_lo = if f == 0 { 0 } else { f - 1 }
+        let f_hi = if f == 7 { 7 } else { f + 1 }
+        for other_r in 0..8 {
+            let ahead = if side_idx == WHITE_IDX { other_r < r } else { other_r > r }
+            if !ahead { continue }
+            for other_f in f_lo..=f_hi {
+                masks[sq] |= 1u64 << (other_r * 8 + other_f)
+            }
+        }
+    }
+    masks
+}
+
+priv const FILE_MASKS: [u64; 8] = init_file_masks()
+priv const ADJACENT_FILES: [u64; 8] = init_adjacent_files()
+priv const RANK_MASKS: [u64; 8] = init_rank_masks()
+priv const PASSED_MASKS: [[u64; 64]; 2] = [init_passed_mask(0), init_passed_mask(1)]
+
+// PeSTO MG/EG PSTs in a8 = 0 .. h1 = 63 orientation (White direct, Black sq ^ 56).
+priv const PST_MG_PAWN: [i16; 64] = [
+      0,   0,   0,   0,   0,   0,   0,   0,
+     98, 134,  61,  95,  68, 126,  34, -11,
+     -6,   7,  26,  31,  65,  56,  25, -20,
+    -14,  13,   6,  21,  23,  12,  17, -23,
+    -27,  -2,  -5,  12,  17,   6,  10, -25,
+    -26,  -4,  -4, -10,   3,   3,  33, -12,
+    -35,  -1, -20, -23, -15,  24,  38, -22,
+      0,   0,   0,   0,   0,   0,   0,   0
+]
+
+priv const PST_EG_PAWN: [i16; 64] = [
+      0,   0,   0,   0,   0,   0,   0,   0,
+    178, 173, 158, 134, 147, 132, 165, 187,
+     94, 100,  85,  67,  56,  53,  82,  84,
+     32,  24,  13,   5,  -2,   4,  17,  17,
+     13,   9,  -3,  -7,  -7,  -8,   3,  -1,
+      4,   7,  -6,   1,   0,  -5,  -1,  -8,
+     13,   8,   8,  10,  13,   0,   2,  -7,
+      0,   0,   0,   0,   0,   0,   0,   0
+]
+
+priv const PST_MG_KNIGHT: [i16; 64] = [
+    -167, -89, -34, -49,  61, -97, -15, -107,
+     -73, -41,  72,  36,  23,  62,   7,  -17,
+     -47,  60,  37,  65,  84, 129,  73,   44,
+      -9,  17,  19,  53,  37,  69,  18,   22,
+     -13,   4,  16,  13,  28,  19,  21,   -8,
+     -23,  -9,  12,  10,  19,  17,  25,  -16,
+     -29, -53, -12,  -3,  -1,  18, -14,  -19,
+    -105, -21, -58, -33, -17, -28, -19,  -23
+]
+
+priv const PST_EG_KNIGHT: [i16; 64] = [
+    -58, -38, -13, -28, -31, -27, -63, -99,
+    -25,  -8, -25,  -2,  -9, -25, -24, -52,
+    -24, -20,  10,   9,  -1,  -9, -19, -41,
+    -17,   3,  22,  22,  22,  11,   8, -18,
+    -18,  -6,  16,  25,  16,  17,   4, -18,
+    -23,  -3,  -1,  15,  10,  -3, -20, -22,
+    -42, -20, -10,  -5,  -2, -20, -23, -44,
+    -29, -51, -23, -15, -22, -18, -50, -64
+]
+
+priv const PST_MG_BISHOP: [i16; 64] = [
+    -29,   4, -82, -37, -25, -42,   7,  -8,
+    -26,  16, -18, -13,  30,  59,  18, -47,
+    -16,  37,  43,  40,  35,  50,  37,  -2,
+     -4,   5,  19,  50,  37,  37,   7,  -2,
+     -6,  13,  13,  26,  34,  12,  10,   4,
+      0,  15,  15,  15,  14,  27,  18,  10,
+      4,  15,  16,   0,   7,  21,  33,   1,
+    -33,  -3, -14, -21, -13, -12, -39, -21
+]
+
+priv const PST_EG_BISHOP: [i16; 64] = [
+    -14, -21, -11,  -8, -7,  -9, -17, -24,
+     -8,  -4,   7, -12, -3, -13,  -4, -14,
+      2,  -8,   0,  -1, -2,   6,   0,   4,
+     -3,   9,  12,   9, 14,  10,   3,   2,
+     -6,   3,  13,  19,  7,  10,  -3,  -9,
+    -12,  -3,   8,  10, 13,   3,  -7, -15,
+    -14, -18,  -7,  -1,  4,  -9, -15, -27,
+    -23,  -9, -23,  -5, -9, -16,  -5, -17
+]
+
+priv const PST_MG_ROOK: [i16; 64] = [
+     32,  42,  32,  51, 63,  9,  31,  43,
+     27,  32,  58,  62, 80, 67,  26,  44,
+     -5,  19,  26,  36, 17, 45,  61,  16,
+    -24, -11,   7,  26, 24, 35,  -8, -20,
+    -36, -26, -12,  -1,  9, -7,   6, -23,
+    -45, -25, -16, -17,  3,  0,  -5, -33,
+    -44, -16, -20,  -9, -1, 11,  -6, -71,
+    -19, -13,   1,  17, 16,  7, -37, -26
+]
+
+priv const PST_EG_ROOK: [i16; 64] = [
+     13,  10,  18,  15, 12,  12,   8,   5,
+     11,  13,  13,  11, -3,   3,   8,   3,
+      7,   7,   7,   5,  4,  -3,  -5,  -3,
+      4,   3,  13,   1,  2,   1,  -1,   2,
+      3,   5,   8,   4, -5,  -6,  -8, -11,
+     -4,   0,  -5,  -1, -7, -12,  -8, -16,
+     -6,  -6,   0,   2, -9,  -9, -11,  -3,
+     -9,   2,   3,  -1, -5, -13,   4, -20
+]
+
+priv const PST_MG_QUEEN: [i16; 64] = [
+    -28,   0,  29,  12,  59,  44,  43,  45,
+    -24, -39,  -5,   1, -16,  57,  28,  54,
+    -13, -17,   7,   8,  29,  56,  47,  57,
+    -27, -27, -16, -16,  -1,  17,  -2,   1,
+     -9, -26,  -9, -10,  -2,  -4,   3,  -3,
+    -14,   2, -11,  -2,  -5,   2,  14,   5,
+    -35,  -8,  11,   2,   8,  15,  -3,   1,
+     -1, -18,  -9,  10, -15, -25, -31, -50
+]
+
+priv const PST_EG_QUEEN: [i16; 64] = [
+     -9,  22,  22,  27,  27,  19,  10,  20,
+    -17,  20,  32,  41,  58,  25,  30,   0,
+    -20,   6,   9,  49,  47,  35,  19,   9,
+      3,  22,  24,  45,  57,  40,  57,  36,
+    -18,  28,  19,  47,  31,  34,  39,  23,
+    -16, -27,  15,   6,   9,  17,  10,   5,
+    -22, -23, -30, -16, -16, -23, -36, -32,
+    -33, -28, -22, -43,  -5, -32, -20, -41
+]
+
+priv const PST_MG_KING: [i16; 64] = [
+    -65,  23,  16, -15, -56, -34,   2,  13,
+     29,  -1, -20,  -7,  -8,  -4, -38, -29,
+     -9,  24,   2, -16, -20,   6,  22, -22,
+    -17, -20, -12, -27, -30, -25, -14, -36,
+    -49,  -1, -27, -39, -46, -44, -33, -51,
+    -14, -14, -22, -46, -44, -30, -15, -27,
+      1,   7,  -8, -64, -43, -16,   9,   8,
+    -15,  36,  12, -54,   8, -28,  24,  14
+]
+
+priv const PST_EG_KING: [i16; 64] = [
+    -74, -35, -18, -18, -11,  15,   4, -17,
+    -12,  17,  14,  17,  17,  38,  23,  11,
+     10,  17,  23,  15,  20,  45,  44,  13,
+     -8,  22,  24,  27,  26,  33,  26,   3,
+    -18,  -4,  21,  24,  27,  23,   9, -11,
+    -19,  -3,  11,  21,  23,  16,   7,  -9,
+    -27, -11,   4,  13,  14,   4,  -5, -17,
+    -53, -34, -21, -11, -28, -14, -24, -43
+]
+
+// Diminishing-return safe mobility tables indexed by popcount.
+priv const MOB_MG_N: [i16; 9] = [-30, -18, -8, 0, 6, 12, 17, 21, 24]
+priv const MOB_EG_N: [i16; 9] = [-40, -24, -10, 0, 8, 15, 21, 26, 30]
+
+priv const MOB_MG_B: [i16; 14] = [-28, -16, -6, 2, 9, 15, 20, 24, 28, 31, 33, 35, 36, 37]
+priv const MOB_EG_B: [i16; 14] = [-36, -22, -10, 0, 8, 15, 21, 26, 30, 33, 36, 38, 39, 40]
+
+priv const MOB_MG_R: [i16; 15] = [-24, -14, -6, 0, 5, 10, 14, 18, 21, 24, 26, 28, 29, 30, 31]
+priv const MOB_EG_R: [i16; 15] = [-34, -22, -12, -4, 4, 11, 17, 22, 27, 31, 34, 37, 39, 40, 41]
+
+priv const MOB_MG_Q: [i16; 28] = [
+    -20, -14, -9, -5, -1, 3, 6, 9, 12, 15, 18, 20, 22, 24,
+    26, 28, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41
+]
+priv const MOB_EG_Q: [i16; 28] = [
+    -30, -22, -15, -9, -3, 3, 8, 13, 18, 22, 26, 30, 34, 37,
+    40, 43, 46, 48, 50, 52, 54, 56, 58, 59, 60, 61, 62, 63
+]
+
+// Pawn structure bonuses indexed by home rank (0..=7).
+priv const CONNECTED_MG: [i64; 8] = [0, 8, 8, 12, 20, 36, 64, 0]
+priv const CONNECTED_EG: [i64; 8] = [0, 6, 8, 14, 24, 42, 72, 0]
+priv const PASSED_MG: [i64; 8] = [0, 5, 12, 22, 42, 78, 130, 0]
+priv const PASSED_EG: [i64; 8] = [0, 10, 20, 38, 70, 120, 190, 0]
+
+@derive(Eq)
+struct EvalBreakdown {
+    material: i64 = 0
+    pst: i64 = 0
+    bishop_pair: i64 = 0
+    mobility: i64 = 0
+    king_safety: i64 = 0
+    pawn_structure: i64 = 0
+    passed_pawns: i64 = 0
+    rooks: i64 = 0
+    outposts: i64 = 0
+    threats: i64 = 0
+    mop_up: i64 = 0
+    phase: i64 = 0
+    total: i64 = 0
+}
+
+@derive(Copy, Eq)
+enum Style { Balanced, Tactician, Positional, Greedy }
+
+@derive(Copy, Eq)
+struct Personality {
+    style: Style = .Balanced
+    contempt: i64 = 0
+    attack_pct: i64 = 100
+    mobility_pct: i64 = 100
+    structure_pct: i64 = 100
+    knight_bonus: i64 = 0
+    bishop_bonus: i64 = 0
+}
+
+fn Personality.balanced() -> Personality {
+    Personality {}
+}
+
+fn Personality.tactician() -> Personality {
+    Personality {
+        style: .Tactician,
+        contempt: 15,
+        attack_pct: 130,
+        mobility_pct: 115,
+        structure_pct: 90,
+        knight_bonus: 5,
+        bishop_bonus: 10
     }
 }
 
-priv fn phase_weight(kind: Kind) -> i64 {
-    match kind {
-        .Pawn | .King => 0
-        .Knight | .Bishop => 1
-        .Rook => 2
-        .Queen => 4
+fn Personality.positional() -> Personality {
+    Personality {
+        style: .Positional,
+        contempt: 0,
+        attack_pct: 95,
+        mobility_pct: 105,
+        structure_pct: 130,
+        knight_bonus: 5,
+        bishop_bonus: 10
     }
 }
 
-// Rank zero is the piece's home rank, regardless of color.
-priv fn home_rank(side: Side, square: u64) -> i64 {
-    let rank = (square / 8).to_i64()
-    if side == .White { 7 - rank } else { rank }
+fn Personality.greedy() -> Personality {
+    Personality {
+        style: .Greedy,
+        contempt: -10,
+        attack_pct: 80,
+        mobility_pct: 85,
+        structure_pct: 85,
+        knight_bonus: 0,
+        bishop_bonus: 0
+    }
+}
+
+fn Personality.from_style(s: Style) -> Personality {
+    match s {
+        .Balanced => Personality.balanced()
+        .Tactician => Personality.tactician()
+        .Positional => Personality.positional()
+        .Greedy => Personality.greedy()
+    }
+}
+
+priv fn pst_mg_raw(kind: u64, sq: u64) -> i64 {
+    match kind {
+        0 => PST_MG_PAWN[sq].to_i64()
+        1 => PST_MG_KNIGHT[sq].to_i64()
+        2 => PST_MG_BISHOP[sq].to_i64()
+        3 => PST_MG_ROOK[sq].to_i64()
+        4 => PST_MG_QUEEN[sq].to_i64()
+        _ => PST_MG_KING[sq].to_i64()
+    }
+}
+
+priv fn pst_eg_raw(kind: u64, sq: u64) -> i64 {
+    match kind {
+        0 => PST_EG_PAWN[sq].to_i64()
+        1 => PST_EG_KNIGHT[sq].to_i64()
+        2 => PST_EG_BISHOP[sq].to_i64()
+        3 => PST_EG_ROOK[sq].to_i64()
+        4 => PST_EG_QUEEN[sq].to_i64()
+        _ => PST_EG_KING[sq].to_i64()
+    }
+}
+
+priv fn pst_mg(kind: u64, side_idx: u64, sq: u64) -> i64 {
+    pst_mg_raw(kind, if side_idx == WHITE_IDX { sq } else { sq ^ 56 })
+}
+
+priv fn pst_eg(kind: u64, side_idx: u64, sq: u64) -> i64 {
+    pst_eg_raw(kind, if side_idx == WHITE_IDX { sq } else { sq ^ 56 })
+}
+
+priv fn kind_index(kind: Kind) -> u64 {
+    match kind {
+        .Pawn => BB_PAWN
+        .Knight => BB_KNIGHT
+        .Bishop => BB_BISHOP
+        .Rook => BB_ROOK
+        .Queen => BB_QUEEN
+        .King => BB_KING
+    }
 }
 
 priv fn center_distance(coord: i64) -> i64 {
     ((2 * coord - 7).abs() - 1) / 2
 }
 
-priv fn placement(piece: Piece, square: u64) -> i64 {
-    let rank = home_rank(piece.side, square)
-    let file_distance = center_distance((square % 8).to_i64())
-    let center = 6 - file_distance - center_distance(rank)
-    match piece.kind {
-        .Pawn => (rank - 1) * (10 - 2 * file_distance)
-        .Knight => 6 * center - (if rank == 0 { 12 } else { 0 })
-        .Bishop => 3 * center - (if rank == 0 { 12 } else { 0 })
-        .Rook => if rank == 6 { 15 } else { 0 }
-        .Queen => center
-        .King => 0
+priv fn center_dist_sq(sq: u64) -> i64 {
+    center_distance((sq % 8).to_i64()) + center_distance((sq / 8).to_i64())
+}
+
+priv fn chebyshev(a: u64, b: u64) -> i64 {
+    let dx = ((a % 8).to_i64() - (b % 8).to_i64()).abs()
+    let dy = ((a / 8).to_i64() - (b / 8).to_i64()).abs()
+    std.num.max(dx, dy)
+}
+
+priv fn manhattan(a: u64, b: u64) -> i64 {
+    let dx = ((a % 8).to_i64() - (b % 8).to_i64()).abs()
+    let dy = ((a / 8).to_i64() - (b / 8).to_i64()).abs()
+    dx + dy
+}
+
+priv fn pawn_attacks_bulk(side_idx: u64, pawns: u64) -> u64 {
+    if side_idx == WHITE_IDX {
+        ((pawns & NOT_FILE_A) >> 9) | ((pawns & NOT_FILE_H) >> 7)
+    } else {
+        ((pawns & NOT_FILE_A) << 7) | ((pawns & NOT_FILE_H) << 9)
     }
 }
 
-priv fn king_safety(p: Layout, side: Side, square: u64) -> i64 {
-    let rank = home_rank(side, square)
-    let file = square % 8
-    let score = -14 * rank
-    if rank == 0 && (file <= 2 || file >= 6) { score += 24 }
-    if rank >= 2 { return score }
-    let row = if side == .White { square / 8 - 1 } else { square / 8 + 1 }
-    let first = if file == 0 { 0 } else { file - 1 }
-    let last = std.num.min(file + 1, 7)
-    let pawn: Option<Piece> = .Some(Piece { side, kind: .Pawn })
-    for f in first..=last {
-        if p.cells[row * 8 + f] == pawn { score += 8 }
+priv fn taper(mg: i64, eg: i64, mg_w: i64, eg_w: i64, eg_scale_pct: i64) -> i64 {
+    let scaled_eg = if eg_scale_pct == 100 { eg } else { eg * eg_scale_pct / 100 }
+    (mg_w * mg + eg_w * scaled_eg) / FULL_PHASE
+}
+
+@budget(max_heap_allocs: 0)
+priv fn eval_core(b: FastBoard, p: Personality) -> EvalBreakdown {
+    let occ = b.occ()
+    let wp = b.pieces[BB_PAWN] & b.colors[WHITE_IDX]
+    let bp = b.pieces[BB_PAWN] & b.colors[BLACK_IDX]
+    let pawn_att: [u64; 2] = [pawn_attacks_bulk(WHITE_IDX, wp), pawn_attacks_bulk(BLACK_IDX, bp)]
+
+    let all_attacks: [u64; 2] = [pawn_att[0], pawn_att[1]]
+    let minor_rook_attacks: [u64; 2] = [0, 0]
+    let king_ring: [u64; 2] = [0, 0]
+    let king_att_cnt: [i64; 2] = [0, 0]
+    let king_att_units: [i64; 2] = [0, 0]
+    let non_pawn_mat: [i64; 2] = [0, 0]
+
+    let phase: i64 = 0
+    let mat_mg: i64 = 0
+    let mat_eg: i64 = 0
+    let pst_mg_sum: i64 = 0
+    let pst_eg_sum: i64 = 0
+    let bp_mg: i64 = 0
+    let bp_eg: i64 = 0
+    let mob_mg: i64 = 0
+    let mob_eg: i64 = 0
+    let ks_mg: i64 = 0
+    let ps_mg: i64 = 0
+    let ps_eg: i64 = 0
+    let pp_mg: i64 = 0
+    let pp_eg: i64 = 0
+    let rk_mg: i64 = 0
+    let rk_eg: i64 = 0
+    let out_mg: i64 = 0
+    let out_eg: i64 = 0
+    let thr_mg: i64 = 0
+    let thr_eg: i64 = 0
+    let mop_mg: i64 = 0
+    let mop_eg: i64 = 0
+
+    for s in 0u64..2 {
+        let ksq = b.kings[s].to_u64()
+        if ksq < 64 {
+            let sign: i64 = if s == WHITE_IDX { 1 } else { -1 }
+            let katt = king_attacks_bb(ksq)
+            king_ring[s] = katt | (1u64 << ksq)
+            all_attacks[s] |= katt
+            pst_mg_sum += sign * pst_mg(BB_KING, s, ksq)
+            pst_eg_sum += sign * pst_eg(BB_KING, s, ksq)
+        }
     }
-    score
+
+    for s in 0u64..2 {
+        let enemy = 1 - s
+        let sign: i64 = if s == WHITE_IDX { 1 } else { -1 }
+        let own_occ = b.colors[s]
+        let own_pawns = b.pieces[BB_PAWN] & own_occ
+        let enemy_pawns = b.pieces[BB_PAWN] & b.colors[enemy]
+        let safe_mask = (ALL_SQUARES ^ own_occ) & (ALL_SQUARES ^ pawn_att[enemy])
+        let ek_hr: u64 = if b.kings[enemy] < 64 {
+            let ekr = b.kings[enemy].to_u64() / 8
+            if enemy == WHITE_IDX { 7 - ekr } else { ekr }
+        } else { 7 }
+
+        // Pawns: material, PST, doubled, isolated, connected/phalanx, passed.
+        let pawns = own_pawns
+        while pawns != 0 {
+            let sq = pawns.trailing_zeros()
+            pawns &= pawns - 1
+            let r = sq / 8
+            let f = sq % 8
+            let hr = if s == WHITE_IDX { 7 - r } else { r }
+            mat_mg += sign * MG_VAL[BB_PAWN]
+            mat_eg += sign * EG_VAL[BB_PAWN]
+            pst_mg_sum += sign * pst_mg(BB_PAWN, s, sq)
+            pst_eg_sum += sign * pst_eg(BB_PAWN, s, sq)
+
+            if (own_pawns & PASSED_MASKS[s][sq] & FILE_MASKS[f]) != 0 {
+                ps_mg -= sign * 12
+                ps_eg -= sign * 18
+            }
+            if (own_pawns & ADJACENT_FILES[f]) == 0 {
+                ps_mg -= sign * 12
+                ps_eg -= sign * 14
+            }
+            let defended = (pawn_att[s] & (1u64 << sq)) != 0
+            let phalanx = (own_pawns & ADJACENT_FILES[f] & RANK_MASKS[r]) != 0
+            if defended || phalanx {
+                ps_mg += sign * CONNECTED_MG[hr]
+                ps_eg += sign * CONNECTED_EG[hr]
+            }
+            if (enemy_pawns & PASSED_MASKS[s][sq]) == 0 &&
+                (own_pawns & PASSED_MASKS[s][sq] & FILE_MASKS[f]) == 0 {
+                pp_mg += sign * PASSED_MG[hr]
+                pp_eg += sign * PASSED_EG[hr]
+                let stop_sq = if s == WHITE_IDX {
+                    if sq >= 8 { sq - 8 } else { sq }
+                } else {
+                    if sq < 56 { sq + 8 } else { sq }
+                }
+                if stop_sq != sq && (occ & (1u64 << stop_sq)) == 0 {
+                    pp_mg += sign * 6
+                    pp_eg += sign * 14
+                }
+                if hr >= 3 && b.kings[0] < 64 && b.kings[1] < 64 {
+                    let ek_dist = chebyshev(stop_sq, b.kings[enemy].to_u64())
+                    let ok_dist = chebyshev(stop_sq, b.kings[s].to_u64())
+                    pp_eg += sign * (ek_dist * 5 - ok_dist * 2)
+                }
+            }
+        }
+
+        // Knights: material, PST, safe mobility, king-zone attack, outposts.
+        let knights = b.pieces[BB_KNIGHT] & own_occ
+        while knights != 0 {
+            let sq = knights.trailing_zeros()
+            knights &= knights - 1
+            let r = sq / 8
+            let f = sq % 8
+            let hr = if s == WHITE_IDX { 7 - r } else { r }
+            phase += PHASE_WEIGHTS[BB_KNIGHT]
+            non_pawn_mat[s] += EG_VAL[BB_KNIGHT]
+            mat_mg += sign * (MG_VAL[BB_KNIGHT] + p.knight_bonus)
+            mat_eg += sign * (EG_VAL[BB_KNIGHT] + p.knight_bonus)
+            pst_mg_sum += sign * pst_mg(BB_KNIGHT, s, sq)
+            pst_eg_sum += sign * pst_eg(BB_KNIGHT, s, sq)
+
+            let att = knight_attacks_bb(sq)
+            all_attacks[s] |= att
+            minor_rook_attacks[s] |= att
+            let mob = std.num.min((att & safe_mask).popcount(), 8)
+            mob_mg += sign * MOB_MG_N[mob].to_i64()
+            mob_eg += sign * MOB_EG_N[mob].to_i64()
+            if (att & king_ring[enemy]) != 0 {
+                king_att_cnt[enemy] += 1
+                king_att_units[enemy] += 2
+            }
+            if hr >= 3 && hr <= 5 && (pawn_att[s] & (1u64 << sq)) != 0 &&
+                (enemy_pawns & PASSED_MASKS[s][sq] & (ALL_SQUARES ^ FILE_MASKS[f])) == 0 {
+                out_mg += sign * 24
+                out_eg += sign * 14
+            }
+        }
+
+        // Bishops: material, PST, safe mobility, king-zone attack.
+        let bishops = b.pieces[BB_BISHOP] & own_occ
+        while bishops != 0 {
+            let sq = bishops.trailing_zeros()
+            bishops &= bishops - 1
+            phase += PHASE_WEIGHTS[BB_BISHOP]
+            non_pawn_mat[s] += EG_VAL[BB_BISHOP]
+            mat_mg += sign * (MG_VAL[BB_BISHOP] + p.bishop_bonus)
+            mat_eg += sign * (EG_VAL[BB_BISHOP] + p.bishop_bonus)
+            pst_mg_sum += sign * pst_mg(BB_BISHOP, s, sq)
+            pst_eg_sum += sign * pst_eg(BB_BISHOP, s, sq)
+
+            let att = bishop_attacks_bb(sq, occ)
+            all_attacks[s] |= att
+            minor_rook_attacks[s] |= att
+            let mob = std.num.min((att & safe_mask).popcount(), 13)
+            mob_mg += sign * MOB_MG_B[mob].to_i64()
+            mob_eg += sign * MOB_EG_B[mob].to_i64()
+            if (att & king_ring[enemy]) != 0 {
+                king_att_cnt[enemy] += 1
+                king_att_units[enemy] += 2
+            }
+        }
+
+        // Rooks: material, PST, safe mobility, king-zone attack, files, 7th rank.
+        let rooks = b.pieces[BB_ROOK] & own_occ
+        while rooks != 0 {
+            let sq = rooks.trailing_zeros()
+            rooks &= rooks - 1
+            let r = sq / 8
+            let f = sq % 8
+            let hr = if s == WHITE_IDX { 7 - r } else { r }
+            phase += PHASE_WEIGHTS[BB_ROOK]
+            non_pawn_mat[s] += EG_VAL[BB_ROOK]
+            mat_mg += sign * MG_VAL[BB_ROOK]
+            mat_eg += sign * EG_VAL[BB_ROOK]
+            pst_mg_sum += sign * pst_mg(BB_ROOK, s, sq)
+            pst_eg_sum += sign * pst_eg(BB_ROOK, s, sq)
+
+            let att = rook_attacks_bb(sq, occ)
+            all_attacks[s] |= att
+            minor_rook_attacks[s] |= att
+            let mob = std.num.min((att & safe_mask).popcount(), 14)
+            mob_mg += sign * MOB_MG_R[mob].to_i64()
+            mob_eg += sign * MOB_EG_R[mob].to_i64()
+            if (att & king_ring[enemy]) != 0 {
+                king_att_cnt[enemy] += 1
+                king_att_units[enemy] += 3
+            }
+            if (own_pawns & FILE_MASKS[f]) == 0 {
+                if (enemy_pawns & FILE_MASKS[f]) == 0 {
+                    rk_mg += sign * 22
+                    rk_eg += sign * 12
+                } else {
+                    rk_mg += sign * 11
+                    rk_eg += sign * 6
+                }
+            }
+            if hr == 6 && (ek_hr == 0 || (enemy_pawns & RANK_MASKS[r]) != 0) {
+                rk_mg += sign * 18
+                rk_eg += sign * 24
+            }
+        }
+
+        // Queens: material, PST, safe mobility, king-zone attack.
+        let queens = b.pieces[BB_QUEEN] & own_occ
+        while queens != 0 {
+            let sq = queens.trailing_zeros()
+            queens &= queens - 1
+            phase += PHASE_WEIGHTS[BB_QUEEN]
+            non_pawn_mat[s] += EG_VAL[BB_QUEEN]
+            mat_mg += sign * MG_VAL[BB_QUEEN]
+            mat_eg += sign * EG_VAL[BB_QUEEN]
+            pst_mg_sum += sign * pst_mg(BB_QUEEN, s, sq)
+            pst_eg_sum += sign * pst_eg(BB_QUEEN, s, sq)
+
+            let att = queen_attacks_bb(sq, occ)
+            all_attacks[s] |= att
+            let mob = std.num.min((att & safe_mask).popcount(), 27)
+            mob_mg += sign * MOB_MG_Q[mob].to_i64()
+            mob_eg += sign * MOB_EG_Q[mob].to_i64()
+            if (att & king_ring[enemy]) != 0 {
+                king_att_cnt[enemy] += 1
+                king_att_units[enemy] += 5
+            }
+        }
+    }
+
+    // King safety (pawn shield + open files near king + quadratic king-ring attackers) and threats.
+    for s in 0u64..2 {
+        let enemy = 1 - s
+        let sign: i64 = if s == WHITE_IDX { 1 } else { -1 }
+        let own_pawns = b.pieces[BB_PAWN] & b.colors[s]
+
+        let ksq = b.kings[s].to_u64()
+        if ksq < 64 {
+            let krank = ksq / 8
+            let kfile = ksq % 8
+            let home_r = if s == WHITE_IDX { 7 - krank } else { krank }
+            let f_lo = if kfile == 0 { 0 } else { kfile - 1 }
+            let f_hi = if kfile == 7 { 7 } else { kfile + 1 }
+            for f in f_lo..=f_hi {
+                if (own_pawns & FILE_MASKS[f]) == 0 {
+                    ks_mg -= sign * 14
+                } else if home_r <= 1 {
+                    let r1 = if s == WHITE_IDX { krank - 1 } else { krank + 1 }
+                    let r2 = if s == WHITE_IDX { krank - 2 } else { krank + 2 }
+                    if (own_pawns & (1u64 << (r1 * 8 + f))) != 0 {
+                        ks_mg += sign * 25
+                    } else if (own_pawns & (1u64 << (r2 * 8 + f))) != 0 {
+                        ks_mg += sign * 6
+                    }
+                }
+            }
+            if king_att_cnt[s] >= 2 {
+                let penalty = std.num.min(king_att_units[s] * king_att_units[s] * 2, 420)
+                ks_mg -= sign * penalty
+            }
+        }
+
+        let enemy_non_pawn = b.colors[enemy] & (ALL_SQUARES ^ b.pieces[BB_PAWN]) & (ALL_SQUARES ^ b.pieces[BB_KING])
+        let p_hits = (pawn_att[s] & enemy_non_pawn).popcount().to_i64()
+        thr_mg += sign * p_hits * 35
+        thr_eg += sign * p_hits * 25
+
+        let enemy_undefended = (b.colors[enemy] & (ALL_SQUARES ^ b.pieces[BB_KING])) & (ALL_SQUARES ^ all_attacks[enemy])
+        let u_hits = (minor_rook_attacks[s] & enemy_undefended).popcount().to_i64()
+        thr_mg += sign * u_hits * 18
+        thr_eg += sign * u_hits * 12
+    }
+
+    // Bishop pair.
+    let wb = b.pieces[BB_BISHOP] & b.colors[WHITE_IDX]
+    let bb = b.pieces[BB_BISHOP] & b.colors[BLACK_IDX]
+    let wb_cnt = wb.popcount()
+    let bb_cnt = bb.popcount()
+    if wb_cnt >= 2 { bp_mg += 30; bp_eg += 45 }
+    if bb_cnt >= 2 { bp_mg -= 30; bp_eg -= 45 }
+
+    // Mop-up: drive bare/pawn-only losing king to edge and close the king distance.
+    if b.kings[0] < 64 && b.kings[1] < 64 {
+        let k0 = b.kings[0].to_u64()
+        let k1 = b.kings[1].to_u64()
+        if mat_eg >= 450 && non_pawn_mat[1] == 0 {
+            let mop = center_dist_sq(k1) * 14 + (14 - manhattan(k0, k1)) * 6
+            mop_mg += mop
+            mop_eg += mop
+        } else if mat_eg <= -450 && non_pawn_mat[0] == 0 {
+            let mop = center_dist_sq(k0) * 14 + (14 - manhattan(k0, k1)) * 6
+            mop_mg -= mop
+            mop_eg -= mop
+        }
+    }
+
+    // OCB endgame scaling.
+    let ocb = wb_cnt == 1 && bb_cnt == 1 && ((wb & LIGHT_SQUARES) != 0) != ((bb & LIGHT_SQUARES) != 0)
+    let eg_scale_pct: i64 = if ocb && b.pieces[BB_KNIGHT] == 0 && b.pieces[BB_QUEEN] == 0 {
+        if b.pieces[BB_ROOK] == 0 { 50 } else { 75 }
+    } else { 100 }
+
+    let clamped_phase = std.num.min(phase, FULL_PHASE)
+    let mg_w = clamped_phase
+    let eg_w = FULL_PHASE - mg_w
+    let turn_sign: i64 = if b.turn.to_u64() == WHITE_IDX { 1 } else { -1 }
+
+    let material = turn_sign * taper(mat_mg, mat_eg, mg_w, eg_w, eg_scale_pct)
+    let pst = turn_sign * taper(pst_mg_sum, pst_eg_sum, mg_w, eg_w, eg_scale_pct)
+    let bishop_pair = turn_sign * taper(bp_mg, bp_eg, mg_w, eg_w, eg_scale_pct)
+    let mobility = turn_sign * taper(mob_mg, mob_eg, mg_w, eg_w, eg_scale_pct) * p.mobility_pct / 100
+    let king_safety = turn_sign * taper(ks_mg, 0, mg_w, eg_w, eg_scale_pct) * p.attack_pct / 100
+    let pawn_structure = turn_sign * taper(ps_mg, ps_eg, mg_w, eg_w, eg_scale_pct) * p.structure_pct / 100
+    let passed_pawns = turn_sign * taper(pp_mg, pp_eg, mg_w, eg_w, eg_scale_pct)
+    let rooks = turn_sign * taper(rk_mg, rk_eg, mg_w, eg_w, eg_scale_pct) * p.structure_pct / 100
+    let outposts = turn_sign * taper(out_mg, out_eg, mg_w, eg_w, eg_scale_pct) * p.structure_pct / 100
+    let threats = turn_sign * taper(thr_mg, thr_eg, mg_w, eg_w, eg_scale_pct) * p.attack_pct / 100
+    let mop_up = turn_sign * taper(mop_mg, mop_eg, mg_w, eg_w, eg_scale_pct)
+
+    let raw_total = material + pst + bishop_pair + mobility + king_safety +
+        pawn_structure + passed_pawns + rooks + outposts + threats + mop_up
+    let white_total = turn_sign * raw_total
+    let zero_pawn_drawish = (white_total > 0 && wp == 0 && non_pawn_mat[0] - non_pawn_mat[1] < 400) ||
+        (white_total < 0 && bp == 0 && non_pawn_mat[1] - non_pawn_mat[0] < 400)
+    let total = if zero_pawn_drawish { raw_total / 2 } else { raw_total }
+
+    EvalBreakdown {
+        material,
+        pst,
+        bishop_pair,
+        mobility,
+        king_safety,
+        pawn_structure,
+        passed_pawns,
+        rooks,
+        outposts,
+        threats,
+        mop_up,
+        phase: clamped_phase,
+        total
+    }
+}
+
+@budget(max_heap_allocs: 0)
+fn FastBoard.eval_breakdown(b: FastBoard) -> EvalBreakdown {
+    eval_core(b, Personality.balanced())
+}
+
+// Tempo-free static evaluation from the side to move's perspective.
+@budget(max_heap_allocs: 0)
+fn FastBoard.evaluate(b: FastBoard) -> i64 {
+    b.eval_breakdown().total
+}
+
+// Search evaluation adds tapered tempo (+14 MG / +8 EG) and personality contempt.
+@budget(max_heap_allocs: 0)
+fn FastBoard.evaluate_search(b: FastBoard, personality: Personality) -> i64 {
+    let bd = eval_core(b, personality)
+    let mg_w = bd.phase
+    let eg_w = FULL_PHASE - mg_w
+    let tempo = (mg_w * 14 + eg_w * 8) / FULL_PHASE
+    bd.total + tempo + personality.contempt
+}
+
+@budget(max_heap_allocs: 0)
+fn Layout.eval_breakdown(p: Layout) -> EvalBreakdown {
+    FastBoard.from_layout(p).eval_breakdown()
 }
 
 // A positive score favors the side to move. The search handles terminal positions.
 @budget(max_heap_allocs: 0)
 fn Layout.evaluate(p: Layout) -> i64 {
-    let score: i64 = 0
-    let phase: i64 = 0
-    let safety: i64 = 0
-    let activity: i64 = 0
-    let white_pawns: [u64; 8] = [0; 8]
-    let black_pawns: [u64; 8] = [0; 8]
-    let white_bishops: u64 = 0
-    let black_bishops: u64 = 0
-    for square in 0..p.cells.len() {
-        let .Some(piece) = p.cells[square] else { continue }
-        if piece.kind == .Pawn {
-            if piece.side == .White { white_pawns[square % 8] += 1 }
-            else { black_pawns[square % 8] += 1 }
-        }
-        if piece.kind == .Bishop {
-            if piece.side == .White { white_bishops += 1 }
-            else { black_bishops += 1 }
-        }
-    }
-    for square in 0..p.cells.len() {
-        let .Some(piece) = p.cells[square] else { continue }
-        let sign: i64 = if piece.side == p.turn { 1 } else { -1 }
-        phase += phase_weight(piece.kind)
-        if piece.kind == .King {
-            safety += sign * king_safety(p, piece.side, square)
-            let distance = center_distance((square % 8).to_i64()) + center_distance((square / 8).to_i64())
-            activity += sign * (6 - distance) * 6
-        } else {
-            score += sign * (material(piece.kind) + placement(piece, square))
-            let file = square % 8
-            if piece.kind == .Pawn {
-                let own = if piece.side == .White { white_pawns } else { black_pawns }
-                if own[file] > 1 { score -= sign * 12 }
-                let left = if file > 0 { own[file - 1] } else { 0 }
-                let right = if file < 7 { own[file + 1] } else { 0 }
-                if left + right == 0 { score -= sign * 10 }
-                let passed = true
-                let rank = home_rank(piece.side, square)
-                let first = if file == 0 { 0 } else { file - 1 }
-                let last = std.num.min(file + 1, 7)
-                for row in 0..8 {
-                    for f in first..=last {
-                        let other = row * 8 + f
-                        if p.cells[other] == .Some(Piece { side: piece.side.other(), kind: .Pawn }) &&
-                            home_rank(piece.side, other) > rank { passed = false }
-                    }
-                }
-                if passed { score += sign * rank * rank * 2 }
-            }
-            if piece.kind == .Rook {
-                let own = if piece.side == .White { white_pawns[file] } else { black_pawns[file] }
-                let enemy = if piece.side == .White { black_pawns[file] } else { white_pawns[file] }
-                if own == 0 { score += sign * (if enemy == 0 { 18 } else { 9 }) }
-            }
-        }
-    }
-    if white_bishops >= 2 { score += if p.turn == .White { 25 } else { -25 } }
-    if black_bishops >= 2 { score += if p.turn == .Black { 25 } else { -25 } }
-    // Fade king safety into king activity as non-pawn material leaves the board.
-    let opening = std.num.min(phase, FULL_PHASE)
-    score + (opening * safety + (FULL_PHASE - opening) * activity) / FULL_PHASE
+    FastBoard.from_layout(p).evaluate()
 }
 
 // Higher scores sort first. The caller supplies a move generated for this layout.
 @budget(max_heap_allocs: 0)
-fn Layout.priority(p: Layout, m: Move) -> i64 {
-    let .Some(piece) = p.cells[m.origin] else {
-        assert p.cells[m.origin].is_some()
+fn FastBoard.priority(b: FastBoard, m: Move) -> i64 {
+    let code = b.board[m.origin]
+    if code == 0 {
+        assert b.board[m.origin] != 0
         return 0
     }
-    let victim = if p.cells[m.target] is .Some(captured) { material(captured.kind) }
-        else if p.capture(m.origin, m.target) { material(.Pawn) }
-        else { 0 }
+    let attacker_kind = (code.to_u64() - 1) & 7
+    let victim_code = b.board[m.target]
     let score: i64 = 0
-    if victim > 0 {
-        // Most valuable victim first; use the cheaper attacker as a tiebreaker.
-        let attacker = if piece.kind == .King { 1000 } else { material(piece.kind) }
-        score += 1000 + victim - attacker / 16
+    if victim_code != 0 {
+        let victim_kind = (victim_code.to_u64() - 1) & 7
+        score += 10000 + MVV_VAL[victim_kind] * 16 - MVV_VAL[attacker_kind]
+    } else if attacker_kind == BB_PAWN && m.origin % 8 != m.target % 8 {
+        score += 10000 + MVV_VAL[BB_PAWN] * 16 - MVV_VAL[attacker_kind]
     }
     if m.promotion is .Some(promotion) {
-        return score + 1000 + material(promotion.kind()) - material(.Pawn)
+        let promo_kind = kind_index(promotion.kind())
+        return score + 9000 + MVV_VAL[promo_kind]
     }
     if score > 0 { return score }
-    if piece.kind == .King && (m.origin.to_i64() - m.target.to_i64()).abs() == 2 {
-        return 30
+    if attacker_kind == BB_KING && (m.origin.to_i64() - m.target.to_i64()).abs() == 2 {
+        return 45
     }
-    placement(piece, m.target) - placement(piece, m.origin)
+    let phase = std.num.min(
+        (b.pieces[BB_KNIGHT].popcount() + b.pieces[BB_BISHOP].popcount() +
+            b.pieces[BB_ROOK].popcount() * 2 + b.pieces[BB_QUEEN].popcount() * 4).to_i64(),
+        FULL_PHASE
+    )
+    let mg_w = phase
+    let eg_w = FULL_PHASE - mg_w
+    let side_idx = (code.to_u64() - 1) >> 3
+    let mg_delta = pst_mg(attacker_kind, side_idx, m.target) - pst_mg(attacker_kind, side_idx, m.origin)
+    let eg_delta = pst_eg(attacker_kind, side_idx, m.target) - pst_eg(attacker_kind, side_idx, m.origin)
+    (mg_w * mg_delta + eg_w * eg_delta) / FULL_PHASE
+}
+
+@budget(max_heap_allocs: 0)
+fn Layout.priority(p: Layout, m: Move) -> i64 {
+    FastBoard.from_layout(p).priority(m)
+}
+
+// Compact range-reduced exp(x) accurate to <1.3e-7 on [-40, 40] without pulling
+// libm tables into the freestanding WebAssembly bundle.
+@budget(max_heap_allocs: 0)
+fn fast_exp(x: f64) -> f64 {
+    let clamped = x.clamp(-40.0, 40.0)
+    let neg = clamped < 0.0
+    let ax = if neg { -clamped } else { clamped }
+    let k = (ax * 1.4426950408889634 + 0.5).floor().to_u64()
+    let r = ax - k.to_f64() * 0.6931471805599453
+    let p = 1.0 + r * (1.0 + r * (0.5 + r * (0.16666666666666666 +
+        r * (0.041666666666666664 + r * (0.008333333333333333 + r * 0.001388888888888889)))))
+    let scale: f64 = 1.0
+    let base: f64 = 2.0
+    let e = k
+    while e > 0 {
+        if (e & 1) != 0 { scale *= base }
+        base *= base
+        e >>= 1
+    }
+    let val = p * scale
+    if neg { 1.0 / val } else { val }
+}
+
+// Canonical Lichess win-probability curve from centipawn advantage.
+@budget(max_heap_allocs: 0)
+fn win_probability(cp: i64) -> f64 {
+    1.0 / (1.0 + fast_exp(-WIN_PROB_K * cp.to_f64().clamp(-4000.0, 4000.0)))
+}
+
+fn win_probability_pct(cp: i64) -> f64 {
+    100.0 * win_probability(cp)
+}
+
+// Standard material count (Q=9, R=5, B=3, N=3, P=1), White minus Black.
+@budget(max_heap_allocs: 0)
+fn material_imbalance(p: Layout) -> i64 {
+    let score: i64 = 0
+    for sq in 0..p.cells.len() {
+        let .Some(piece) = p.cells[sq] else { continue }
+        let val: i64 = match piece.kind {
+            .Pawn => 1
+            .Knight | .Bishop => 3
+            .Rook => 5
+            .Queen => 9
+            .King => 0
+        }
+        score += if piece.side == .White { val } else { -val }
+    }
+    score
 }

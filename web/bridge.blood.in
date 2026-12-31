@@ -5,6 +5,7 @@ priv struct WebGame {
     game: Game
     search: Option<Search> = .None
     deadline_ms: f64 = 0.0
+    review: Option<GameReview> = .None
 }
 
 @export("rook_create")
@@ -78,6 +79,24 @@ priv fn Game.snapshot(g: Game) -> std.bytes.Bytes {
     if g.panel is .Promotion { target, .. } {
         w.field_u64("promotion", target)
     } else { w.field_null("promotion") }
+    w.field("material", material_imbalance(p.layout))
+    w.field_u64("quiet", p.quiet)
+    let key = p.layout.identity()
+    let hash = p.layout.zobrist()
+    let reps: u64 = 0
+    for i in 0..p.history.len() {
+        if i < p.history_hashes.len() && p.history_hashes[i] != hash { continue }
+        if p.history[i] == key { reps += 1 }
+    }
+    w.field_u64("reps", reps)
+    w.field_str("spoken", p.spoken_last(.Concise))
+    if p.opening_info() is .Some(info) {
+        w.field_object("opening") { mut opening =>
+            opening.field_str("eco", info.eco)
+            opening.field_str("name", info.name)
+            opening.field_u64("ply", info.ply)
+        }
+    } else { w.field_null("opening") }
     w.end_object()
     w.finish_bytes()
 }
@@ -117,6 +136,7 @@ pub fn rook_restore(handle: u64, data: [u8]) -> bool {
         s.game = move game
         s.search = .None
         s.deadline_ms = 0.0
+        s.review = .None
         true
     }
 }
@@ -155,8 +175,48 @@ pub fn rook_import(handle: u64, kind: u32, data: [u8]) -> bool {
         s.game = move game
         s.search = .None
         s.deadline_ms = 0.0
+        // Study reloads records while analysis continues on its own snapshot.
+        if kind != 0 { s.review = .None }
         true
     }
+}
+
+priv fn MomentKind.web_name(k: MomentKind) -> str {
+    match k {
+        .Hint => "Hint"
+        .TurningPoint => "TurningPoint"
+        .MissedChance => "MissedChance"
+        .ResourcefulSave => "ResourcefulSave"
+    }
+}
+
+priv fn write_advice(mut w: std.json.Writer, a: Advice) {
+    w.begin_object()
+    w.field_u64("ply", a.ply)
+    w.field_u64("from", a.suggestion.origin)
+    w.field_u64("to", a.suggestion.target)
+    if a.suggestion.promotion is .Some(promotion) {
+        w.field_str("promotion", promotion.kind().letter())
+    } else { w.field_null("promotion") }
+    w.field_str("title", a.title)
+    w.field_str("detail", a.detail)
+    w.field_str("kind", a.kind.web_name())
+    w.field_array("focal") { mut focal =>
+        for sq in a.focal {
+            if sq is .Some(s) { focal.u64(s) }
+        }
+    }
+    if a.refutation is .Some(r) {
+        w.field_object("refutation") { mut ref_obj =>
+            ref_obj.field_u64("from", r.origin)
+            ref_obj.field_u64("to", r.target)
+        }
+    } else {
+        w.field_null("refutation")
+    }
+    w.field_u64("winBefore", a.win_before)
+    w.field_u64("winAfter", a.win_after)
+    w.end_object()
 }
 
 @export("rook_advice")
@@ -169,12 +229,118 @@ pub fn rook_advice(handle: u64, turning: bool, mut out: [u8]) -> u32 {
             return bytes
         }
         let w = std.json.Writer.with_capacity(256)
+        write_advice(mut w, a)
+        w.finish_bytes()
+    }
+    if bytes.len() <= out.len() { let _ = std.slice.copy_from(mut out, bytes) }
+    bytes.len().to_u32()
+}
+
+@export("rook_review_start")
+pub fn rook_review_start(handle: u64) -> bool {
+    std.hot.with_box_mut<WebGame, bool>(handle) { mut s =>
+        if s.game.position.played.is_empty() { return false }
+        s.review = .Some(GameReview.start(s.game.position))
+        true
+    }
+}
+
+@export("rook_review_step")
+pub fn rook_review_step(handle: u64, plies: u32, nodes: u32) -> u32 {
+    std.hot.with_box_mut<WebGame, u32>(handle) { mut s =>
+        let pending = s.review.take()
+        let .Some(review) = move pending else { return 0 }
+        let done = review.advance(plies.to_u64(), nodes.to_u64())
+        s.review = .Some(move review)
+        if done { 2 } else { 1 }
+    }
+}
+
+@export("rook_review_data")
+pub fn rook_review_data(handle: u64, mut out: [u8]) -> u32 {
+    let bytes = std.hot.with_box<WebGame, std.bytes.Bytes>(handle) { s =>
+        let (done, total, finished, win_pct, moments) = if s.review is .Some(r) {
+            let (d, t) = r.progress()
+            (d, t, r.is_finished(), r.win_series(), r.moments())
+        } else {
+            (0u64, 0u64, false, Vec.with_capacity<u64>(0), Vec.with_capacity<Advice>(0))
+        }
+        let w = std.json.Writer.with_capacity(512)
         w.begin_object()
-        w.field_u64("ply", a.ply)
-        w.field_u64("from", a.suggestion.origin)
-        w.field_u64("to", a.suggestion.target)
-        w.field_str("title", a.title)
-        w.field_str("detail", a.detail)
+        w.field_u64("done", done)
+        w.field_u64("total", total)
+        w.field_bool("finished", finished)
+        w.field_array("winPct") { mut arr =>
+            for wp in win_pct { arr.u64(wp) }
+        }
+        w.field_array("moments") { mut arr =>
+            for m in moments { write_advice(mut arr, m) }
+        }
+        w.end_object()
+        w.finish_bytes()
+    }
+    if bytes.len() <= out.len() { let _ = std.slice.copy_from(mut out, bytes) }
+    bytes.len().to_u32()
+}
+
+priv fn decode_promotion(letter: u32) -> Option<Promotion> {
+    for choice in PROMOTIONS {
+        if choice.kind().letter().byte(0).to_u32() == letter { return .Some(choice) }
+    }
+    .None
+}
+
+priv fn decode_web_move(p: Position, origin: u64, target: u64, letter: u32) -> Option<Move> {
+    let promo: Option<Promotion> = if letter != 0 {
+        let .Some(kind) = decode_promotion(letter) else { return .None }
+        .Some(kind)
+    } else if origin < 64 && target < 64 && p.layout.promotes(origin, target) {
+        .Some(.Queen)
+    } else {
+        .None
+    }
+    Move.from_indices(origin, target, promo)
+}
+
+@export("rook_check_retry")
+pub fn rook_check_retry(
+    handle: u64,
+    a_from: u32,
+    a_to: u32,
+    a_letter: u32,
+    s_from: u32,
+    s_to: u32,
+    s_letter: u32,
+    mut out: [u8],
+) -> u32 {
+    let bytes = std.hot.with_box<WebGame, std.bytes.Bytes>(handle) { s =>
+        let outcome = if decode_web_move(s.game.position, a_from.to_u64(), a_to.to_u64(), a_letter) is .Some(attempt) {
+            let suggested = if decode_web_move(s.game.position, s_from.to_u64(), s_to.to_u64(), s_letter) is .Some(sug) {
+                sug
+            } else {
+                Move { origin: Square(0), target: Square(0) }
+            }
+            s.game.position.check_retry(attempt, suggested)
+        } else {
+            RetryOutcome {
+                accepted: false,
+                title: "Not legal",
+                detail: "That move is not legal here.",
+            }
+        }
+        let w = std.json.Writer.with_capacity(256)
+        w.begin_object()
+        w.field_bool("accepted", outcome.accepted)
+        w.field_str("title", outcome.title)
+        w.field_str("detail", outcome.detail)
+        if outcome.refutation is .Some(r) {
+            w.field_object("refutation") { mut ref_obj =>
+                ref_obj.field_u64("from", r.origin)
+                ref_obj.field_u64("to", r.target)
+            }
+        } else {
+            w.field_null("refutation")
+        }
         w.end_object()
         w.finish_bytes()
     }
@@ -191,6 +357,7 @@ pub fn rook_action(handle: u64, kind: u32, ply: u32) -> bool {
         if ok {
             s.search = .None
             s.deadline_ms = 0.0
+            if kind == 2 { s.review = .None }
         }
         ok
     }
@@ -199,6 +366,9 @@ pub fn rook_action(handle: u64, kind: u32, ply: u32) -> bool {
 priv fn WebGame.command(mut s: WebGame, c: Command) {
     s.search = .None
     s.game.command(c)
+    if (c == .New || c == .Restart || c == .ConfirmMode) && s.game.panel == .Closed {
+        s.review = .None
+    }
 }
 
 priv fn WebGame.place(mut s: WebGame, origin: u64, target: u64, letter: u32) -> bool {
@@ -232,8 +402,12 @@ pub fn rook_choose(handle: u64, index: u32, random: u32) -> bool {
     std.hot.with_box_mut<WebGame, bool>(handle) { mut s =>
         let choices = s.game.choices()
         if index.to_u64() >= choices.len() { return false }
+        let chosen = choices[index.to_u64()]
         s.search = .None
-        s.game.command(choices[index.to_u64()], if random % 2 == 0 { .White } else { .Black })
+        s.game.command(chosen, if random % 2 == 0 { .White } else { .Black })
+        if s.game.panel == .Closed && s.game.position.played.is_empty() && chosen != .Cancel {
+            s.review = .None
+        }
         true
     }
 }
@@ -274,7 +448,7 @@ priv fn WebGame.step(mut s: WebGame, now_ms: f64) -> u32 {
     }
     let pending = s.search.take()
     let .Some(search) = move pending else { return 0 }
-    if now_ms < s.deadline_ms && !search.advance(std.perf.now_ns() + 4_000_000, 16) {
+    if now_ms < s.deadline_ms && !search.advance(std.perf.now_ns() + 4_000_000, 64) {
         s.search = .Some(move search)
         return 1
     }
@@ -289,4 +463,14 @@ priv fn WebGame.step(mut s: WebGame, now_ms: f64) -> u32 {
 @export("rook_step")
 pub fn rook_step(handle: u64, now_ms: f64) -> u32 {
     std.hot.with_box_mut<WebGame, u32>(handle) { mut s => s.step(now_ms) }
+}
+
+// A suspended browser must not resume an unfinished search with an expired budget.
+@export("rook_suspend")
+pub fn rook_suspend(handle: u64) {
+    let _ = std.hot.with_box_mut<WebGame, bool>(handle) { mut s =>
+        s.search = .None
+        s.deadline_ms = 0.0
+        true
+    }
 }

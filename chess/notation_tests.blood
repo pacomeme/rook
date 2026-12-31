@@ -1,0 +1,160 @@
+namespace rook
+
+test "square_name and Kind.spoken_name cover board coordinates and pieces" {
+    assert square_name(0) == "a8"
+    assert square_name(7) == "h8"
+    assert square_name(36) == "e4"
+    assert square_name(52) == "e2"
+    assert square_name(63) == "h1"
+    assert square_name(64) == ""
+    assert Kind.Pawn.spoken_name() == "pawn"
+    assert Kind.Knight.spoken_name() == "knight"
+    assert Kind.Bishop.spoken_name() == "bishop"
+    assert Kind.Rook.spoken_name() == "rook"
+    assert Kind.Queen.spoken_name() == "queen"
+    assert Kind.King.spoken_name() == "king"
+}
+
+test "spoken_move formats quiet moves, captures and en passant in both styles" {
+    let start = Layout.opening()
+    let e4 = Move { origin: 52, target: 36 }
+    assert start.spoken_move(e4, .Concise) == "e4"
+    assert start.spoken_move(e4, .Verbose) == "White pawn from e2 to e4"
+    assert start.algebraic(e4, Piece { side: .White, kind: .Pawn }) == "e4"
+
+    let nf3 = Move { origin: 62, target: 45 }
+    assert start.spoken_move(nf3, .Concise) == "Knight f3"
+    assert start.spoken_move(nf3, .Verbose) == "White knight from g1 to f3"
+
+    let bxc6 = diagram("7k/8/2n5/1B6/8/8/8/4K3", .White)
+    let cap_piece = Move { origin: 25, target: 18 }
+    assert bxc6.spoken_move(cap_piece, .Concise) == "Bishop takes c6"
+    assert bxc6.spoken_move(cap_piece, .Verbose) == "White bishop from b5 takes Black knight on c6"
+
+    let exd5 = diagram("4k3/8/8/3p4/4P3/8/8/4K3", .White)
+    let cap_pawn = Move { origin: 36, target: 27 }
+    assert exd5.spoken_move(cap_pawn, .Concise) == "Pawn e takes d5"
+    assert exd5.spoken_move(cap_pawn, .Verbose) == "White pawn from e4 takes Black pawn on d5"
+
+    let ep = diagram("4k3/8/8/3pP3/8/8/8/4K3", .White)
+    ep.ep = .Some(19)
+    let ep_move = Move { origin: 28, target: 19 }
+    assert ep.spoken_move(ep_move, .Concise) == "Pawn e takes d6 en passant"
+    assert ep.spoken_move(ep_move, .Verbose) == "White pawn from e5 takes Black pawn on d6 en passant"
+}
+
+test "spoken_move handles disambiguation across file, rank and square" {
+    let file_ambig = diagram("4k3/8/8/8/8/5N2/8/1N2K3", .White)
+    let nb_d2 = Move { origin: 57, target: 51 }
+    assert file_ambig.spoken_move(nb_d2, .Concise) == "Knight b to d2"
+    assert file_ambig.spoken_move(nb_d2, .Verbose) == "White knight from b1 to d2"
+
+    let rank_ambig = diagram("4k3/8/8/8/8/1N6/8/1N2K3", .White)
+    assert rank_ambig.spoken_move(nb_d2, .Concise) == "Knight 1 to d2"
+    assert rank_ambig.spoken_move(nb_d2, .Verbose) == "White knight from b1 to d2"
+
+    let full_ambig = diagram("4k3/8/8/8/8/1Q6/8/1Q1QK3", .White)
+    let qb1_d3 = Move { origin: 57, target: 43 }
+    assert full_ambig.spoken_move(qb1_d3, .Concise) == "Queen b1 to d3"
+    assert full_ambig.spoken_move(qb1_d3, .Verbose) == "White queen from b1 to d3"
+
+    let cap_ambig = diagram("4k3/8/8/8/4p3/2N3N1/8/4K3", .White)
+    let nce4 = Move { origin: 42, target: 36 }
+    assert cap_ambig.spoken_move(nce4, .Concise) == "Knight c takes e4"
+    assert cap_ambig.spoken_move(nce4, .Verbose) == "White knight from c3 takes Black pawn on e4"
+}
+
+test "spoken_move formats standard and Chess960 castling" {
+    let std_board = diagram("r3k2r/8/8/8/8/8/8/R3K2R", .White)
+    std_board.rights = [true; 4]
+    let oo = Move { origin: 60, target: 62 }
+    let ooo = Move { origin: 60, target: 58 }
+    assert std_board.spoken_move(oo, .Concise) == "Kingside castle"
+    assert std_board.spoken_move(oo, .Verbose) == "White castles kingside"
+    assert std_board.spoken_move(ooo, .Concise) == "Queenside castle"
+    assert std_board.spoken_move(ooo, .Verbose) == "White castles queenside"
+
+    std_board.turn = .Black
+    assert std_board.spoken_move(Move { origin: 4, target: 6 }, .Verbose) == "Black castles kingside"
+    assert std_board.spoken_move(Move { origin: 4, target: 2 }, .Verbose) == "Black castles queenside"
+
+    // Chess960 KxR castling, including adjacent king-rook swap (e1xf1).
+    let f960 = diagram("4k3/8/8/8/8/8/8/R2K2R1", .White)
+    f960.rights = [false, false, true, true]
+    f960.castle_rooks = [0, 7, 0, 6]
+    let oo_960 = Move { origin: 59, target: 62 }
+    let ooo_960 = Move { origin: 59, target: 56 }
+    assert f960.spoken_move(oo_960, .Concise) == "Kingside castle"
+    assert f960.spoken_move(oo_960, .Verbose) == "White castles kingside"
+    assert f960.spoken_move(ooo_960, .Concise) == "Queenside castle"
+    assert f960.spoken_move(ooo_960, .Verbose) == "White castles queenside"
+
+    let adj960 = diagram("4k3/8/8/8/8/8/8/4KR2", .White)
+    adj960.rights = [false, false, false, true]
+    adj960.castle_rooks = [0, 7, 0, 5]
+    let adj_oo = Move { origin: 60, target: 61 }
+    assert adj960.spoken_move(adj_oo, .Concise) == "Kingside castle"
+    assert adj960.spoken_move(adj_oo, .Verbose) == "White castles kingside"
+}
+
+test "spoken_move formats promotions, checks, checkmates and stalemates" {
+    let promo_check = diagram("7k/4P3/8/8/8/8/8/4K3", .White)
+    let e8q = Move { origin: 12, target: 4, promotion: .Some(.Queen) }
+    assert promo_check.spoken_move(e8q, .Concise) == "e8 promotes to queen, check"
+    assert promo_check.spoken_move(e8q, .Verbose) == "White pawn from e7 to e8, promotes to queen, check"
+
+    let cap_promo = diagram("r3k3/1P6/8/8/8/8/8/4K3", .White)
+    let bxa8n = Move { origin: 9, target: 0, promotion: .Some(.Knight) }
+    assert cap_promo.spoken_move(bxa8n, .Concise) == "Pawn b takes a8 promotes to knight"
+    assert cap_promo.spoken_move(bxa8n, .Verbose) == "White pawn from b7 takes Black rook on a8, promotes to knight"
+
+    let check_cap = diagram("4k3/8/5p2/8/4N3/8/8/4K3", .White)
+    let nxf6 = Move { origin: 36, target: 21 }
+    assert check_cap.spoken_move(nxf6, .Concise) == "Knight takes f6, check"
+    assert check_cap.spoken_move(nxf6, .Verbose) == "White knight from e4 takes Black pawn on f6, check"
+
+    let p = Position.opening()
+    assert p.play(53, 45)
+    assert p.play(12, 28)
+    assert p.play(54, 38)
+    let before_mate = p.layout.clone()
+    let qh4 = Move { origin: 3, target: 39 }
+    assert before_mate.spoken_move(qh4, .Concise) == "Queen h4, checkmate"
+    assert before_mate.spoken_move(qh4, .Verbose) == "Black queen from d8 to h4, checkmate"
+    assert p.commit(qh4)
+    assert p.spoken_last(.Concise) == "Queen h4, checkmate"
+    assert p.spoken_last(.Verbose) == "Black queen from d8 to h4, checkmate"
+
+    let stale = diagram("7k/8/5K2/8/8/8/6Q1/8", .White)
+    let qg6 = Move { origin: 54, target: 22 }
+    assert stale.spoken_move(qg6, .Concise) == "Queen g6, stalemate"
+    assert stale.spoken_move(qg6, .Verbose) == "White queen from g2 to g6, stalemate"
+}
+
+test "Position.spoken_last and spoken_san speak scoresheet entries cleanly" {
+    let p = Position.opening()
+    assert p.spoken_last(.Concise) == ""
+    assert p.play(52, 36)
+    assert p.spoken_last(.Concise) == "e4"
+    assert p.spoken_last(.Verbose) == "White pawn from e2 to e4"
+    assert p.play(12, 28)
+    assert p.spoken_last(.Concise) == "e5"
+    assert p.spoken_last(.Verbose) == "Black pawn from e7 to e5"
+
+    assert spoken_san("1. e4") == "Move 1, e4"
+    assert spoken_san("23... Nfxe4+") == "Move 23, Black, Knight f takes e4, check"
+    assert spoken_san("4. O-O-O#") == "Move 4, queenside castle, checkmate"
+    assert spoken_san("5. bxa8=N+") == "Move 5, b takes a8, promotes to knight, check"
+    assert spoken_san("12. O-O") == "Move 12, kingside castle"
+    assert spoken_san("O-O") == "Kingside castle"
+    assert spoken_san("O-O-O#") == "Queenside castle, checkmate"
+    assert spoken_san("Nbd2") == "Knight b to d2"
+    assert spoken_san("N1d2") == "Knight 1 to d2"
+    assert spoken_san("Nb1d2") == "Knight b1 to d2"
+    assert spoken_san("Bxc6") == "Bishop takes c6"
+    assert spoken_san("e8=Q+") == "e8, promotes to queen, check"
+    assert spoken_san("1-0") == "White wins"
+    assert spoken_san("0-1") == "Black wins"
+    assert spoken_san("1/2-1/2") == "Draw"
+    assert spoken_san("") == ""
+}

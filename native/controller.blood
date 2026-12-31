@@ -15,6 +15,7 @@ enum Msg {
     Continue
     Frame { generation: u64, ply: u64 }
     Think { generation: u64, ply: u64 }
+    ReviewTick { generation: u64 }
 }
 
 struct Board {
@@ -37,6 +38,11 @@ struct Board {
     advice: Option<Advice> = .None
     insight: Option<Advice> = .None
     analyzing: bool = false
+    review_pass: Option<GameReview> = .None
+    review_generation: u64 = 0
+    retry_moment: Option<Advice> = .None
+    retry_feedback: Option<RetryOutcome> = .None
+    retry_hidden: bool = false
     notice: str = ""
     recent: Vec<Recent> = []
     partial_history: bool = false
@@ -76,7 +82,7 @@ fn Board.menu_message(b: Board, msg: Msg) -> Msg {
             let choices = b.game.choices()
             if choices[b.game.cursor] == .Continue { .Continue } else { msg }
         }
-        .Tool { .. } | .Input { .. } | .Choose { .. } | .Settings { .. } | .Continue | .Frame { .. } | .Think { .. } => msg
+        .Tool { .. } | .Input { .. } | .Choose { .. } | .Settings { .. } | .Continue | .Frame { .. } | .Think { .. } | .ReviewTick { .. } => msg
     }
 }
 
@@ -88,6 +94,17 @@ priv fn Board.schedule_think(mut b: Board, mut cmds: ui.Cmds<Msg>) {
     // A timer token is valid for one slice, including when the search continues.
     b.generation += 1
     cmds.after(std.time.millis(1), .Think { generation: b.generation, ply: b.game.position.ply })
+}
+
+fn Board.stop_review_pass(mut b: Board) {
+    b.review_generation += 1
+    b.review_pass = .None
+}
+
+priv fn Board.start_review_pass(mut b: Board, mut cmds: ui.Cmds<Msg>) {
+    b.review_generation += 1
+    b.review_pass = .Some(GameReview.start(b.source().position))
+    cmds.after(std.time.millis(16), .ReviewTick { generation: b.review_generation })
 }
 
 priv fn advance_search(mut search: Search, now: u64) -> bool {
@@ -118,7 +135,11 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
     let layout = b.game.position.layout.clone()
     let old_human = b.game.human
     let promoting = b.game.panel is .Promotion { .. }
-    if !(msg is .Frame { .. } || msg is .Think { .. } || msg is .Input { action: .Up, .. } || msg is .Input { action: .Drag, .. }) {
+    let pre_retry_game: Option<Game> = if b.retry_moment.is_some() &&
+        !(msg is .Frame { .. } || msg is .Think { .. } || msg is .ReviewTick { .. } || msg is .Tool { .. }) {
+        .Some(b.game.clone())
+    } else { .None }
+    if !(msg is .Frame { .. } || msg is .Think { .. } || msg is .ReviewTick { .. } || msg is .Input { action: .Up, .. } || msg is .Input { action: .Drag, .. }) {
         b.notice = ""
     }
     match msg {
@@ -136,7 +157,8 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
         }
         .Choose { command } => {
             if b.editor.is_some() { b.edit(.Cancel) }
-            b.close_shelf()
+            // A promotion choice completes the retry that opened the panel.
+            if !promoting { b.close_shelf() }
             if b.review.is_some() && command == .New {
                 // The displayed position may be ply zero or a finished trial.
                 // Leave both lines intact until the player confirms.
@@ -181,15 +203,62 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
                 }
             }
         }
+        .ReviewTick { generation } => {
+            if generation != b.review_generation { return }
+            let pending = b.review_pass.take()
+            let .Some(rp) = move pending else { return }
+            let _ = rp.advance(2, 1200)
+            let done = rp.is_finished()
+            let (done_n, total_n) = rp.progress()
+            b.review_pass = .Some(move rp)
+            if !done && done_n < total_n {
+                cmds.after(std.time.millis(16), .ReviewTick { generation: b.review_generation })
+            }
+            return
+        }
     }
-    if b.game.position.ply != previous_ply && !(msg is .Tool { tool: .Analyze }) {
+    let retry_accepted = false
+    let retry_ply: Option<(u64, Move)> = if b.retry_moment is .Some(rm) { .Some((rm.ply, rm.suggestion)) } else { .None }
+    if retry_ply is .Some((target_ply, suggested)) && previous_ply == target_ply &&
+        b.game.position.ply == target_ply + 1 && !(msg is .Tool { .. }) {
+        if pre_retry_game is .Some(prior_game) && b.game.position.last is .Some(played_move) {
+            let outcome = prior_game.position.check_retry(played_move, suggested)
+            if outcome.accepted {
+                retry_accepted = true
+                b.retry_feedback = .Some(move outcome)
+                b.retry_moment = .None
+                b.advice = .None
+                b.retry_hidden = false
+            } else {
+                b.game = move prior_game
+                b.game.open_panel(.Closed)
+                b.game.glide = .None
+                b.retry_feedback = .Some(move outcome)
+                b.retry_hidden = true
+            }
+        }
+    }
+    if b.game.position.ply != previous_ply && !retry_accepted &&
+        !(msg is .Tool { tool: .Analyze }) && !(msg is .Tool { tool: .JumpMoment { .. } }) &&
+        !(msg is .Tool { tool: .RevealIdea }) {
         b.advice = .None
+        b.retry_moment = .None
+        b.retry_feedback = .None
+        b.retry_hidden = false
     }
     if b.review.is_none() {
         if b.game.position.outcome == .Playing {
             b.insight = .None
         } else if was_playing || msg is .Tool { tool: .Open { .. } } {
             b.insight = b.game.position.turning_point()
+        }
+    }
+    if b.review.is_none() && b.game.position.outcome == .Playing {
+        if b.review_pass.is_some() { b.stop_review_pass() }
+    } else if b.review_pass.is_none() {
+        let src = b.source().position
+        if (b.review.is_some() && src.ply >= 1) || (b.review.is_none() && src.outcome != .Playing && src.ply >= 4) {
+            b.start_review_pass(mut cmds)
         }
     }
     if old_human != b.game.human && b.review.is_none() && !(msg is .Tool { tool: .Return }) {

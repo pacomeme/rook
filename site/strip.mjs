@@ -175,13 +175,19 @@ export function createStrip(root, action, preview) {
   const offer = element('span', 'offer', 'Draw offered')
   const message = element('span', 'message')
   message.append(status, offer)
-  turn.append(rook, message)
+  const leftMaterial = element('span', 'material-badge')
+  leftMaterial.hidden = true
+  turn.append(rook, message, leftMaterial)
+  const center = element('div', 'center')
   const notation = element('span', 'move')
   const last = button('', () => {
     if (prefs.study) open('Moves', last)
     else action('seek', game.moves.length)
   }, 'notation')
   last.append(notation, icon('down'))
+  const drawCue = element('span', 'draw-cue')
+  drawCue.hidden = true
+  center.append(last, drawCue)
   const controls = element('div', 'controls')
   const takeBack = control('Undo', undo)
   takeBack.setAttribute('aria-keyshortcuts', 'Meta+Z Control+Z')
@@ -198,12 +204,14 @@ export function createStrip(root, action, preview) {
   controls.append(takeBack, hint, flip, settingsButton, more)
   const options = tool('Play options', () => open('Options', options), 'mode')
   options.setAttribute('aria-keyshortcuts', 'P')
+  const rightMaterial = element('span', 'material-badge')
+  rightMaterial.hidden = true
   const mode = element('span', 'caption')
   const compactMode = element('span', 'compact')
   const seat = image(24)
-  options.append(mode, compactMode, icon('down'), seat)
+  options.append(rightMaterial, mode, compactMode, icon('down'), seat)
   const marker = element('span', 'turn-marker')
-  bar.append(turn, last, options, marker)
+  bar.append(turn, center, options, marker)
 
   const saveGame = button('Save game', event => action('save-game', event.currentTarget))
   const openGame = button('Open game…', event => action('open-game', event.currentTarget), 'next')
@@ -306,9 +314,12 @@ export function createStrip(root, action, preview) {
     option(opponent, 'Rook', levels.indexOf(level) + 1, !local)
     option(opponent, 'Two players', 0, local)
     const difficulty = group(local ? 'Rook difficulty' : 'Difficulty')
+    const difficultyNote = element('p', 'difficulty-note', 'While playing Rook, change difficulty anytime; your position stays.')
+    difficultyNote.id = 'difficulty-note'
     for (const [i, name] of levels.entries()) {
-      option(difficulty, name, i + 1, !local && level === name)
+      option(difficulty, name, i + 1, !local && level === name).setAttribute('aria-describedby', difficultyNote.id)
     }
+    items.append(difficultyNote)
     const sides = group(local ? 'Play against Rook as' : 'Play as')
     const pieces = { White: 'K', Random: 'Kk', Black: 'k' }
     for (const [i, name] of Object.keys(pieces).entries()) {
@@ -447,6 +458,9 @@ export function createStrip(root, action, preview) {
     }
     heading.textContent = title
     if (view === 'Moves') {
+      if (game.opening) {
+        items.append(element('p', 'opening-tag', `${game.opening.eco} · ${game.opening.name}`))
+      }
       if (prefs.moves.length) {
         const list = element('ol', 'scoresheet')
         list.setAttribute('aria-label', 'Moves in order')
@@ -501,6 +515,33 @@ export function createStrip(root, action, preview) {
     rook.alt = left === 'white' ? 'White' : 'Black'
     if (rook.src !== seats[left]) rook.src = seats[left]
     if (seat.src !== seats[right]) seat.src = seats[right]
+    const mat = game.material ?? 0
+    const absMat = Math.abs(mat)
+    const leftAdv = (left === 'white' && mat > 0) || (left === 'black' && mat < 0)
+    const rightAdv = (right === 'white' && mat > 0) || (right === 'black' && mat < 0)
+    leftMaterial.textContent = leftAdv ? `+${absMat}` : ''
+    leftMaterial.hidden = !leftAdv
+    rightMaterial.textContent = rightAdv ? `+${absMat}` : ''
+    rightMaterial.hidden = !rightAdv
+
+    const quiet = game.quiet ?? 0
+    const reps = game.reps ?? 1
+    const showDrawCue = !game.over && (quiet >= 60 || reps >= 2)
+    drawCue.hidden = !showDrawCue
+    if (showDrawCue) {
+      if (reps >= 2) {
+        drawCue.textContent = `${reps}×`
+        drawCue.classList.add('urgent')
+        drawCue.title = 'Position repeated'
+      } else {
+        drawCue.textContent = `${Math.floor(quiet / 2)}/50`
+        drawCue.classList.toggle('urgent', quiet >= 90)
+        drawCue.title = '50-move rule progress'
+      }
+    } else {
+      drawCue.textContent = ''
+      drawCue.classList.remove('urgent')
+    }
     const review = prefs.study && !prefs.practice
     mode.textContent = review ? 'More' : local ? 'Two players' : `Rook · ${game.level}`
     compactMode.textContent = review ? 'More' : local ? '2 players' : `Rook · ${game.level[0]}`

@@ -23,6 +23,43 @@ test('coach arrows identify a playable move in the exact position shown', async 
   assert.equal(game.record(), result);
 });
 
+test('review analysis survives navigating and restoring study records', async t => {
+  const { game, study } = await tab(t);
+  assert.ok(game.importPgn(mate));
+  assert.ok(game.reviewStart());
+  const total = game.reviewData().total;
+  assert.ok(total > 0);
+  assert.ok(study.seek(3));
+  assert.ok(study.seek(2)); // Reloads the saved review line.
+  assert.equal(game.reviewData().total, total);
+  assert.notEqual(game.reviewStep(1, 1200), 0);
+  assert.ok(study.leave());
+  assert.equal(game.reviewData().total, total);
+  assert.ok(game.importFen('4k3/8/8/8/8/8/R7/4K2R w - - 0 1'));
+  assert.equal(game.reviewData().total, 0);
+});
+
+test('retry evaluates legal alternatives without changing the position', async t => {
+  const { game } = await tab(t);
+  assert.ok(game.importPgn('1. f3 e5 *'));
+  const record = game.record();
+  const outcome = game.checkRetry({ from: 54, to: 38 }, { from: 52, to: 36 });
+  assert.equal(outcome.accepted, false);
+  assert.deepEqual(outcome.refutation, { from: 3, to: 39 });
+  assert.equal(game.record(), record);
+  assert.equal(game.checkRetry({ from: -1, to: 38 }, null), null);
+});
+
+test('retry distinguishes promotion choices without committing them', async t => {
+  const { game } = await tab(t);
+  assert.ok(game.importFen('4k3/P7/8/8/8/8/8/4K3 w - - 0 1'));
+  const record = game.record();
+  const move = { from: 8, to: 0, promotion: 'N' };
+  const result = game.checkRetry(move, move);
+  assert.equal(result.title, 'Found the idea');
+  assert.equal(game.record(), record);
+});
+
 async function tab(t) {
   const game = await createEngine(bytes);
   t.after(() => game.dispose());

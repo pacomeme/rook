@@ -1,0 +1,381 @@
+namespace rook.uci
+
+priv fn is_space(c: u8) -> bool {
+    c == 32 || c == 9 || c == 13 || c == 10
+}
+
+priv fn split_words(line: str) -> Vec<str> {
+    let words: Vec<str> = []
+    let at: u64 = 0
+    let len = line.len()
+    loop {
+        while at < len && is_space(line.byte(at)) { at += 1 }
+        if at >= len { break }
+        let start = at
+        while at < len && !is_space(line.byte(at)) { at += 1 }
+        words.push(line[start..at].clone())
+    }
+    words
+}
+
+priv fn next_line(mut buf: std.bytes.Bytes, mut chunk: std.bytes.Bytes, mut eof: bool) -> Option<str>
+    needs { std.sys.Stdio }
+    fails { std.sys.IoError } {
+    loop {
+        for i in 0..buf.len() {
+            if buf.byte(i) == 10 {
+                let end = if i > 0 && buf.byte(i - 1) == 13 { i - 1 } else { i }
+                let line = std.text.from_utf8_lossy(buf.view_range(0, end))
+                buf.consume(i + 1)
+                return .Some(line)
+            }
+        }
+        if eof {
+            if buf.len() > 0 {
+                let line = std.text.from_utf8_lossy(buf.view_of())
+                buf.clear()
+                return .Some(line)
+            }
+            return .None
+        }
+        chunk.clear()
+        let n = std.sys.Stdio.read_in(mut chunk)?
+        if n == 0 { eof = true }
+        else { buf.push_bytes(chunk.view_of()) }
+    }
+}
+
+priv fn parse_opt_u64(s: str) -> Option<u64> {
+    if s.is_empty() { return .None }
+    for i in 0..s.len() {
+        if s.byte(i) < 48 || s.byte(i) > 57 { return .None }
+    }
+    let n = std.num.parse_u64(s) catch {
+        std.Malformed { .. } => return .None
+        std.Overflow { .. } => return .None
+    }
+    .Some(n)
+}
+
+priv fn parse_uci_move(s: str) -> Option<rook.Move> {
+    if s.len() != 4 && s.len() != 5 { return .None }
+    let f0 = std.text.ascii_lower(s.byte(0))
+    let r0 = s.byte(1)
+    let f1 = std.text.ascii_lower(s.byte(2))
+    let r1 = s.byte(3)
+    if f0 < 97 || f0 > 104 || f1 < 97 || f1 > 104 { return .None }
+    if r0 < 49 || r0 > 56 || r1 < 49 || r1 > 56 { return .None }
+    let origin = (56 - r0).to_u64() * 8 + (f0 - 97).to_u64()
+    let target = (56 - r1).to_u64() * 8 + (f1 - 97).to_u64()
+    let promotion: Option<rook.Promotion> = if s.len() == 5 {
+        match std.text.ascii_lower(s.byte(4)) {
+            113 => .Some(.Queen)
+            114 => .Some(.Rook)
+            98 => .Some(.Bishop)
+            110 => .Some(.Knight)
+            _ => return .None
+        }
+    } else { .None }
+    rook.Move.from_indices(origin, target, promotion)
+}
+
+priv fn move_to_uci(m: rook.Move) -> str {
+    let origin: u64 = m.origin
+    let target: u64 = m.target
+    let promo = match m.promotion {
+        .None => ""
+        .Some(.Queen) => "q"
+        .Some(.Rook) => "r"
+        .Some(.Bishop) => "b"
+        .Some(.Knight) => "n"
+    }
+    "${rook.file_name(origin)}${8 - origin / 8}${rook.file_name(target)}${8 - target / 8}$promo"
+}
+
+priv fn calc_nps(count: u64, elapsed_ns: u64) -> u64 {
+    if elapsed_ns == 0 { return 0 }
+    if count <= 10_000_000_000 { (count * 1_000_000_000) / elapsed_ns }
+    else { (count / std.num.max(elapsed_ns / 1_000_000, 1)) * 1000 }
+}
+
+priv fn perft(layout: rook.Layout, depth: u64) -> u64 {
+    if depth == 0 { return 1 }
+    let moves = layout.moves()
+    if depth == 1 { return moves.len() }
+    let total: u64 = 0
+    for m in moves {
+        if layout.after(m) is .Some(next) {
+            total += perft(next, depth - 1)
+        }
+    }
+    total
+}
+
+priv fn format_uci_score(score: i64) -> str {
+    if score >= rook.SEARCH_MATE - 100 {
+        let plies = rook.SEARCH_MATE - score
+        let mate_in = (plies + 1) / 2
+        "mate $mate_in"
+    } else if score <= -(rook.SEARCH_MATE - 100) {
+        let plies = rook.SEARCH_MATE + score
+        let mate_in = (plies + 1) / 2
+        "mate -$mate_in"
+    } else {
+        "cp $score"
+    }
+}
+
+priv fn handle_setoption(words: Vec<str>, mut level: rook.Level, mut seed: u64, mut multipv: u64) {
+    let name_idx: Option<u64> = .None
+    let value_idx: Option<u64> = .None
+    for i in 1..words.len() {
+        let low = std.text.ascii_lower_str(words[i])
+        if low == "name" && name_idx.is_none() { name_idx = .Some(i) }
+        else if low == "value" && name_idx.is_some() && value_idx.is_none() { value_idx = .Some(i) }
+    }
+    let .Some(ni) = name_idx else { return }
+    let .Some(vi) = value_idx else { return }
+    if ni + 1 >= vi || vi + 1 >= words.len() { return }
+    let name = ""
+    for i in (ni + 1)..vi {
+        if i > ni + 1 { name.push(" ") }
+        name.push(std.text.ascii_lower_str(words[i]))
+    }
+    let val = std.text.ascii_lower_str(words[vi + 1])
+    if name == "level" {
+        match val {
+            "easy" => level = .Easy
+            "normal" => level = .Normal
+            "hard" => level = .Hard
+            _ => {}
+        }
+    } else if name == "seed" {
+        if parse_opt_u64(words[vi + 1]) is .Some(n) { seed = n }
+    } else if name == "multipv" {
+        if parse_opt_u64(words[vi + 1]) is .Some(n) { multipv = std.num.min(std.num.max(n, 1), 2) }
+    }
+}
+
+priv fn handle_position(words: Vec<str>, mut position: rook.Position) {
+    if words.len() < 2 { return }
+    let idx: u64 = 1
+    if words[1] == "startpos" {
+        position = rook.Position.opening()
+        idx = 2
+    } else if words[1] == "fen" {
+        idx = 2
+        let fen = ""
+        let count: u64 = 0
+        while idx < words.len() && words[idx] != "moves" && count < 6 {
+            if count > 0 { fen.push(" ") }
+            fen.push(words[idx])
+            idx += 1
+            count += 1
+        }
+        if count == 4 { fen.push(" 0 1") }
+        let .Some(parsed) = rook.Position.from_fen(fen) else { return }
+        position = parsed
+    } else { return }
+
+    if idx < words.len() && words[idx] == "moves" {
+        for i in (idx + 1)..words.len() {
+            let .Some(m) = parse_uci_move(words[i]) else { break }
+            if !position.commit(m) { break }
+        }
+    }
+}
+
+priv fn parse_go_u64(words: Vec<str>, i: u64) -> Option<u64> {
+    if i + 1 >= words.len() { return .None }
+    parse_opt_u64(words[i + 1])
+}
+
+priv fn ms_to_deadline(started: u64, ms: u64) -> u64 {
+    let budget_ns = if ms > std.u64.MAX / 1_000_000 { std.u64.MAX } else { ms * 1_000_000 }
+    std.num.min(started, std.u64.MAX - budget_ns) + budget_ns
+}
+
+priv fn handle_go(words: Vec<str>, position: rook.Position, level: rook.Level, seed: u64, multipv: u64)
+    needs { std.sys.Stdio }
+    fails { std.sys.IoError } {
+    let depth_cap: Option<u64> = .None
+    let nodes_cap: Option<u64> = .None
+    let movetime_ms: Option<u64> = .None
+    let wtime_ms: Option<u64> = .None
+    let btime_ms: Option<u64> = .None
+    let winc_ms: u64 = 0
+    let binc_ms: u64 = 0
+    let i: u64 = 1
+    while i < words.len() {
+        match words[i] {
+            "depth" => {
+                if parse_go_u64(words, i) is .Some(v) { depth_cap = .Some(v); i += 2 }
+                else { i += 1 }
+            }
+            "nodes" => {
+                if parse_go_u64(words, i) is .Some(v) { nodes_cap = .Some(v); i += 2 }
+                else { i += 1 }
+            }
+            "movetime" => {
+                if parse_go_u64(words, i) is .Some(v) { movetime_ms = .Some(v); i += 2 }
+                else { i += 1 }
+            }
+            "wtime" => {
+                if parse_go_u64(words, i) is .Some(v) { wtime_ms = .Some(v); i += 2 }
+                else { i += 1 }
+            }
+            "btime" => {
+                if parse_go_u64(words, i) is .Some(v) { btime_ms = .Some(v); i += 2 }
+                else { i += 1 }
+            }
+            "winc" => {
+                if parse_go_u64(words, i) is .Some(v) { winc_ms = v; i += 2 }
+                else { i += 1 }
+            }
+            "binc" => {
+                if parse_go_u64(words, i) is .Some(v) { binc_ms = v; i += 2 }
+                else { i += 1 }
+            }
+            "movestogo" => {
+                if parse_go_u64(words, i) is .Some(_) { i += 2 }
+                else { i += 1 }
+            }
+            _ => { i += 1 }
+        }
+    }
+
+    let started = std.perf.now_ns()
+    let has_limit = depth_cap.is_some() || nodes_cap.is_some() || movetime_ms.is_some() ||
+        wtime_ms.is_some() || btime_ms.is_some()
+    let start_now = if has_limit { std.u64.MAX } else { started }
+    let search = if seed > 0 {
+        rook.Search.start_varied(position, level, start_now, seed)
+    } else {
+        rook.Search.start(position, level, start_now)
+    }
+    let time_deadline: Option<u64> = if movetime_ms is .Some(ms) {
+        .Some(ms_to_deadline(started, ms))
+    } else if wtime_ms.is_some() || btime_ms.is_some() {
+        let (t_ms, inc_ms) = if position.layout.turn == .White {
+            (wtime_ms ?? 0, winc_ms)
+        } else {
+            (btime_ms ?? 0, binc_ms)
+        }
+        let alloc_ms = std.num.max(20u64, std.num.min(t_ms / 25 + inc_ms * 3 / 4, t_ms / 3))
+        .Some(ms_to_deadline(started, alloc_ms))
+    } else { .None }
+
+    let until = time_deadline ?? std.u64.MAX
+    loop {
+        let (visits, completed_depth) = search.metrics()
+        if nodes_cap is .Some(limit) && visits >= limit { break }
+        if depth_cap is .Some(target_d) && completed_depth >= target_d { break }
+        if time_deadline is .Some(dl) && std.perf.now_ns() >= dl { break }
+        let slice = if nodes_cap is .Some(limit) { std.num.min(4096u64, limit - visits) } else { 4096u64 }
+        if search.advance(until, slice) { break }
+        if time_deadline is .Some(dl) && std.perf.now_ns() >= dl { break }
+    }
+
+    let elapsed_ns = std.perf.now_ns() - started
+    let elapsed_ms = elapsed_ns / 1_000_000
+    let (visits, completed_depth) = search.metrics()
+    let nps = calc_nps(visits, elapsed_ns)
+    let score_str = format_uci_score(search.score())
+    let pv_moves = search.pv()
+    if search.best() is .Some(m) {
+        let uci = move_to_uci(m)
+        let pv_str = ""
+        for i in 0..pv_moves.len() {
+            if i > 0 { pv_str.push(" ") }
+            pv_str.push(move_to_uci(pv_moves[i]))
+        }
+        if pv_str.is_empty() { pv_str = uci.clone() }
+        std.sys.Stdio.write_out("info depth $completed_depth score $score_str nodes $visits time $elapsed_ms nps $nps pv $pv_str\n")?
+        if multipv > 1 {
+            let (_, second) = search.top_two()
+            if second is .Some((m2, s2)) {
+                let s2_str = format_uci_score(s2)
+                let uci2 = move_to_uci(m2)
+                std.sys.Stdio.write_out("info depth $completed_depth multipv 2 score $s2_str nodes $visits time $elapsed_ms nps $nps pv $uci2\n")?
+            }
+        }
+        std.sys.Stdio.write_out("bestmove $uci\n")?
+    } else {
+        std.sys.Stdio.write_out("info depth $completed_depth score $score_str nodes $visits time $elapsed_ms nps $nps\n")?
+        std.sys.Stdio.write_out("bestmove 0000\n")?
+    }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.SystemStdio } {
+        let buf = std.bytes.Bytes.with_capacity(4096)
+        let chunk = std.bytes.Bytes.with_capacity(4096)
+        let eof = false
+        let position = rook.Position.opening()
+        let level: rook.Level = .Hard
+        let seed: u64 = 0
+        let multipv: u64 = 1
+        let tt = rook.TranspositionTable.with_entries(1024)
+
+        loop {
+            let .Some(line) = next_line(mut buf, mut chunk, mut eof)? else { break }
+            let words = split_words(line)
+            if words.is_empty() { continue }
+            match words[0] {
+                "uci" => {
+                    std.sys.Stdio.write_out(
+                        "id name Rook\nid author Rook\noption name Level type combo default hard var easy var normal var hard\noption name Seed type spin default 0 min 0 max 1000000000\noption name MultiPV type spin default 1 min 1 max 2\nuciok\n"
+                    )?
+                }
+                "isready" => {
+                    std.sys.Stdio.write_out("readyok\n")?
+                }
+                "setoption" => {
+                    handle_setoption(words, mut level, mut seed, mut multipv)
+                }
+                "ucinewgame" => {
+                    position = rook.Position.opening()
+                    tt.clear()
+                }
+                "position" => {
+                    handle_position(words, mut position)
+                }
+                "go" => {
+                    handle_go(words, position, level, seed, multipv)?
+                }
+                "eval" => {
+                    let bd = position.layout.eval_breakdown()
+                    let static_cp = position.layout.evaluate()
+                    let eco_tag = if position.layout.opening_name() is .Some((eco, name)) { "$eco $name" } else { "-" }
+                    let wp = rook.win_probability_pct(bd.total).to_u64()
+                    let mat = rook.material_imbalance(position.layout)
+                    let fb = position.layout.fast()
+                    let rt = if fb.to_layout() == position.layout { 1u64 } else { 0u64 }
+                    let tac = fb.evaluate_search(rook.Personality.from_style(.Tactician))
+                    std.sys.Stdio.write_out(
+                        "eval total ${bd.total} static $static_cp material ${bd.material} pst ${bd.pst} mobility ${bd.mobility} king_safety ${bd.king_safety} pawns ${bd.pawn_structure} passed ${bd.passed_pawns} rooks ${bd.rooks} outposts ${bd.outposts} threats ${bd.threats} mop_up ${bd.mop_up} phase ${bd.phase} win_pct $wp imb $mat tactician $tac rt $rt eco $eco_tag\n"
+                    )?
+                    if words.len() >= 2 {
+                        if parse_uci_move(words[1]) is .Some(m) {
+                            let see = position.layout.see(m)
+                            std.sys.Stdio.write_out("see ${words[1]} $see\n")?
+                        }
+                    }
+                }
+                "perft" => {
+                    if words.len() >= 2 && parse_opt_u64(words[1]) is .Some(depth) {
+                        let started = std.perf.now_ns()
+                        let count = perft(position.layout, depth)
+                        let elapsed_ns = std.perf.now_ns() - started
+                        let elapsed_ms = elapsed_ns / 1_000_000
+                        let nps = calc_nps(count, elapsed_ns)
+                        std.sys.Stdio.write_out("perft $depth nodes $count time $elapsed_ms nps $nps\n")?
+                    }
+                }
+                "quit" => { break }
+                _ => {}
+            }
+        }
+        0
+    }
+}

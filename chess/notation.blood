@@ -45,3 +45,301 @@ fn Layout.algebraic(p: Layout, m: Move, piece: Piece) -> str {
     if m.promotion is .Some(promotion) { s.push("=${promotion.kind().letter()}") }
     s
 }
+
+@derive(Copy, Eq)
+enum SpeechStyle { Concise, Verbose }
+
+fn square_name(square: u64) -> str {
+    if square >= 64 { return "" }
+    "${file_name(square)}${8 - square / 8}"
+}
+
+fn Kind.spoken_name(k: Kind) -> str {
+    match k {
+        .Pawn => "pawn"
+        .Knight => "knight"
+        .Bishop => "bishop"
+        .Rook => "rook"
+        .Queen => "queen"
+        .King => "king"
+    }
+}
+
+priv fn Kind.spoken_title(k: Kind) -> str {
+    match k {
+        .Pawn => "Pawn"
+        .Knight => "Knight"
+        .Bishop => "Bishop"
+        .Rook => "Rook"
+        .Queen => "Queen"
+        .King => "King"
+    }
+}
+
+priv fn spoken_side(side: Side) -> str {
+    if side == .White { "White" } else { "Black" }
+}
+
+priv fn Layout.disambiguation(p: Layout, a: u64, b: u64, piece: Piece) -> str {
+    let ambiguous = false
+    let same_file = false
+    let same_rank = false
+    for i in 0..64 {
+        if i == a || p.cells[i] != .Some(piece) || !p.allows(i, b) { continue }
+        ambiguous = true
+        if i % 8 == a % 8 { same_file = true }
+        if i / 8 == a / 8 { same_rank = true }
+    }
+    if !ambiguous { return "" }
+    let s = ""
+    if !same_file || same_rank { s.push(file_name(a)) }
+    if same_file { s.push("${8 - a / 8}") }
+    s
+}
+
+priv fn spoken_outcome_suffix(after: Option<Layout>) -> str {
+    let .Some(next) = after else { return "" }
+    if next.checked(next.turn) {
+        return if next.has_move() { ", check" } else { ", checkmate" }
+    }
+    if !next.has_move() { return ", stalemate" }
+    ""
+}
+
+fn Layout.spoken_move(p: Layout, m: Move, style: SpeechStyle) -> str {
+    let a: u64 = m.origin
+    let b: u64 = m.target
+    let .Some(piece) = p.cells[a] else { return "" }
+    let suffix = spoken_outcome_suffix(p.after(m))
+    let is_castle = piece.kind == .King &&
+        ((a.to_i64() - b.to_i64()).abs() == 2 ||
+         p.cells[b] == .Some(Piece { side: piece.side, kind: .Rook }))
+    if is_castle {
+        let kingside = b > a
+        let base = match style {
+            .Concise => if kingside { "Kingside castle" } else { "Queenside castle" }
+            .Verbose => "${spoken_side(piece.side)} castles ${if kingside { "kingside" } else { "queenside" }}"
+        }
+        return "$base$suffix"
+    }
+    let origin_sq = square_name(a)
+    let target_sq = square_name(b)
+    let is_ep = piece.kind == .Pawn && p.cells[b].is_none() && a % 8 != b % 8
+    let out = match style {
+        .Concise => {
+            let s = ""
+            if piece.kind == .Pawn {
+                if is_ep {
+                    s = "Pawn ${file_name(a)} takes $target_sq en passant"
+                } else if p.cells[b].is_some() {
+                    s = "Pawn ${file_name(a)} takes $target_sq"
+                } else {
+                    s = target_sq
+                }
+            } else {
+                let disambig = p.disambiguation(a, b, piece)
+                let title = piece.kind.spoken_title()
+                if p.cells[b].is_some() {
+                    s = if disambig.is_empty() { "$title takes $target_sq" }
+                        else { "$title $disambig takes $target_sq" }
+                } else if disambig.is_empty() {
+                    s = "$title $target_sq"
+                } else {
+                    s = "$title $disambig to $target_sq"
+                }
+            }
+            if m.promotion is .Some(promo) {
+                s.push(" promotes to ${promo.kind().spoken_name()}")
+            }
+            s
+        }
+        .Verbose => {
+            let mover = "${spoken_side(piece.side)} ${piece.kind.spoken_name()}"
+            let s = if is_ep {
+                "$mover from $origin_sq takes ${spoken_side(piece.side.other())} pawn on $target_sq en passant"
+            } else if p.cells[b] is .Some(captured) {
+                "$mover from $origin_sq takes ${spoken_side(captured.side)} ${captured.kind.spoken_name()} on $target_sq"
+            } else {
+                "$mover from $origin_sq to $target_sq"
+            }
+            if m.promotion is .Some(promo) {
+                s.push(", promotes to ${promo.kind().spoken_name()}")
+            }
+            s
+        }
+    }
+    out.push(suffix)
+    out
+}
+
+priv fn is_ws(c: u8) -> bool { c == 32 || c == 9 || c == 10 || c == 13 }
+priv fn is_digit(c: u8) -> bool { c >= 48 && c <= 57 }
+priv fn is_file(c: u8) -> bool { c >= 97 && c <= 104 }
+priv fn is_rank(c: u8) -> bool { c >= 49 && c <= 56 }
+
+priv fn san_piece_title(c: u8) -> Option<str> {
+    match c {
+        78 => .Some("Knight")
+        66 => .Some("Bishop")
+        82 => .Some("Rook")
+        81 => .Some("Queen")
+        75 => .Some("King")
+        _ => .None
+    }
+}
+
+priv fn san_promo_name(c: u8) -> Option<str> {
+    match c {
+        81 | 113 => .Some("queen")
+        82 | 114 => .Some("rook")
+        66 | 98 => .Some("bishop")
+        78 | 110 => .Some("knight")
+        _ => .None
+    }
+}
+
+// Convert any SAN scoresheet entry (e.g. "23... Nfxe4+") into natural speech without replay.
+fn spoken_san(entry: str) -> str {
+    let lo: u64 = 0
+    let hi = entry.len()
+    for _ in 0..entry.len() {
+        if lo >= hi || !is_ws(entry.byte(lo)) { break }
+        lo += 1
+    }
+    for _ in 0..entry.len() {
+        if hi <= lo || !is_ws(entry.byte(hi - 1)) { break }
+        hi -= 1
+    }
+    if lo >= hi { return "" }
+    let s = entry[lo..hi]
+    let pos: u64 = 0
+    for _ in 0..s.len() {
+        if pos >= s.len() || !is_digit(s.byte(pos)) { break }
+        pos += 1
+    }
+    let prefix = ""
+    let has_prefix = false
+    if pos > 0 && pos < s.len() && s.byte(pos) == 46 {
+        let num = s[0..pos]
+        let dots: u64 = 0
+        for _ in 0..3 {
+            if pos < s.len() && s.byte(pos) == 46 {
+                pos += 1
+                dots += 1
+            } else { break }
+        }
+        for _ in 0..s.len() {
+            if pos >= s.len() || !is_ws(s.byte(pos)) { break }
+            pos += 1
+        }
+        has_prefix = true
+        prefix = if dots >= 3 { "Move $num, Black" } else { "Move $num" }
+        if pos >= s.len() { return prefix }
+        prefix.push(", ")
+    } else {
+        pos = 0
+    }
+    let body = s[pos..s.len()]
+    if !has_prefix {
+        if body == "1-0" { return "White wins" }
+        if body == "0-1" { return "Black wins" }
+        if body == "1/2-1/2" { return "Draw" }
+    }
+    let end = body.len()
+    for _ in 0..body.len() {
+        if end == 0 || (body.byte(end - 1) != 33 && body.byte(end - 1) != 63) { break }
+        end -= 1
+    }
+    let check_suffix = ""
+    if end > 0 {
+        let last = body.byte(end - 1)
+        if last == 35 {
+            check_suffix = ", checkmate"
+            end -= 1
+        } else if last == 43 {
+            check_suffix = ", check"
+            end -= 1
+        }
+    }
+    for _ in 0..body.len() {
+        if end == 0 || (body.byte(end - 1) != 33 && body.byte(end - 1) != 63) { break }
+        end -= 1
+    }
+    let core = body[0..end]
+    if core.is_empty() { return s.clone() }
+    let ep_suffix = ""
+    if core.ends_with("e.p.") {
+        ep_suffix = " en passant"
+        let k = core.len() - 4
+        for _ in 0..k {
+            if k == 0 || !is_ws(core.byte(k - 1)) { break }
+            k -= 1
+        }
+        core = core[0..k]
+    }
+    if core == "O-O-O" || core == "0-0-0" {
+        let castle = if has_prefix { "queenside castle" } else { "Queenside castle" }
+        return "$prefix$castle$check_suffix"
+    }
+    if core == "O-O" || core == "0-0" {
+        let castle = if has_prefix { "kingside castle" } else { "Kingside castle" }
+        return "$prefix$castle$check_suffix"
+    }
+    let promo_suffix = ""
+    if core.len() >= 2 && core.byte(core.len() - 2) == 61 {
+        let .Some(pname) = san_promo_name(core.byte(core.len() - 1)) else { return s.clone() }
+        promo_suffix = ", promotes to $pname"
+        core = core[0..core.len() - 2]
+    }
+    if core.is_empty() { return s.clone() }
+    let piece_title = san_piece_title(core.byte(0))
+    let rest = if piece_title.is_some() { core[1..core.len()] } else { core }
+    let x_idx: Option<u64> = .None
+    for i in 0..rest.len() {
+        if rest.byte(i) == 120 {
+            x_idx = .Some(i)
+            break
+        }
+    }
+    let move_text = ""
+    if x_idx is .Some(xi) {
+        let left = rest[0..xi]
+        let dest = rest[xi + 1..rest.len()]
+        if dest.len() != 2 || !is_file(dest.byte(0)) || !is_rank(dest.byte(1)) { return s.clone() }
+        if piece_title is .Some(title) {
+            move_text = if left.is_empty() { "$title takes $dest" } else { "$title $left takes $dest" }
+        } else {
+            if left.is_empty() { return s.clone() }
+            move_text = "$left takes $dest"
+        }
+    } else {
+        if rest.len() < 2 { return s.clone() }
+        let dest = rest[rest.len() - 2..rest.len()]
+        if !is_file(dest.byte(0)) || !is_rank(dest.byte(1)) { return s.clone() }
+        let disambig = rest[0..rest.len() - 2]
+        if piece_title is .Some(title) {
+            move_text = if disambig.is_empty() { "$title $dest" } else { "$title $disambig to $dest" }
+        } else {
+            if !disambig.is_empty() { return s.clone() }
+            move_text = dest
+        }
+    }
+    "$prefix$move_text$ep_suffix$promo_suffix$check_suffix"
+}
+
+fn Position.spoken_last(p: Position, style: SpeechStyle) -> str {
+    if p.played.is_empty() || p.scoresheet.is_empty() { return "" }
+    let last_move = p.played[p.played.len() - 1]
+    if p.root_fen is .Some(fen) {
+        if Position.from_fen(fen) is .Some(root) {
+            let cur = root.layout
+            let ok = for i in 0..(p.played.len() - 1) {
+                let .Some(next) = cur.after(p.played[i]) else { break false }
+                cur = next
+            } else { true }
+            if ok { return cur.spoken_move(last_move, style) }
+        }
+    }
+    let note = p.notation()
+    spoken_san(note)
+}
