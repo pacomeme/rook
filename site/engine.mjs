@@ -150,6 +150,10 @@ export async function createEngine(bytes) {
       return false
     },
 
+    suspend() {
+      wasm.rook_suspend(game())
+    },
+
     undo() {
       return Boolean(wasm.rook_undo(game()))
     },

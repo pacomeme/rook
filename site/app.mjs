@@ -258,9 +258,17 @@ function start(engine) {
     cancelAnimationFrame(frame);
   }
 
+  function suspendReply() {
+    cancelReply();
+    engine.suspend();
+  }
+
   function schedule(delay) {
     cancelReply();
-    if (!state.bot || state.panel !== 'Closed' || document.querySelector('dialog[open]') || document.hidden) return;
+    if (!state.bot || state.panel !== 'Closed' || document.querySelector('dialog[open]') || document.hidden) {
+      engine.suspend();
+      return;
+    }
     const generation = replyGeneration;
     const after = performance.now() + delay;
     function think(now) {
@@ -290,7 +298,7 @@ function start(engine) {
   }
 
   function showGameDialog() {
-    cancelReply();
+    suspendReply();
     fileRequest++;
     gameFile.value = gameText.value = '';
     gameFile.disabled = gameText.disabled = loadGame.disabled = false;
@@ -300,7 +308,7 @@ function start(engine) {
   }
 
   function showHistory() {
-    cancelReply();
+    suspendReply();
     const records = document.querySelector('#records');
     const note = document.querySelector('#library-note');
     const entries = history.entries();
@@ -358,7 +366,7 @@ function start(engine) {
   }
 
   async function copyFen() {
-    cancelReply();
+    suspendReply();
     const text = copyDialog.querySelector('textarea');
     const note = copyDialog.querySelector('p');
     text.value = engine.fen();
@@ -567,14 +575,14 @@ function start(engine) {
     board.cancel();
     action('command', 'New');
   });
-  for (const button of [instructions, download]) button.addEventListener('click', cancelReply);
+  for (const button of [instructions, download]) button.addEventListener('click', suspendReply);
   for (const dialog of document.querySelectorAll('dialog')) dialog.addEventListener('close', () => schedule(0));
   document.addEventListener('visibilitychange', () => schedule(0));
   window.addEventListener('pageshow', event => {
     if (event.persisted) schedule(0);
   });
   window.addEventListener('pagehide', event => {
-    cancelReply();
+    suspendReply();
     if (!event.persisted) {
       fileRequest++;
       engine.dispose();

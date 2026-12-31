@@ -290,3 +290,13 @@ priv fn WebGame.step(mut s: WebGame, now_ms: f64) -> u32 {
 pub fn rook_step(handle: u64, now_ms: f64) -> u32 {
     std.hot.with_box_mut<WebGame, u32>(handle) { mut s => s.step(now_ms) }
 }
+
+// A suspended browser must not resume an unfinished search with an expired budget.
+@export("rook_suspend")
+pub fn rook_suspend(handle: u64) {
+    let _ = std.hot.with_box_mut<WebGame, bool>(handle) { mut s =>
+        s.search = .None
+        s.deadline_ms = 0.0
+        true
+    }
+}

@@ -117,6 +117,34 @@ function reply(game) {
   return after;
 }
 
+test('suspending a Hard reply discards its deadline without changing the game', async t => {
+  const game = await opening(t, 'Computer · Hard');
+  assert.ok(game.move(52, 36));
+  const before = game.state();
+  const saved = game.save();
+  const clock = globalThis.performance;
+  let now = 100;
+  Object.defineProperty(globalThis, 'performance', {
+    configurable: true, value: { now: () => (now += 0.1) },
+  });
+  t.after(() => Object.defineProperty(globalThis, 'performance', { configurable: true, value: clock }));
+
+  // Suspend before any search work, then after at least one 16-visit batch.
+  for (const steps of [0, 1, 8]) {
+    for (let i = 0; i < steps; i++) assert.equal(game.step(), false);
+    game.suspend();
+    assert.deepEqual(game.state(), before);
+    assert.deepEqual(game.save(), saved);
+    now += 60000;
+    assert.equal(game.step(), false, 'resume must start a fresh search, not play an expired fallback');
+    assert.deepEqual(game.state(), before);
+  }
+  reply(game);
+  assert.ok(game.undo());
+  assert.equal(game.state().level, 'Hard');
+  assert.equal(game.state().moves.length, 0);
+});
+
 test('records and interchange round-trip without replacing a game on bad input', async t => {
   const game = await opening(t, 'Two players');
   assert.ok(game.move(52, 36));
