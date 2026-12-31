@@ -33,6 +33,10 @@ priv fn Game.press(mut g: Game, hit: Option<Square>, point: Point) {
         g.gesture = .Idle
         return
     }
+    if g.selected() is .Some(origin) && g.position.castle_target(origin, square) is .Some(dest) {
+        g.gesture = .Pressed { square: origin, press: .Destination { target: dest } }
+        return
+    }
     if g.position.owns(square) {
         let toggle = g.selected() == .Some(square)
         g.gesture = .Pressed { square, press: .Piece { start: point, toggle } }
@@ -63,14 +67,16 @@ priv fn Game.release(mut g: Game, hit: Option<Square>, now: f64) {
             g.gesture = if toggle { .Idle } else { .Selected { square } }
         }
         .Pressed { square, press: .Destination { target } } => {
-            if hit is .Some(released) && released == target {
+            if hit is .Some(released) && (released == target || g.position.castle_target(square, released) == .Some(target)) {
                 g.place(square, target, .Some(now))
             } else {
                 g.gesture = .Selected { square }
             }
         }
         .Dragging { square, .. } => {
-            let target: u64 = if hit is .Some(index) { index } else { square }
+            let target: u64 = if hit is .Some(index) {
+                if g.position.castle_target(square, index) is .Some(dest) { dest } else { index }
+            } else { square }
             g.place(square, target, .None)
         }
         .Idle | .Selected { .. } => {}
@@ -128,6 +134,8 @@ fn Game.input(mut g: Game, action: Action, grid: Grid, point: Point, now: f64, r
         .Confirm => {
             if g.selected() == .Some(current) {
                 g.gesture = .Idle
+            } else if g.selected() is .Some(origin) && g.position.castle_target(origin, current) is .Some(dest) {
+                g.place(origin, dest, .Some(now))
             } else if g.position.owns(current) {
                 g.gesture = .Selected { square: current }
             } else if g.selected() is .Some(origin) {

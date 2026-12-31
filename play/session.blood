@@ -7,7 +7,9 @@ enum Mode { Local, Computer }
 struct Game {
     position: Position
     mode: Mode = .Local
-    level: Level = .Normal
+    level: Level = .Adaptive
+    style: Style = .Balanced
+    adaptive: u64 = ADAPTIVE_DEFAULT
     human: Side = .White
     resume_available: bool = false
     gesture: Gesture = .Idle
@@ -40,12 +42,15 @@ fn Game.bot_move(mut g: Game, m: Move, now: f64) -> bool {
 
 fn Game.place(mut g: Game, origin: u64, target: u64, glide: Option<f64>) {
     let .Some(a) = Square.check(origin) else { return }
-    let .Some(b) = Square.check(target) else { return }
-    if g.position.layout.promotes(a, b) && g.position.allows(a, b) {
-        g.open_panel(.Promotion { origin: a, target: b })
+    let resolved = if g.position.castle_target(origin, target) is .Some(dest) { dest } else {
+        let .Some(b) = Square.check(target) else { return }
+        b
+    }
+    if g.position.layout.promotes(a, resolved) && g.position.allows(a, resolved) {
+        g.open_panel(.Promotion { origin: a, target: resolved })
         return
     }
-    if g.position.play(a, b) {
+    if g.position.play(a, resolved) {
         g.gesture = .Idle
         g.glide = glide
     } else {

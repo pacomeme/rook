@@ -237,6 +237,26 @@ struct EvalBreakdown {
 @derive(Copy, Eq)
 enum Style { Balanced, Tactician, Positional, Greedy }
 
+const STYLES: [Style; 4] = [.Balanced, .Tactician, .Positional, .Greedy]
+
+fn Style.label(s: Style) -> str {
+    match s {
+        .Balanced => "Balanced"
+        .Tactician => "Tactician"
+        .Positional => "Positional"
+        .Greedy => "Greedy"
+    }
+}
+
+fn Style.summary(s: Style) -> str {
+    match s {
+        .Balanced => "Mixes tactics, structure and steady play."
+        .Tactician => "Hunts for sharp attacks and combinations."
+        .Positional => "Builds space, structure and slow pressure."
+        .Greedy => "Grabs material and defends what it takes."
+    }
+}
+
 @derive(Copy, Eq)
 struct Personality {
     style: Style = .Balanced
@@ -837,4 +857,33 @@ fn material_imbalance(p: Layout) -> i64 {
         score += if piece.side == .White { val } else { -val }
     }
     score
+}
+
+// Captured pieces per side in high-to-low display order [Q, R, B, N, P]:
+// (captured_by_white, captured_by_black) computed against standard starting counts.
+@budget(max_heap_allocs: 0)
+fn captured_pieces(p: Layout) -> ([u8; 5], [u8; 5]) {
+    let start: [u8; 5] = [1, 2, 2, 2, 8]
+    let white_on: [u8; 5] = [0; 5]
+    let black_on: [u8; 5] = [0; 5]
+    for sq in 0..p.cells.len() {
+        let .Some(piece) = p.cells[sq] else { continue }
+        let idx: u64 = match piece.kind {
+            .Queen => 0
+            .Rook => 1
+            .Bishop => 2
+            .Knight => 3
+            .Pawn => 4
+            .King => continue
+        }
+        if piece.side == .White { white_on[idx] += 1 }
+        else { black_on[idx] += 1 }
+    }
+    let by_white: [u8; 5] = [0; 5]
+    let by_black: [u8; 5] = [0; 5]
+    for i in 0..5 {
+        by_white[i] = if start[i] > black_on[i] { start[i] - black_on[i] } else { 0 }
+        by_black[i] = if start[i] > white_on[i] { start[i] - white_on[i] } else { 0 }
+    }
+    (by_white, by_black)
 }

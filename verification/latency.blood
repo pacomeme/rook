@@ -18,7 +18,7 @@ priv fn click_square(mut window: ui.Window, grid: rook.Grid, square: u64) needs 
 // Observed at native poll boundaries, not inside the move handler.
 priv fn sample(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: rook.Board,
     level: rook.Level, fixture: Fixture, index: u64)
-    needs { ui.WindowHost, rook.Platform, rook.Feedback, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    needs { ui.WindowHost, rook.Platform, rook.Feedback, rook.Updater, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     board.game = rook.Game.computer_opening()
     if !fixture.fen.is_empty() {
         let .Some(position) = rook.Position.from_fen(fixture.fen) else { assert false; return }
@@ -67,7 +67,7 @@ priv fn sample(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: 
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.SystemStdio, rook.Platform, rook.Feedback, std.sys.MemFs, std.sys.Clock.Live } {
+    provide { ui.WindowHost, std.sys.SystemStdio, rook.Platform, rook.Feedback, rook.Updater, std.sys.SystemEnv, std.sys.MemFs, std.sys.Clock.Live } {
         let window = rook.open_window()
         if !window.is_open() { return 2 }
         defer window.close()

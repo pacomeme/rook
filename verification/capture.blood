@@ -149,12 +149,12 @@ priv fn computer_black(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut
     board.reduced = false
     scene.input(mut board, .Key { key: .Char { ch: 'p' } })
     assert board.game.panel == .Options
-    for key in [ui.KeyIn.Up, .Enter] {
+    for key in [ui.KeyIn.Down, .Down, .Enter] {
         scene.input(mut board, .Key { key })
     }
     assert board.game.level == .Easy
     scene.input(mut board, .Key { key: .Char { ch: 'p' } })
-    for key in [ui.KeyIn.Up, .Up, .Up, .Enter] {
+    for key in [ui.KeyIn.Up, .Up, .Up, .Up, .Up, .Enter] {
         scene.input(mut board, .Key { key })
     }
     assert board.game.human == .Black
@@ -187,10 +187,10 @@ priv fn two_players(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut bo
     click(mut scene, mut board, 504.0, 315.0)
     assert board.preview().set == .Atelier
     snapshot(mut window, mut scene, board, "build/atelier.png")
-    click(mut scene, mut board, 445.0, 401.0)
+    click(mut scene, mut board, 445.0, 378.0)
     assert !board.preview().coordinates
     settle_tool(mut window, mut scene, mut board)
-    click(mut scene, mut board, 445.0, 401.0)
+    click(mut scene, mut board, 445.0, 378.0)
     click(mut scene, mut board, 517.0, 539.0)
     assert board.display.set == .Atelier
     board.reduced = true
@@ -200,12 +200,13 @@ priv fn two_players(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut bo
     let _ = scene.step_host(board, mut window)
     click(mut scene, mut board, 318.0, 539.0)
     click(mut scene, mut board, 517.0, 539.0)
-    assert board.display == rook.Display {}
+    let expected_defaults = rook.Display { adaptive: board.display.adaptive, blunder_prompted: board.display.blunder_prompted }
+    assert board.display == expected_defaults
     let _ = scene.step_host(board, mut window)
     click(mut scene, mut board, 500.0, 600.0)
     snapshot(mut window, mut scene, board, "build/opponent.png")
     assert board.game.panel == .Options
-    scene.input(mut board, .Key { key: .Down })
+    for _ in 0..4 { scene.input(mut board, .Key { key: .Down }) }
     scene.input(mut board, .Key { key: .Enter })
     assert board.game.level == .Hard
     assert board.game.panel == .Closed
@@ -216,7 +217,7 @@ priv fn two_players(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut bo
     scene.input(mut board, .Key { key: .Right })
     snapshot(mut window, mut scene, board, "build/settings-minimum.png")
     scene.input(mut board, .Key { key: .Escape })
-    assert board.preview() == rook.Display {}
+    assert board.preview() == expected_defaults
     let _ = scene.step_host(board, mut window)
     click(mut scene, mut board, 198.0, 286.0)
     click(mut scene, mut board, 198.0, 198.0)
@@ -232,8 +233,8 @@ priv fn two_players(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut bo
     assert board.game.panel == .Options
     assert board.search.is_none()
     snapshot(mut window, mut scene, board, "build/options-minimum.png")
-    // Up passes Normal and Easy to reach Two players.
-    for _ in 0..3 { scene.input(mut board, .Key { key: .Up }) }
+    // Up passes Normal, Easy, Beginner and Adaptive to reach Two players.
+    for _ in 0..5 { scene.input(mut board, .Key { key: .Up }) }
     scene.input(mut board, .Key { key: .Enter })
     assert board.game.panel is .ConfirmMode { mode: .Local, .. }
     snapshot(mut window, mut scene, board, "build/switch-minimum.png")
@@ -437,7 +438,7 @@ priv fn continue_game(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut 
 // Exercise the native service dispatch too: route real input, run its timers,
 // persist both moves and reopen them without touching the user's archive.
 priv fn native_round_trip(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: rook.Board)
-    needs { ui.WindowHost, rook.Platform, rook.Feedback, std.sys.Fs, std.sys.Clock } {
+    needs { ui.WindowHost, rook.Platform, rook.Feedback, rook.Updater, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     board.game = rook.Game.computer_opening()
     board.reduced = false
     board.load_save(rook.SaveSlot.in_directory("/verification"))
@@ -468,7 +469,7 @@ priv fn native_round_trip(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, 
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.SystemStdio, rook.Platform, rook.Feedback, std.sys.MemFs, std.sys.Clock.Live } {
+    provide { ui.WindowHost, std.sys.SystemStdio, rook.Platform, rook.Feedback, rook.Updater, std.sys.SystemEnv, std.sys.MemFs, std.sys.Clock.Live } {
         let title = rook.title_height()
         let window = rook.open_window()
         if !window.is_open() { return 2 }

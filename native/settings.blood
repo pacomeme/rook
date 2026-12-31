@@ -7,7 +7,10 @@ struct Display {
     coordinates: bool = true
     hints: bool = true
     animate: bool = true
-    sounds: bool = false
+    sounds: bool = true
+    blunder_guard: bool = false
+    blunder_prompted: bool = false
+    adaptive: u64 = ADAPTIVE_DEFAULT
 }
 
 @derive(Copy, Eq)
@@ -18,14 +21,15 @@ enum Setting {
     Hints
     Animate
     Sounds
+    BlunderGuard
     Reset
     Cancel
     Done
 }
 
-const CONTROLS: [Setting; 10] = [
+const CONTROLS: [Setting; 11] = [
     .Set { set: .Graphite }, .Set { set: .Prism }, .Set { set: .Atelier },
-    .Coordinates, .Hints, .Animate, .Sounds, .Reset, .Cancel, .Done
+    .Coordinates, .Hints, .Animate, .Sounds, .BlunderGuard, .Reset, .Cancel, .Done
 ]
 
 @derive(Copy)
@@ -58,7 +62,13 @@ fn Board.edit(mut b: Board, control: Setting) {
     let .Some(editor) = b.editor else { return }
     match control {
         .Open | .Cancel | .Done => {
-            if control == .Done { b.display = editor.draft }
+            if control == .Done {
+                b.display = editor.draft
+                if b.display.blunder_guard {
+                    b.display.blunder_prompted = true
+                    b.guard_prompt = false
+                }
+            }
             b.editor = .None
             let selection = b.game.gesture
             b.game.command(.Cancel)
@@ -71,7 +81,12 @@ fn Board.edit(mut b: Board, control: Setting) {
         .Hints => editor.draft.hints = !editor.draft.hints
         .Animate => editor.draft.animate = !editor.draft.animate
         .Sounds => editor.draft.sounds = !editor.draft.sounds
-        .Reset => editor.draft = Display {}
+        .BlunderGuard => editor.draft.blunder_guard = !editor.draft.blunder_guard
+        .Reset => {
+            let adaptive = editor.draft.adaptive
+            let blunder_prompted = editor.draft.blunder_prompted
+            editor.draft = Display { adaptive, blunder_prompted }
+        }
     }
     for i in 0..CONTROLS.len() {
         if CONTROLS[i] == control { editor.focus = i }
@@ -81,7 +96,7 @@ fn Board.edit(mut b: Board, control: Setting) {
 }
 
 const SETTINGS_W: f64 = 320.0
-const SETTINGS_H: f64 = 328.0
+const SETTINGS_H: f64 = 340.0
 
 priv fn settings_origin(grid: Grid) -> Point {
     Point { x: grid.x + grid.side - SETTINGS_W - 12.0,
@@ -126,11 +141,14 @@ fn settings_panel(mut v: ui.View<Msg>, b: Board, grid: Grid, editor: Editor) {
         previews[set.index()] = (b.images.image(Piece { side: .Black, kind: .Knight }, 44.0, set),
             b.images.image(Piece { side: .White, kind: .Rook }, 44.0, set))
     }
-    settings_contents(mut v, p, editor, previews, b.game.panel_focus, tool_transition(b))
+    settings_contents(mut v, p, editor, previews, b.game.panel_focus, tool_transition(b),
+        b.update.status_line(), b.update.available_version(), b.update.prefs.automatic,
+        b.update.policy_disabled, b.update.is_checking())
 }
 
 priv fn settings_contents(mut v: ui.View<Msg>, p: Point, editor: Editor, previews: [(ui.ImageId, ui.ImageId); 3],
-    focus: u64, transition: ui.Transition) {
+    focus: u64, transition: ui.Transition, update_status: str, update_available: Option<str>,
+    update_auto: bool, update_disabled: bool, update_checking: bool) {
     v.stack("preferences", at(p.x, p.y)) { mut v =>
         let draft = editor.draft
         let full = editor.detached
@@ -138,6 +156,28 @@ priv fn settings_contents(mut v: ui.View<Msg>, p: Point, editor: Editor, preview
         let inset: f64 = if full { 24.0 } else { 16.0 }
         let heading = text_style(mut v, if full { 18.0 } else { 15.0 }, ui.FACE_SEMIBOLD, LABEL)
         label(mut v, "heading", inset, if full { 20.0 } else { 10.0 }, "Chess set", heading)
+        if !full {
+            let has_update = update_available.is_some()
+            let caption = if update_available is .Some(ver) { "Update v$ver" }
+                else if update_checking { "Checking…" }
+                else if update_disabled { "v${ROOK_VERSION}" }
+                else { "v${ROOK_VERSION} · Updates" }
+            let action: UpdateAction = if has_update { .OpenDownload } else { .Check }
+            let pill = v.style(ui.Style {
+                bg: .Some(ui.Color.from_rgb(if has_update { ACCENT } else { 0x343835 }, 1.0)),
+                hover_bg: .Some(ui.Color.from_rgb(if has_update { 0xFFC999 } else { PANEL_HOVER }, 1.0)),
+                color: .Some(ui.Color.from_rgb(if has_update { INK } else { 0xBCBFB9 }, 1.0)),
+                radius: 5.0,
+                font: ui.Font.aligned(11.0, ui.FACE_MEDIUM, .Center)
+            })
+            v.stack("updates-pill", at(176.0, 6.0)) { mut v =>
+                if update_disabled || update_checking {
+                    v.text_box("state", caption, .Fixed { pt: 132.0 }, .Fixed { pt: 24.0 }, pill)
+                } else {
+                    v.button_box("action", caption, .Fixed { pt: 132.0 }, .Fixed { pt: 24.0 }, pill, .Update { action })
+                }
+            }
+        }
         if full {
             let palette = draft.set.palette()
             label(mut v, "colors", inset, 222.0, "Board colors", heading)
@@ -150,10 +190,10 @@ priv fn settings_contents(mut v: ui.View<Msg>, p: Point, editor: Editor, preview
                     text_style(mut v, 13.0, ui.FACE_SEMIBOLD, INK))
             }
         }
-        label(mut v, "play", inset, if full { 320.0 } else { 119.0 }, "Play", heading)
+        label(mut v, "play", inset, if full { 312.0 } else { 114.0 }, "Play", heading)
         let rule = solid(mut v, PANEL_HOVER)
-        let prefs = [draft.coordinates, draft.hints, draft.animate, draft.sounds]
-        let titles = ["Show coordinates", "Show legal moves", "Animate moves", "Move sounds"]
+        let prefs = [draft.coordinates, draft.hints, draft.animate, draft.sounds, draft.blunder_guard]
+        let titles = ["Show coordinates", "Show legal moves", "Animate moves", "Move sounds", "Blunder guard"]
         for i in 0..CONTROLS.len() {
             let focused = editor.focus == i
             let control = CONTROLS[i]
@@ -193,9 +233,9 @@ priv fn settings_contents(mut v: ui.View<Msg>, p: Point, editor: Editor, preview
             } else if i < SETS.len() + prefs.len() {
                 let row = i - SETS.len()
                 let on = prefs[row]
-                let height: f64 = if full { 48.0 } else { 32.0 }
+                let height: f64 = if full { 44.0 } else { 28.0 }
                 let width: f64 = if full { 528.0 } else { 304.0 }
-                let y = (if full { 356.0 } else { 145.0 }) + row.to_f64() * height
+                let y = (if full { 346.0 } else { 136.0 }) + row.to_f64() * height
                 let top = height / 2.0 - 9.0
                 let x: f64 = if full { 24.0 } else { 8.0 }
                 let pad: f64 = if full { 14.0 } else { 8.0 }
@@ -227,17 +267,77 @@ priv fn settings_contents(mut v: ui.View<Msg>, p: Point, editor: Editor, preview
                 if control == .Cancel { style.bg = .Some(ui.Color.from_rgb(0x393D39, 1.0)) }
                 style.color = .Some(ui.Color.from_rgb(if primary { INK } else if control == .Reset { 0xBCBFB9 } else { LABEL }, 1.0))
                 style.font = ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)
-                v.stack("action$i", at(x, if full { 570.0 } else { 282.0 })) { mut v =>
+                v.stack("action$i", at(x, if full { 710.0 } else { 294.0 })) { mut v =>
                     v.button_box("action", text, .Fixed { pt: width }, .Fixed { pt: 34.0 }, v.style(style), msg)
                     if focused { v.request_a11y_focus(focus) }
                 }
             }
         }
-        if !full { block(mut v, "divider", 0.0, 273.0, SETTINGS_W, 1.0, rule) }
+        if full {
+            block(mut v, "updates-rule", 24.0, 578.0, 528.0, 1.0, rule)
+            label(mut v, "updates-heading", 24.0, 590.0, "Updates", heading)
+            let ver_text = "Version ${ROOK_VERSION}"
+            let ver_font = ui.Font.sized(12.0, ui.FACE_MONO)
+            let ver_x = 552.0 - v.measure_text(ver_text, ver_font).to_f64().ceil()
+            label(mut v, "updates-version", ver_x, 594.0, ver_text,
+                v.style(ui.Style { color: .Some(ui.Color.from_rgb(0xBCBFB9, 1.0)), font: ver_font }))
+            v.stack("updates-status", at(24.0, 623.0)) { mut v =>
+                v.text_box("text", update_status, .Fixed { pt: 386.0 }, .Hug,
+                    text_style(mut v, 13.0, ui.FACE_MEDIUM, 0xBCBFB9))
+            }
+            let has_update = update_available.is_some()
+            let btn_label = if update_available is .Some(ver) { "Download v$ver" }
+                else if update_checking { "Checking…" }
+                else { "Check now" }
+            let btn_action: UpdateAction = if has_update { .OpenDownload } else { .Check }
+            let btn_style = v.style(ui.Style {
+                bg: .Some(ui.Color.from_rgb(if has_update { ACCENT } else { 0x393D39 }, 1.0)),
+                hover_bg: .Some(ui.Color.from_rgb(if has_update { 0xFFC999 } else { PANEL_HOVER }, 1.0)),
+                color: .Some(ui.Color.from_rgb(if has_update { INK } else { LABEL }, 1.0)),
+                radius: 6.0,
+                opacity: if update_disabled || update_checking { 0.55 } else { 1.0 },
+                font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)
+            })
+            v.stack("updates-action", at(420.0, 616.0)) { mut v =>
+                if update_disabled || update_checking {
+                    v.text_box("busy", btn_label, .Fixed { pt: 132.0 }, .Fixed { pt: 32.0 }, btn_style)
+                } else {
+                    v.button_box("check", btn_label, .Fixed { pt: 132.0 }, .Fixed { pt: 32.0 }, btn_style,
+                        .Update { action: btn_action })
+                }
+            }
+            let auto_box = at(24.0, 656.0)
+            if update_disabled { auto_box.style = v.style(ui.Style { opacity: 0.45 }) }
+            let row_style = v.style(ui.Style {
+                bg: .Some(ui.Color.from_rgb(PANEL_BG, 1.0)),
+                hover_bg: .Some(ui.Color.from_rgb(PANEL_HOVER, 1.0)),
+                radius: 6.0
+            })
+            v.stack("updates-auto", auto_box) { mut v =>
+                if !update_disabled {
+                    v.button_box("toggle", "", .Fixed { pt: 528.0 }, .Fixed { pt: 40.0 }, row_style,
+                        .Update { action: .ToggleAuto })
+                }
+                v.describe_label("Check for updates automatically")
+                v.describe_switch(update_auto && !update_disabled)
+                label(mut v, "label", 14.0, 11.0, "Check for updates automatically",
+                    text_style(mut v, 13.0, ui.FACE_MEDIUM, LABEL))
+                v.decorative()
+                let on = update_auto && !update_disabled
+                let track = v.style(ui.Style { transition, radius: 9.0,
+                    bg: .Some(ui.Color.from_rgb(if on { ACCENT } else { 0x686F6A }, 1.0)) })
+                let knob = v.style(ui.Style { transition, radius: 7.0,
+                    bg: .Some(ui.Color.from_rgb(if on { INK } else { LABEL }, 1.0)) })
+                let track_x = 528.0 - 14.0 - 32.0
+                block(mut v, "track", track_x, 11.0, 32.0, 18.0, track)
+                block(mut v, "knob", track_x + (if on { 16.0 } else { 2.0 }), 13.0, 14.0, 14.0, knob)
+            }
+        }
+        if !full { block(mut v, "divider", 0.0, 284.0, SETTINGS_W, 1.0, rule) }
     }
 }
 
-const SETTINGS_HEIGHT: f32 = 624.0
+const SETTINGS_HEIGHT: f32 = 760.0
 
 // The preferences window owns its textures. Only the board owns the draft
 // and runs commands, including the next computer timer when editing ends.
@@ -246,6 +346,11 @@ struct SettingsView {
     focus: u64
     transition: ui.Transition
     previews: [(ui.ImageId, ui.ImageId); 3]
+    update_status: str = "Checks daily for new releases"
+    update_available: Option<str> = .None
+    update_auto: bool = true
+    update_disabled: bool = false
+    update_checking: bool = false
     pending: Vec<Msg> = []
 }
 
@@ -266,7 +371,8 @@ impl ui.App<Msg> for SettingsView {
                 }
                 block(mut v, "line", 0.0, title - 1.0, v.width().to_f64(), 1.0, solid(mut v, PANEL_HOVER))
             }
-            settings_contents(mut v, Point { x, y }, s.editor, s.previews, s.focus, s.transition)
+            settings_contents(mut v, Point { x, y }, s.editor, s.previews, s.focus, s.transition,
+                s.update_status, s.update_available, s.update_auto, s.update_disabled, s.update_checking)
         }
         let grid = Grid.fit(WIDTH.to_f64(), HEIGHT.to_f64(), 1.0)
         let point = Point { x: 0.0, y: 0.0 }
@@ -305,7 +411,14 @@ fn SettingsWindow.open(b: Board, editor: Editor) -> Option<SettingsWindow> needs
         let .Some(r) = rook else { window.close(); return .None }
         previews[set.index()] = (n, r)
     }
-    let view = SettingsView { editor, focus: b.game.panel_focus, transition: tool_transition(b), previews }
+    let view = SettingsView {
+        editor, focus: b.game.panel_focus, transition: tool_transition(b), previews,
+        update_status: b.update.status_line(),
+        update_available: b.update.available_version(),
+        update_auto: b.update.prefs.automatic,
+        update_disabled: b.update.policy_disabled,
+        update_checking: b.update.is_checking()
+    }
     .Some(SettingsWindow { window: move window, scene: ui.Scene.open_in<Msg>(2, CAPACITY, WIDTH, height), view: move view })
 }
 
@@ -319,23 +432,31 @@ fn present_window(mut window: ui.Window, mut scene: ui.Scene<Msg>, frame: ui.eng
 // Only pure callbacks can run in the routing helpers. Perform native work
 // between host events, then give the board scene its timer commands.
 fn native_event(mut scene: ui.Scene<Msg>, mut board: Board, msg: Msg, host: u64)
-    needs { ui.WindowHost, Platform, Feedback, std.sys.Fs, std.sys.Clock } {
+    needs { ui.WindowHost, Platform, Feedback, Updater, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let event = board.menu_message(msg)
     if event is .Tool { .. } && (board.editor.is_some() || board.game.panel is .Promotion { .. }) { return }
-    let notice = board.platform_action(event, host)
+    let notice = if event is .Update { action } {
+        board.update_action(action, host)
+    } else {
+        board.platform_action(event, host)
+    }
     let pending = ui.Cmds.new<Msg>()
     let before = board.game.position.layout.clone()
     let ply = board.game.position.ply
     board.update_native(event, mut pending)
     board.feedback(before, ply, event)
-    if board.notice.is_empty() && !notice.is_empty() { board.notice = notice }
+    if event is .Update { .. } {
+        if !notice.is_empty() { board.notice = notice }
+    } else if board.notice.is_empty() && !notice.is_empty() {
+        board.notice = notice
+    }
     ui.dispatch_with(mut scene, mut pending, msg,
         |_, mut v| { ui.App.draw(board, mut v) },
         |mut effects, move _raw, move cmds| { std.mem.replace(mut effects, move cmds) })
 }
 
 fn poll_board(mut window: ui.Window, mut events: [ui.engine.HostEvent], mut scene: ui.Scene<Msg>,
-    mut board: Board, wait: u64) -> bool needs { ui.WindowHost, Platform, Feedback, std.sys.Fs, std.sys.Clock } {
+    mut board: Board, wait: u64) -> bool needs { ui.WindowHost, Platform, Feedback, Updater, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let host = window.host_handle()
     let n = window.poll_window(wait, mut events, mut scene, ui.OutlineText {})
     let pending: Vec<Msg> = []
@@ -354,7 +475,7 @@ fn poll_board(mut window: ui.Window, mut events: [ui.engine.HostEvent], mut scen
 }
 
 fn run_windows(mut window: ui.Window, mut scene: ui.Scene<Msg>, mut board: Board)
-    needs { ui.WindowHost, Platform, Feedback, std.sys.Fs, std.sys.Clock } {
+    needs { ui.WindowHost, Platform, Feedback, Updater, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let empty = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
     let events: [ui.engine.HostEvent; 64] = [empty; 64]
     let settings: Option<SettingsWindow> = .None
@@ -362,6 +483,7 @@ fn run_windows(mut window: ui.Window, mut scene: ui.Scene<Msg>, mut board: Board
     let inline_history = false
     let fallback = false
     loop {
+        if board.poll_updates() { scene.invalidate() }
         if board.shelf != .History {
             inline_history = false
             board.history_window = false
@@ -395,6 +517,21 @@ fn run_windows(mut window: ui.Window, mut scene: ui.Scene<Msg>, mut board: Board
         if settings.is_some() {
             let current = settings.take()
             let .Some(s) = move current else { assert false }
+            let next_status = board.update.status_line()
+            let next_avail = board.update.available_version()
+            let next_auto = board.update.prefs.automatic
+            let next_dis = board.update.policy_disabled
+            let next_chk = board.update.is_checking()
+            if s.view.update_status != next_status || s.view.update_available != next_avail ||
+                s.view.update_auto != next_auto || s.view.update_disabled != next_dis ||
+                s.view.update_checking != next_chk {
+                s.view.update_status = move next_status
+                s.view.update_available = move next_avail
+                s.view.update_auto = next_auto
+                s.view.update_disabled = next_dis
+                s.view.update_checking = next_chk
+                s.scene.invalidate()
+            }
             if board.editor is .Some(editor) {
                 if s.view.focus != board.game.panel_focus { s.scene.invalidate() }
                 s.view.editor = editor
@@ -424,7 +561,9 @@ fn run_windows(mut window: ui.Window, mut scene: ui.Scene<Msg>, mut board: Board
         }
         let frame = scene.step_host(board, mut window)
         present_window(mut window, mut scene, frame)
-        let wait: u64 = if settings.is_some() || history.is_some() { 16 } else { 1000 }
+        let wait: u64 = if settings.is_some() || history.is_some() { 16 }
+            else if board.update.is_checking() { 50 }
+            else { 1000 }
         if !poll_board(mut window, mut events, mut scene, mut board, wait) { break }
     }
     if move history is .Some(h) { h.window.close() }

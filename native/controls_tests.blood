@@ -43,28 +43,46 @@ test "opponent controls preserve difficulty and confirm replacing live games" {
     let window = ui.Window.headless(.Dark)
     press_control(mut scene, mut window, mut board, 500.0, 600.0)
     assert board.game.panel == .Options
-    press_control(mut scene, mut window, mut board, 500.0, 406.0)
+    // Click Hard (bottom-right of Difficulty track: x=476..548, y=337..363)
+    press_control(mut scene, mut window, mut board, 512.0, 350.0)
     assert board.game.level == .Hard
+    // Click Adaptive (full-width top row of Difficulty track: x=260..548, y=309..335)
     press_control(mut scene, mut window, mut board, 500.0, 600.0)
-    press_control(mut scene, mut window, mut board, 476.0, 332.0)
+    press_control(mut scene, mut window, mut board, 404.0, 322.0)
+    assert board.game.level == .Adaptive
+    // Switch back to Hard for the remainder of the flow
+    press_control(mut scene, mut window, mut board, 500.0, 600.0)
+    press_control(mut scene, mut window, mut board, 512.0, 350.0)
+    assert board.game.level == .Hard
+    // Click Style -> Tactician (x=332..404, y=404..432)
+    press_control(mut scene, mut window, mut board, 500.0, 600.0)
+    press_control(mut scene, mut window, mut board, 368.0, 418.0)
+    assert board.game.style == .Tactician
+    // Click Two players (x=404..548, y=256..284)
+    press_control(mut scene, mut window, mut board, 500.0, 600.0)
+    press_control(mut scene, mut window, mut board, 476.0, 270.0)
     assert board.game.mode == .Local
+    // Click Rook shortcut (x=260..404, y=256..284)
     press_control(mut scene, mut window, mut board, 500.0, 600.0)
-    press_control(mut scene, mut window, mut board, 332.0, 332.0)
+    press_control(mut scene, mut window, mut board, 332.0, 270.0)
     assert board.game.mode == .Computer && board.game.level == .Hard
     assert board.game.position.play(52, 36)
     scene.invalidate()
     press_control(mut scene, mut window, mut board, 500.0, 600.0)
-    press_control(mut scene, mut window, mut board, 500.0, 480.0)
-    assert board.game.panel == .ConfirmMode { mode: .Computer, level: .Hard, human: .Black }
+    // Click Black (x=452..548, y=473..505)
+    press_control(mut scene, mut window, mut board, 500.0, 489.0)
+    assert board.game.panel == .ConfirmMode { mode: .Computer, level: .Hard, style: .Tactician, human: .Black }
     assert board.game.position.ply == 1
     press_control(mut scene, mut window, mut board, 440.0, 501.0)
     assert board.game.panel == .Closed
     press_control(mut scene, mut window, mut board, 500.0, 600.0)
-    press_control(mut scene, mut window, mut board, 404.0, 480.0)
+    // Click Random (x=356..452, y=473..505)
+    press_control(mut scene, mut window, mut board, 404.0, 489.0)
     assert board.game.panel is .ConfirmMode { .. }
     press_control(mut scene, mut window, mut board, 440.0, 501.0)
     press_control(mut scene, mut window, mut board, 500.0, 600.0)
-    press_control(mut scene, mut window, mut board, 404.0, 535.0)
+    // Click New game (x=260..548, y=520..554)
+    press_control(mut scene, mut window, mut board, 404.0, 537.0)
     assert board.game.panel == .ConfirmNew
 }
 
@@ -102,4 +120,116 @@ test "calm HUD renders material imbalance, draw-proximity cue, and ECO headers c
         scene.invalidate()
         let _ = scene.step_outline(board, mut window, ui.OutlineText {})
     }
+}
+
+test "blunder guard intercepts fatal move, supports take back and play anyway, and adaptive updates on finish" {
+    let board = bot_board(true)
+    board.game = Game.opening()
+    board.display.blunder_guard = true
+    let cmds = ui.Cmds.new<Msg>()
+    let grid = Grid.fit(576.0, 576.0, 1.0)
+    // Play 1. f3 e5
+    assert board.game.position.play(53, 45)
+    assert board.game.position.play(12, 28)
+    // Try 2. g4? via board input -> intercepted by Blunder Guard
+    board.update(.Input { action: .Down, point: grid.center(54), grid }, mut cmds, 0)
+    board.update(.Input { action: .Up, point: grid.center(54), grid }, mut cmds, 0)
+    board.update(.Input { action: .Down, point: grid.center(38), grid }, mut cmds, 0)
+    board.update(.Input { action: .Up, point: grid.center(38), grid }, mut cmds, 0)
+    assert board.blunder.is_some()
+    assert board.game.position.ply == 2
+
+    // Take back clears warning and keeps turn
+    board.update(.Tool { tool: .Dismiss }, mut cmds, 0)
+    assert board.blunder.is_none()
+    assert board.game.position.ply == 2
+
+    // Try 2. g4? again and choose Play anyway -> commits move
+    board.update(.Input { action: .Down, point: grid.center(54), grid }, mut cmds, 0)
+    board.update(.Input { action: .Up, point: grid.center(54), grid }, mut cmds, 0)
+    board.update(.Input { action: .Down, point: grid.center(38), grid }, mut cmds, 0)
+    board.update(.Input { action: .Up, point: grid.center(38), grid }, mut cmds, 0)
+    assert board.blunder.is_some()
+    board.update(.Tool { tool: .PlayAnyway }, mut cmds, 0)
+    assert board.blunder.is_none()
+    assert board.game.position.ply == 3
+    assert board.game.position.notation() == "2. g4"
+
+    // Adaptive level raises rating when human wins and lowers when Rook wins.
+    let adapt = bot_board(true)
+    adapt.game.level = .Adaptive
+    adapt.display.adaptive = 500
+    let .Some(mate_pos) = Position.from_fen("6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1") else { assert false; return }
+    adapt.game.position = move mate_pos
+    adapt.update(.Input { action: .Down, point: grid.center(59), grid }, mut cmds, 0)
+    adapt.update(.Input { action: .Up, point: grid.center(59), grid }, mut cmds, 0)
+    adapt.update(.Input { action: .Down, point: grid.center(3), grid }, mut cmds, 0)
+    adapt.update(.Input { action: .Up, point: grid.center(3), grid }, mut cmds, 0)
+    assert adapt.game.position.outcome == .Won { side: .White, reason: .Mate }
+    assert adapt.display.adaptive == 585
+    assert !adapt.guard_prompt
+}
+
+test "gentle blunder guard prompt appears once after a blundered loss against Rook" {
+    let board = bot_board(true)
+    let none = ui.ImageId.none()
+    board.images.pieces = Vec.filled(36, (none, none))
+    let scene = ui.Scene.open<Msg>(CAPACITY, WIDTH, HEIGHT + title_height())
+    let window = ui.Window.headless(.Dark)
+    let cmds = ui.Cmds.new<Msg>()
+    // 1. f3 e5 2. g4 (blunder by White), then Rook mates with Qh4#
+    assert board.game.position.play(53, 45)
+    assert board.game.position.play(12, 28)
+    assert board.game.position.play(54, 38)
+    assert !board.guard_prompt
+    board.update(.Choose { command: .More }, mut cmds, 0)
+    board.update(.Choose { command: .Cancel }, mut cmds, 0)
+    // Let Rook deliver Qh4# through Think dispatch
+    board.search = .Some(Search.start(board.game.position, .Easy, std.u64.MAX))
+    board.generation = 1
+    board.update_with_search(.Think { generation: 1, ply: 3 }, mut cmds, 0) { mut s, _now =>
+        let _ = s.advance(std.u64.MAX, 4096)
+        true
+    }
+    assert board.game.position.outcome == .Won { side: .Black, reason: .Mate }
+    assert board.guard_prompt
+    assert !board.display.blunder_guard
+    assert !board.display.blunder_prompted
+
+    // Click "Turn on" button on the guard prompt banner (x=396..470, y=523..553)
+    scene.invalidate()
+    press_control(mut scene, mut window, mut board, 433.0, 538.0)
+    assert !board.guard_prompt
+    assert board.display.blunder_guard
+    assert board.display.blunder_prompted
+
+    // Dismissing marks blunder_prompted so future losses never nag again.
+    let board2 = bot_board(true)
+    board2.images.pieces = Vec.filled(36, (none, none))
+    assert board2.game.position.play(53, 45)
+    assert board2.game.position.play(12, 28)
+    assert board2.game.position.play(54, 38)
+    board2.search = .Some(Search.start(board2.game.position, .Easy, std.u64.MAX))
+    board2.generation = 1
+    board2.update_with_search(.Think { generation: 1, ply: 3 }, mut cmds, 0) { mut s, _now =>
+        let _ = s.advance(std.u64.MAX, 4096)
+        true
+    }
+    assert board2.guard_prompt
+    scene.invalidate()
+    press_control(mut scene, mut window, mut board2, 488.0, 538.0)
+    assert !board2.guard_prompt
+    assert !board2.display.blunder_guard
+    assert board2.display.blunder_prompted
+
+    // Clean resignation without any guardable blunder does not prompt.
+    let clean = bot_board(true)
+    assert clean.game.position.play(52, 36)
+    assert clean.game.position.play(12, 28)
+    clean.update(.Choose { command: .More }, mut cmds, 0)
+    clean.update(.Choose { command: .Resign }, mut cmds, 0)
+    clean.update(.Choose { command: .ConfirmResign }, mut cmds, 0)
+    assert clean.game.position.outcome == .Won { side: .Black, reason: .Resignation }
+    assert !clean.guard_prompt
+    assert !clean.display.blunder_prompted
 }

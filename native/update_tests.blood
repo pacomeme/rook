@@ -1,0 +1,166 @@
+namespace rook
+
+priv const SAMPLE_MANIFEST: str = "{\"version\":\"0.5.0\",\"commit\":\"0123456789abcdef0123456789abcdef01234567\",\"notes\":\"Play faster endgames and export annotated PGN.\\n\\n## What changed\\n- **Engine.** Faster endgame search.\",\"assets\":{\"Rook.html\":{\"bytes\":100,\"sha256\":\"aa\"},\"Rook-macos-arm64.dmg\":{\"bytes\":200,\"sha256\":\"bb\"},\"Rook-windows-x64.exe\":{\"bytes\":300,\"sha256\":\"cc\"},\"Rook-linux-x64.AppImage\":{\"bytes\":400,\"sha256\":\"dd\"}}}"
+
+test "semver parsing rejects malformed strings and orders major minor patch" {
+    assert parse_semver("0.4.0") == .Some(SemVer { major: 0, minor: 4, patch: 0 })
+    assert parse_semver("1.12.3") == .Some(SemVer { major: 1, minor: 12, patch: 3 })
+    assert parse_semver("01.0.0").is_none()
+    assert parse_semver("1.2").is_none()
+    assert parse_semver("1.2.3-beta.1").is_none()
+    assert parse_semver("v1.2.3").is_none()
+    assert parse_semver("").is_none()
+
+    let .Some(v040) = parse_semver("0.4.0") else { assert false }
+    let .Some(v041) = parse_semver("0.4.1") else { assert false }
+    let .Some(v050) = parse_semver("0.5.0") else { assert false }
+    let .Some(v100) = parse_semver("1.0.0") else { assert false }
+    assert !semver_newer(v040, v040)
+    assert semver_newer(v041, v040)
+    assert !semver_newer(v040, v041)
+    assert semver_newer(v050, v041)
+    assert semver_newer(v100, v050)
+}
+
+test "manifest parser extracts release info and requires platform asset" {
+    let .Some(mac) = parse_release_manifest(SAMPLE_MANIFEST, .MacOs) else { assert false }
+    assert mac.version == "0.5.0"
+    assert mac.summary == "Play faster endgames and export annotated PGN."
+    assert mac.url == "https://github.com/pacomeme/rook/releases/tag/v0.5.0"
+
+    assert parse_release_manifest(SAMPLE_MANIFEST, .Windows).is_some()
+    assert parse_release_manifest(SAMPLE_MANIFEST, .Linux).is_some()
+
+    // Missing macOS asset must be rejected on macOS while accepted on Linux.
+    let linux_only = "{\"version\":\"0.5.0\",\"notes\":\"Linux fix.\",\"assets\":{\"Rook-linux-x64.deb\":{\"bytes\":10,\"sha256\":\"aa\"}}}"
+    assert parse_release_manifest(linux_only, .MacOs).is_none()
+    assert parse_release_manifest(linux_only, .Linux).is_some()
+
+    // Nested version key inside notes/assets must not shadow top-level validation.
+    let bad_nested = "{\"notes\":\"{\\\"version\\\":\\\"9.9.9\\\"}\",\"assets\":{\"Rook-macos-arm64.dmg\":{\"bytes\":1}}}"
+    assert parse_release_manifest(bad_nested, .MacOs).is_none()
+}
+
+test "update state handles fresh manifest, 304 cache, dismiss and manual recheck" {
+    let st = UpdateState {}
+    assert st.should_auto_check(1000)
+    assert st.begin_check(false)
+    let notice = st.apply_wire("200\n\"etag-5\"\n${SAMPLE_MANIFEST}", "0.4.0", .MacOs, 100000)
+    assert notice.is_empty()
+    assert st.prefs.etag == "\"etag-5\""
+    assert st.prefs.last_checked_s == 100000
+    assert !st.should_auto_check(100000 + 3600)
+    assert st.should_auto_check(100000 + UPDATE_CHECK_INTERVAL_S)
+    let .Some(b) = st.banner() else { assert false }
+    assert b.version == "0.5.0"
+
+    // Dismiss hides banner for 0.5.0 until manual recheck or newer version.
+    st.dismiss()
+    assert st.banner().is_none()
+    assert st.prefs.dismissed == "0.5.0"
+
+    // Manual check receiving 304 restores banner from cached metadata.
+    assert st.begin_check(true)
+    let manual_notice = st.apply_wire("304\n", "0.4.0", .MacOs, 100100)
+    assert manual_notice == "Rook 0.5.0 is available."
+    assert st.banner().is_some()
+
+    // Already on 0.5.0 reports up to date.
+    assert st.begin_check(true)
+    let current_notice = st.apply_wire("200\n\"etag-5\"\n${SAMPLE_MANIFEST}", "0.5.0", .MacOs, 100200)
+    assert current_notice == "Rook 0.5.0 is up to date."
+    assert st.status == .UpToDate
+    assert st.banner().is_none()
+}
+
+test "silent background errors do not disturb play and back off for an hour" {
+    let st = UpdateState {}
+    assert st.begin_check(false)
+    let notice = st.apply_wire("ERR\noffline", "0.4.0", .MacOs, 200000)
+    assert notice.is_empty()
+    assert st.status == .Idle
+    assert !st.should_auto_check(200000 + 60)
+    assert st.should_auto_check(200000 + UPDATE_RETRY_INTERVAL_S)
+
+    // Manual check surfaces the failure clearly.
+    assert st.begin_check(true)
+    let manual = st.apply_wire("ERR\noffline", "0.4.0", .MacOs, 200100)
+    assert manual == "Couldn’t check for updates (offline)."
+    assert st.status == .Failed { message: "offline" }
+}
+
+test "update preferences round-trip cleanly through SaveSlot" {
+    let prefs = UpdatePrefs {
+        automatic: false,
+        last_checked_s: 1735689600,
+        etag: "W/\"abc-123\"",
+        dismissed: "0.5.0",
+        cached_version: "0.5.0",
+        cached_summary: "Play faster endgames.",
+        cached_url: "https://github.com/pacomeme/rook/releases/tag/v0.5.0"
+    }
+    assert UpdatePrefs.decode(prefs.encode()) == prefs
+
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("rook-update-prefs")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let slot = SaveSlot.in_directory(temp.path())
+        assert slot.load_update() == UpdatePrefs {}
+        slot.store_update(prefs)?
+        assert slot.load_update() == prefs
+    }
+}
+
+test "feed URL validation permits HTTPS and optional localhost override only" {
+    assert is_allowed_feed_url(UPDATE_MANIFEST_URL, false)
+    assert !is_allowed_feed_url("http://example.com/manifest.json", true)
+    assert !is_allowed_feed_url("http://127.0.0.1:8080/manifest.json", false)
+    assert is_allowed_feed_url("http://127.0.0.1:8080/manifest.json", true)
+    assert is_allowed_feed_url("http://localhost:9000/manifest.json", true)
+    assert !is_allowed_feed_url("https://example.com/a b", true)
+    assert !is_allowed_feed_url("file:///etc/passwd", true)
+}
+
+priv struct BannerProbe {
+    board: Board
+    pending: Vec<Msg> = []
+}
+
+impl ui.App<Msg> for BannerProbe {
+    fn draw(p: BannerProbe, mut v: ui.View<Msg>) {
+        ui.App.draw(p.board, mut v)
+    }
+
+    fn on(mut p: BannerProbe, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        p.pending.push(msg)
+    }
+}
+
+test "update recommendation banner renders on the board and routes download and dismiss" {
+    let title = title_height()
+    let window = ui.Window.headless(.Dark)
+    let none = ui.ImageId.none()
+    let board = bot_board(true)
+    board.images.pieces = Vec.filled(36, (none, none))
+    board.update.status = .Available {
+        version: "0.5.0",
+        summary: "Play faster endgames.",
+        url: "https://github.com/pacomeme/rook/releases/tag/v0.5.0"
+    }
+    let probe = BannerProbe { board: move board }
+    let scene = ui.Scene.open<Msg>(CAPACITY, WIDTH, HEIGHT + title)
+    let _ = scene.step_outline(probe, mut window, ui.OutlineText {})
+    // Banner is centered (x = 72..504, y = 510..566): Download sits at x ~ 382..464, Dismiss at x ~ 468..496.
+    scene.input(mut probe, .Down { x: 420.0, y: 538.0 + title })
+    scene.input(mut probe, .Up { x: 420.0, y: 538.0 + title })
+    let saw_download = false
+    for m in probe.pending { if m is .Update { action: .OpenDownload } { saw_download = true } }
+    assert saw_download
+    probe.pending.clear()
+
+    scene.input(mut probe, .Down { x: 482.0, y: 538.0 + title })
+    scene.input(mut probe, .Up { x: 482.0, y: 538.0 + title })
+    let saw_dismiss = false
+    for m in probe.pending { if m is .Update { action: .Dismiss } { saw_dismiss = true } }
+    assert saw_dismiss
+}

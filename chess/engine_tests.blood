@@ -404,3 +404,21 @@ test "engine solves mate in 3 with full PV and Search.start_bounded personality"
     assert bal.metrics().1 == 2
     assert tac.score() > bal.score()
 }
+
+test "engine Beginner, Adaptive, and start_styled produce legal replies and adaptive_next updates bounds" {
+    let p = Position.opening()
+    assert p.play(52, 36)
+    for level in [Level.Beginner, .Adaptive] {
+        for style in STYLES {
+            let s = Search.start_styled(p, level, style, 250, std.u64.MAX, 17)
+            engine_finish(mut s, 512)
+            let .Some(m) = s.best() else { assert false; return }
+            assert p.layout.after(m).is_some()
+        }
+    }
+    assert adaptive_next(500, .HumanWin) == 585
+    assert adaptive_next(500, .Draw) == 515
+    assert adaptive_next(500, .RookWin) == 425
+    assert adaptive_next(980, .HumanWin) == 1000
+    assert adaptive_next(30, .RookWin) == 0
+}

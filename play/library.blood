@@ -7,7 +7,20 @@ const LIBRARY_MAX_BYTES: u64 = 300000
 fn Game.record(g: Game) -> str {
     let p = g.position
     let mode = if g.mode == .Local { "L" } else { "C" }
-    let level = match g.level { .Easy => "E", .Normal => "N", .Hard => "H" }
+    let level = match g.level {
+        .Beginner => "B"
+        .Easy => "E"
+        .Normal => "N"
+        .Hard => "H"
+        .Adaptive => "A"
+    }
+    let style_suffix = match g.style {
+        .Balanced => ""
+        .Tactician => ":T"
+        .Positional => ":P"
+        .Greedy => ":G"
+    }
+    let level_field = "$level$style_suffix"
     let human = if g.human == .White { "W" } else { "B" }
     let offer = if p.offered { "O" } else if p.declined { "D" } else { "-" }
     let outcome = match p.outcome {
@@ -23,7 +36,7 @@ fn Game.record(g: Game) -> str {
             .SeventyFive => "DS75", .NoMate => "DN"
         }
     }
-    let out = "R2|${p.root().fen()}|$mode|$level|$human|$offer|$outcome|"
+    let out = "R2|${p.root().fen()}|$mode|$level_field|$human|$offer|$outcome|"
     for i in 0..p.played.len() {
         if i > 0 { out.push(";") }
         let m = p.played[i]
@@ -53,7 +66,24 @@ fn Game.load_record(text: str) -> Option<Game> {
     if parts.len() != 8 || parts[0] != "R2" { return .None }
     let .Some(p) = Position.from_fen(parts[1]) else { return .None }
     let mode: Mode = match parts[2] { "L" => .Local, "C" => .Computer, _ => return .None }
-    let level: Level = match parts[3] { "E" => .Easy, "N" => .Normal, "H" => .Hard, _ => return .None }
+    let level_parts = parts[3].split(":")
+    if level_parts.len() == 0 || level_parts.len() > 2 { return .None }
+    let level: Level = match level_parts[0] {
+        "B" => .Beginner
+        "E" => .Easy
+        "N" => .Normal
+        "H" => .Hard
+        "A" => .Adaptive
+        _ => return .None
+    }
+    let style: Style = if level_parts.len() == 2 {
+        match level_parts[1] {
+            "T" => .Tactician
+            "P" => .Positional
+            "G" => .Greedy
+            _ => return .None
+        }
+    } else { .Balanced }
     let human: Side = match parts[4] { "W" => .White, "B" => .Black, _ => return .None }
     if !parts[7].is_empty() {
         let moves = parts[7].split(";")
@@ -118,7 +148,7 @@ fn Game.load_record(text: str) -> Option<Game> {
         }
     }
     if p.outcome != target { return .None }
-    let g = Game { position: move p, mode, level, human }
+    let g = Game { position: move p, mode, level, style, human }
     if g.record() != text { return .None }
     .Some(g)
 }

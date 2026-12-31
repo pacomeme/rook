@@ -30,6 +30,17 @@ priv fn Panel.web_name(panel: Panel) -> str {
     }
 }
 
+priv fn captured_letters(counts: [u8; 5], black_pieces: bool) -> str {
+    let glyphs: [str; 5] = if black_pieces { ["q", "r", "b", "n", "p"] } else { ["Q", "R", "B", "N", "P"] }
+    let out = ""
+    for i in 0..5 {
+        for _ in 0..counts[i].to_u64() {
+            out.push(glyphs[i])
+        }
+    }
+    out
+}
+
 priv fn Game.snapshot(g: Game) -> std.bytes.Bytes {
     let p = g.position
     let w = std.json.Writer.with_capacity(1024)
@@ -57,6 +68,8 @@ priv fn Game.snapshot(g: Game) -> std.bytes.Bytes {
     w.field_bool("bot", g.bot_turn())
     w.field_str("level", if g.mode == .Local { "Local" } else { g.level.label() })
     w.field_str("difficulty", g.level.label())
+    w.field_str("style", g.style.label())
+    w.field_u64("adaptive", g.adaptive)
     w.field_str("human", if g.mode == .Computer && g.human == .Black { "black" } else { "white" })
     w.field_bool("undo", g.can_undo())
     w.field_array("legal") { mut legal =>
@@ -80,6 +93,11 @@ priv fn Game.snapshot(g: Game) -> std.bytes.Bytes {
         w.field_u64("promotion", target)
     } else { w.field_null("promotion") }
     w.field("material", material_imbalance(p.layout))
+    let (cap_white, cap_black) = captured_pieces(p.layout)
+    w.field_object("captured") { mut cap =>
+        cap.field_str("white", captured_letters(cap_white, true))
+        cap.field_str("black", captured_letters(cap_black, false))
+    }
     w.field_u64("quiet", p.quiet)
     let key = p.layout.identity()
     let hash = p.layout.zobrist()
@@ -200,7 +218,19 @@ priv fn write_advice(mut w: std.json.Writer, a: Advice) {
     } else { w.field_null("promotion") }
     w.field_str("title", a.title)
     w.field_str("detail", a.detail)
+    w.field_str("nudge", a.nudge)
     w.field_str("kind", a.kind.web_name())
+    w.field_array("line") { mut line =>
+        for lm in a.line {
+            line.begin_object()
+            line.field_u64("from", lm.origin)
+            line.field_u64("to", lm.target)
+            if lm.promotion is .Some(lp) {
+                line.field_str("promotion", lp.kind().letter())
+            } else { line.field_null("promotion") }
+            line.end_object()
+        }
+    }
     w.field_array("focal") { mut focal =>
         for sq in a.focal {
             if sq is .Some(s) { focal.u64(s) }
@@ -348,6 +378,65 @@ pub fn rook_check_retry(
     bytes.len().to_u32()
 }
 
+@export("rook_set_adaptive")
+pub fn rook_set_adaptive(handle: u64, rating: u32) -> u32 {
+    std.hot.with_box_mut<WebGame, u32>(handle) { mut s =>
+        s.game.adaptive = std.num.min(rating.to_u64(), ADAPTIVE_MAX)
+        s.game.adaptive.to_u32()
+    }
+}
+
+@export("rook_check_blunder")
+pub fn rook_check_blunder(
+    handle: u64,
+    origin: u32,
+    target: u32,
+    letter: u32,
+    mut out: [u8],
+) -> u32 {
+    let bytes = std.hot.with_box<WebGame, std.bytes.Bytes>(handle) { s =>
+        let raw_o = origin.to_u64()
+        let raw_t = target.to_u64()
+        let resolved_t: u64 = if s.game.position.castle_target(raw_o, raw_t) is .Some(dest) { dest } else { raw_t }
+        let warn: Option<BlunderWarning> = if decode_web_move(s.game.position, raw_o, resolved_t, letter) is .Some(m) {
+            s.game.position.check_blunder(m)
+        } else { .None }
+        let .Some(bw) = move warn else {
+            let empty = std.bytes.Bytes.new()
+            empty.push_str("null")
+            return empty
+        }
+        let w = std.json.Writer.with_capacity(256)
+        w.begin_object()
+        w.field_str("title", bw.title)
+        w.field_str("detail", bw.detail)
+        w.field_u64("from", bw.move_played.origin)
+        w.field_u64("to", bw.move_played.target)
+        if bw.move_played.promotion is .Some(promotion) {
+            w.field_str("promotion", promotion.kind().letter())
+        } else { w.field_null("promotion") }
+        if bw.refutation is .Some(r) {
+            w.field_object("refutation") { mut ref_obj =>
+                ref_obj.field_u64("from", r.origin)
+                ref_obj.field_u64("to", r.target)
+            }
+        } else {
+            w.field_null("refutation")
+        }
+        w.end_object()
+        w.finish_bytes()
+    }
+    if bytes.len() <= out.len() { let _ = std.slice.copy_from(mut out, bytes) }
+    bytes.len().to_u32()
+}
+
+@export("rook_has_guardable_blunder")
+pub fn rook_has_guardable_blunder(handle: u64) -> bool {
+    std.hot.with_box<WebGame, bool>(handle) { s =>
+        s.game.mode == .Computer && s.game.position.has_guardable_blunder(s.game.human)
+    }
+}
+
 @export("rook_action")
 pub fn rook_action(handle: u64, kind: u32, ply: u32) -> bool {
     std.hot.with_box_mut<WebGame, bool>(handle) { mut s =>
@@ -373,16 +462,17 @@ priv fn WebGame.command(mut s: WebGame, c: Command) {
 
 priv fn WebGame.place(mut s: WebGame, origin: u64, target: u64, letter: u32) -> bool {
     if s.game.panel != .Closed || s.game.bot_turn() || !s.game.position.owns(origin) { return false }
+    let resolved: u64 = if s.game.position.castle_target(origin, target) is .Some(dest) { dest } else { target }
     let promotion: Option<Promotion> = .None
     if letter != 0 {
-        if !s.game.position.layout.promotes(origin, target) { return false }
+        if !s.game.position.layout.promotes(origin, resolved) { return false }
         for choice in PROMOTIONS {
             if choice.kind().letter().byte(0).to_u32() == letter { promotion = .Some(choice) }
         }
         if promotion.is_none() { return false }
     }
     let ply = s.game.position.ply
-    s.game.place(origin, target, .None)
+    s.game.place(origin, resolved, .None)
     if s.game.panel is .Promotion { .. } {
         if promotion is .Some(kind) { s.command(.Promote { kind }) }
         return true
@@ -442,9 +532,9 @@ pub fn rook_undo(handle: u64) -> bool {
 priv fn WebGame.step(mut s: WebGame, now_ms: f64) -> u32 {
     if !s.game.bot_turn() || s.game.panel != .Closed { return 0 }
     if s.search.is_none() {
-        let (_, duration) = s.game.level.limits()
+        let (_, duration) = s.game.level.limits_for(s.game.adaptive)
         s.deadline_ms = now_ms + duration.to_f64() / 1000000.0
-        s.search = .Some(Search.start_varied(s.game.position, s.game.level, std.perf.now_ns(), (now_ms * 1000.0).to_u64()))
+        s.search = .Some(Search.start_styled(s.game.position, s.game.level, s.game.style, s.game.adaptive, std.perf.now_ns(), (now_ms * 1000.0).to_u64()))
     }
     let pending = s.search.take()
     let .Some(search) = move pending else { return 0 }

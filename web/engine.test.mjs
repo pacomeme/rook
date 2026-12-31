@@ -75,7 +75,7 @@ test('each suggested opening plays the advertised move on a fresh board', async 
 test('launch, rejected moves, interrupted reply and restart', async t => {
   const game = await opening(t);
   const start = game.state();
-  assert.equal(start.level, 'Normal');
+  assert.equal(start.level, 'Adaptive');
   assert.equal(start.status, 'Your move');
   assert.equal(start.legal.length, 20);
   for (const move of [[52, 28], [12, 28], [52, -1], [52, 64], [52, 36, 'q']]) {
@@ -92,7 +92,7 @@ test('launch, rejected moves, interrupted reply and restart', async t => {
   assert.deepEqual(game.state(), start);
 });
 
-for (const level of ['Easy', 'Normal', 'Hard']) {
+for (const level of ['Beginner', 'Easy', 'Normal', 'Hard', 'Adaptive']) {
   test(`${level}: play a legal reply once and undo the pair`, async t => {
     const game = await opening(t, `Computer · ${level}`);
     const before = game.state();
@@ -251,28 +251,34 @@ test('the Rook shortcut can recover the difficulty from a saved local game', asy
 });
 
 test('play options list all modes and seats, and random always confirms replacing an active game', async t => {
-  for (const opponent of ['Two players', 'Computer · Normal']) {
+  for (const opponent of ['Two players', 'Computer · Adaptive']) {
     const game = await opening(t, opponent);
     assert.ok(game.command('Options'));
     assert.deepEqual(game.state().choices, [
-      'Two players', 'Computer · Easy', 'Computer · Normal', 'Computer · Hard',
+      'Two players', 'Computer · Adaptive', 'Computer · Beginner', 'Computer · Easy',
+      'Computer · Normal', 'Computer · Hard',
+      'Style · Balanced', 'Style · Tactician', 'Style · Positional', 'Style · Greedy',
       'Play as White…', 'Random side…', 'Play as Black…', 'New game',
     ]);
-    assert.ok(game.choose(4));
-    assert.equal(game.state().level, 'Normal');
+    assert.ok(game.choose(10));
+    assert.equal(game.state().level, 'Adaptive');
     assert.equal(game.state().human, 'white');
     assert.ok(game.move(52, 36));
     assert.ok(game.command('Options'));
-    assert.ok(game.choose(5));
+    assert.ok(game.choose(7)); // Style · Tactician preserves position
+    assert.equal(game.state().style, 'Tactician');
+    assert.equal(game.state().moves.length, 1);
+    assert.ok(game.command('Options'));
+    assert.ok(game.choose(11));
     assert.equal(game.state().panel, 'ConfirmMode');
     assert.equal(game.state().moves.length, 1);
     assert.ok(game.choose(0));
     assert.equal(game.state().moves.length, 1);
     assert.ok(game.command('Options'));
-    assert.ok(game.choose(5));
+    assert.ok(game.choose(11));
     assert.ok(game.choose(1));
     const fresh = game.state();
-    assert.equal(fresh.level, 'Normal');
+    assert.equal(fresh.level, 'Adaptive');
     assert.ok(['white', 'black'].includes(fresh.human));
     assert.equal(fresh.moves.length, 0);
     assert.equal(fresh.bot, fresh.human === 'black');
@@ -467,4 +473,49 @@ test('browser draw scenarios match python-chess', async t => {
       assert.equal(after.over, true, `${name}: missing final outcome`);
     });
   }
+});
+
+test('king-on-rook castling, captured pieces, adaptive rating, and blunder guard work via Wasm', async t => {
+  const game = await opening(t, 'Two players');
+  assert.ok(game.importFen('r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1'));
+  // King e1 (60) onto rook h1 (63) castles kingside.
+  assert.ok(game.move(60, 63));
+  assert.equal(game.state().moves.at(-1), '1. O-O');
+  // Black king e8 (4) onto rook a8 (0) castles queenside.
+  assert.ok(game.move(4, 0));
+  assert.equal(game.state().moves.at(-1), '1... O-O-O');
+
+  // Captured pieces snapshot after 1. e4 d5 2. exd5
+  const cap = await opening(t, 'Two players');
+  assert.deepEqual(cap.state().captured, { white: '', black: '' });
+  assert.ok(cap.move(52, 36));
+  assert.ok(cap.move(11, 27));
+  assert.ok(cap.move(36, 27));
+  assert.deepEqual(cap.state().captured, { white: 'p', black: '' });
+
+  // Adaptive rating clamps to [0, 1000]
+  assert.equal(cap.setAdaptive(750), 750);
+  assert.equal(cap.state().adaptive, 750);
+  assert.equal(cap.setAdaptive(2000), 1000);
+
+  // Blunder guard flags Fool's Mate and hanging pieces without committing the move.
+  const guard = await opening(t, 'Two players');
+  assert.ok(guard.move(53, 45)); // f3
+  assert.ok(guard.move(12, 28)); // e5
+  const warn = guard.checkBlunder(54, 38); // g4?
+  assert.ok(warn);
+  assert.equal(warn.title, 'Checkmate threat');
+  assert.deepEqual(warn.refutation, { from: 3, to: 39 });
+  assert.equal(guard.state().moves.length, 2, 'checkBlunder must not mutate position');
+  assert.equal(guard.checkBlunder(52, 36), null);
+
+  // hasGuardableBlunder reports whether the human blundered in a computer game.
+  const blundered = await opening(t, 'Computer · Easy');
+  assert.equal(blundered.hasGuardableBlunder(), false);
+  assert.ok(blundered.importPgn('1. f3 e5 2. g4 Qh4# 0-1'));
+  // Imported PGN loads as local mode; switching to computer via record preserves moves.
+  assert.equal(blundered.hasGuardableBlunder(), false);
+  const compRec = blundered.record().replace('|L|', '|C|');
+  assert.ok(blundered.loadRecord(compRec));
+  assert.equal(blundered.hasGuardableBlunder(), true);
 });

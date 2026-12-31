@@ -8,9 +8,11 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow } {
         let words = input.trim_end().split(" ")
         if words.len() < 3 { return 1 }
         let level: rook.Level = match words[0] {
+            "beginner" => .Beginner
             "easy" => .Easy
             "normal" => .Normal
             "hard" => .Hard
+            "adaptive" => .Adaptive
             _ => return 1
         }
         let seed = std.num.parse_u64(words[1])?

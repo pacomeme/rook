@@ -144,9 +144,11 @@ priv fn handle_setoption(words: Vec<str>, mut level: rook.Level, mut seed: u64, 
     let val = std.text.ascii_lower_str(words[vi + 1])
     if name == "level" {
         match val {
+            "beginner" => level = .Beginner
             "easy" => level = .Easy
             "normal" => level = .Normal
             "hard" => level = .Hard
+            "adaptive" => level = .Adaptive
             _ => {}
         }
     } else if name == "seed" {

@@ -64,6 +64,46 @@ test "illegal and outside drops retain targets, Escape cancels even on late rele
     assert g.position.ply == 0
 }
 
+test "king-on-rook castling works via click, drag, and keyboard while illegal rook clicks still select the rook" {
+    let grid = Grid.fit(576.0, 576.0, 1.0)
+    // Click king e1 (60) then rook h1 (63) -> O-O
+    let .Some(p1) = Position.from_fen("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1") else { assert false; return }
+    let g1 = Game { position: move p1 }
+    g1.input(.Down, grid, grid.center(60), 0.0)
+    g1.input(.Up, grid, grid.center(60), 0.0)
+    assert g1.selected() == .Some(60)
+    g1.input(.Down, grid, grid.center(63), 0.1)
+    g1.input(.Up, grid, grid.center(63), 0.1)
+    assert g1.position.notation() == "1. O-O"
+
+    // Drag king e8 (4) onto rook a8 (0) -> O-O-O
+    g1.input(.Down, grid, grid.center(4), 0.2)
+    g1.input(.Drag, grid, grid.center(0), 0.25)
+    g1.input(.Up, grid, grid.center(0), 0.3)
+    assert g1.position.notation() == "1... O-O-O"
+
+    // Keyboard: select White king e1 (60), move focus to rook a1 (56), confirm -> O-O-O
+    let .Some(p2) = Position.from_fen("4k3/8/8/8/8/8/8/R3K2R w KQ - 0 1") else { assert false; return }
+    let g2 = Game { position: move p2 }
+    g2.focus = .Some(60)
+    g2.input(.Confirm, grid, Point { x: 0.0, y: 0.0 }, 0.0)
+    assert g2.selected() == .Some(60)
+    for _ in 0..4 { g2.input(.Left, grid, Point { x: 0.0, y: 0.0 }, 0.0) }
+    assert g2.focus == .Some(56)
+    g2.input(.Confirm, grid, Point { x: 0.0, y: 0.0 }, 0.1)
+    assert g2.position.notation() == "1. O-O-O"
+
+    // When castling is illegal (no rights), clicking rook selects the rook instead.
+    let .Some(p3) = Position.from_fen("4k3/8/8/8/8/8/8/R3K2R w - - 0 1") else { assert false; return }
+    let g3 = Game { position: move p3 }
+    g3.input(.Down, grid, grid.center(60), 0.0)
+    g3.input(.Up, grid, grid.center(60), 0.0)
+    g3.input(.Down, grid, grid.center(63), 0.1)
+    g3.input(.Up, grid, grid.center(63), 0.1)
+    assert g3.position.ply == 0
+    assert g3.selected() == .Some(63)
+}
+
 test "keyboard starts at the moving pawn and respects reduced motion" {
     let grid = Grid.fit(352.0, 400.0, 2.0)
     let g = Game.opening()

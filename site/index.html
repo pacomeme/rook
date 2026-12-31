@@ -60,6 +60,11 @@
         <button class="tool" data-action="new">New game</button>
         <button class="tool primary" data-action="rematch">Rematch</button>
       </div>
+      <div class="rail" id="guard-prompt" hidden>
+        <div role="status"><strong>Try Blunder guard?</strong><span>Warns before a move hangs a piece or allows mate.</span></div>
+        <button class="tool primary" id="enable-guard" type="button">Turn on</button>
+        <button class="tool" id="dismiss-guard" type="button" aria-label="Not now">×</button>
+      </div>
       <div class="rail" id="review" role="group" aria-label="Review game" hidden>
         <div id="opening-banner" class="opening-banner" hidden><span id="review-opening" hidden></span></div>
         <ol id="ribbon" aria-label="Move timeline"></ol>
@@ -72,6 +77,7 @@
               <polygon id="spark-fill" fill="#bcbfb9" fill-opacity=".22" points=""/>
               <polyline id="spark-line" fill="none" stroke="#bcbfb9" stroke-opacity=".45" stroke-width="1.2" points=""/>
             </svg>
+            <div id="scan-progress" aria-hidden="true" hidden></div>
             <input id="scrub" type="range" min="0" step="1" aria-label="Review position">
             <div id="moment-pips" aria-label="Key moments"></div>
           </div>
@@ -80,13 +86,21 @@
         </div>
         <strong id="line-name"></strong>
         <output id="progress" for="scrub"></output>
+        <button class="tool" id="review-moments" data-action="turning" hidden>Moments</button>
         <button class="tool" data-action="main">Main line</button>
         <button class="tool" data-action="practice">Play Rook</button>
         <button class="tool primary" data-action="return" aria-label="Return to game">Return<span> to game</span></button>
       </div>
       <div class="rail" id="advice" hidden>
         <div role="status"><strong></strong><span></span></div>
-        <button class="tool" id="show-idea" data-action="reveal" hidden>Show idea</button>
+        <button class="tool" id="prev-moment" data-action="prev-moment" aria-label="Previous key moment" title="Previous key moment" hidden>‹</button>
+        <button class="tool" id="preview-line" data-action="preview-line" hidden>Preview</button>
+        <button class="tool primary" id="show-move" data-action="reveal-hint" hidden>Show move</button>
+        <button class="tool primary" id="play-hint" data-action="play-hint" hidden>Play move</button>
+        <button class="tool primary" id="show-idea" data-action="reveal" hidden>Show idea</button>
+        <button class="tool" id="next-moment" data-action="next-moment" hidden>Next ›</button>
+        <button class="tool primary" id="take-back" data-action="dismiss" hidden>Take back</button>
+        <button class="tool" id="play-anyway" data-action="play-anyway" hidden>Play anyway</button>
         <button class="tool" data-action="return" aria-label="Return to game">Return</button>
         <button class="tool" data-action="dismiss" aria-label="Dismiss tip">×</button>
       </div>
@@ -119,7 +133,7 @@
     </form>
     <h2 id="help-title">How to play</h2>
     <p>You start as White. Drag a piece or select it and then its destination. Try moving the pawn on e2 to e4.</p>
-    <p>Open <strong>Play options</strong> (shown as Rook · Normal at the start) to choose a side or select <strong>Two players</strong>. While playing Rook, you can change difficulty at any time without losing your position. Use <strong>Hint</strong> to see a suggested move on the board. You can still play any legal move.</p>
+    <p>Open <strong>Play options</strong> (shown as Rook · Adaptive at the start) to choose a side, style or <strong>Two players</strong>. While playing Rook, you can change difficulty or style at any time without losing your position. Use <strong>Hint</strong> to see a suggested move on the board. You can still play any legal move.</p>
     <p>Select the last move to open the timeline. Drag the slider, step through with ← and →, try a different move or play against Rook. <strong>Return to game</strong> restores the original position.</p>
     <p>The chart estimates White’s chances. Select a marker to revisit a key moment. When <strong>Explore</strong> appears after a game, try a move yourself or choose <strong>Show idea</strong> for the answer.</p>
     <h3>Keyboard</h3>

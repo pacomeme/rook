@@ -4,43 +4,158 @@ namespace rook
 // the same snapped square centres as hit testing, even on a flipped board.
 fn coaching_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
     block(mut v, "strip", 0.0, 0.0, w, STRIP, solid(mut v, b.preview().set.palette().strip))
-    let right_x = w - 44.0
-    study_button(mut v, "dismiss", right_x, 8.0, 32.0, "×", .Dismiss, 0, false, "Dismiss tip")
-    if b.review.is_some() {
-        let wide = w >= 460.0
-        let size: f64 = if wide { 116.0 } else { 66.0 }
-        right_x -= size + 4.0
-        study_button(mut v, "return", right_x, 8.0, size, if wide { "Return to game" } else { "Return" },
-            .Return, 0, false, "Return to game")
+    let previewing = b.preview_layout.is_some()
+    let can_preview = previewing || b.preview_source_moves().len() >= 2
+    if b.blunder is .Some(bw) {
+        let play_w: f64 = if w >= 420.0 { 94.0 } else { 80.0 }
+        let back_w: f64 = if w >= 420.0 { 84.0 } else { 74.0 }
+        let right_x = w - 10.0
+        right_x -= play_w
+        study_button(mut v, "play-anyway", right_x, 8.0, play_w, "Play anyway", .PlayAnyway, 0, false, "Play move anyway")
+        right_x -= back_w + 4.0
+        study_button(mut v, "takeback", right_x, 8.0, back_w, "Take back", .Dismiss, 0, true, "Take back move")
+        if can_preview {
+            let prev_w: f64 = if w >= 440.0 { 66.0 } else { 54.0 }
+            right_x -= prev_w + 4.0
+            let prev_cap = if previewing { "Stop" } else { "Preview" }
+            study_button(mut v, "preview", right_x, 8.0, prev_w, prev_cap, .PreviewLine, 0, false,
+                if previewing { "Stop preview" } else { "Preview tactical line" })
+        }
+        label(mut v, "idea", 16.0, 14.0, bw.title, text_style(mut v, 15.0, ui.FACE_SEMIBOLD, 0xFF9792), true)
+        let body = if previewing && !b.preview_label.is_empty() { b.preview_label.clone() } else { bw.detail.clone() }
+        v.stack("explanation", at(16.0, 42.0)) { mut v =>
+            v.text_box("message", body, .Fixed { pt: (w - 32.0).to_f32() }, .Hug,
+                text_style(mut v, 13.0, ui.FACE_MEDIUM, LABEL))
+            v.describe_live_polite()
+        }
+        return
     }
+    let wide = w >= 460.0
+    let right_x = w - 42.0
+    study_button(mut v, "dismiss", right_x, 8.0, 32.0, "×", .Dismiss, 0, false, "Dismiss tip")
+    let total_moments = b.story_count()
+    let has_story = b.review.is_some() && total_moments > 1 && b.story_index.is_some()
+    let story_idx = b.story_index ?? 0
+    let has_next = has_story && story_idx + 1 < total_moments
+    let has_prev = has_story && story_idx > 0
+
     let title = ""
     let detail = ""
     let title_color = ACCENT
-    let show_idea = false
     if b.retry_hidden && b.retry_moment is .Some(rm) {
         let p = b.line().position
         let number = if rm.ply < p.scoresheet.len() { p.scoresheet[rm.ply].split(".")[0] } else { "${rm.ply / 2 + 1}" }
-        title = if w < 380.0 { "Explore $number" } else { "Explore move $number" }
+        title = if has_story {
+            if wide { "Moment ${story_idx + 1}/$total_moments · Move $number" }
+            else { "${story_idx + 1}/$total_moments · Move $number" }
+        } else if w < 380.0 { "Explore $number" } else { "Explore move $number" }
         detail = if b.retry_feedback is .Some(rf) { rf.detail.clone() } else { "Try a stronger move on the board, or reveal the idea." }
         if b.retry_feedback.is_some() { title_color = 0xFF9792 }
-        show_idea = true
+        if b.review.is_some() {
+            let ret_w: f64 = if wide && !has_story { 114.0 } else { 58.0 }
+            right_x -= ret_w + 4.0
+            study_button(mut v, "return", right_x, 8.0, ret_w, if wide && !has_story { "Return to game" } else { "Return" },
+                .Return, 0, false, "Return to game")
+        }
+        let idea_w: f64 = if wide { 84.0 } else { 72.0 }
+        right_x -= idea_w + 4.0
+        study_button(mut v, "reveal", right_x, 8.0, idea_w, "Show idea", .RevealIdea, 0, true, "Show idea")
+        if has_story {
+            if has_next {
+                right_x -= 28.0 + 4.0
+                study_button(mut v, "next-moment", right_x, 8.0, 28.0, "›", .NextMoment, 0, false, "Next key moment")
+            }
+            if has_prev {
+                right_x -= 28.0 + 4.0
+                study_button(mut v, "prev-moment", right_x, 8.0, 28.0, "‹", .PrevMoment, 0, false, "Previous key moment")
+            }
+        }
     } else if b.retry_feedback is .Some(rf) {
-        title = rf.title.clone()
+        let solved = b.story_solved_count()
+        title = if has_story && rf.accepted {
+            if solved >= total_moments { "All $total_moments moments explored" }
+            else { "${rf.title}  ·  ${story_idx + 1}/$total_moments" }
+        } else { rf.title.clone() }
         detail = rf.detail.clone()
         title_color = if rf.accepted { ACCENT } else { 0xFF9792 }
+        if has_next {
+            let next_w: f64 = if wide { 102.0 } else { 66.0 }
+            right_x -= next_w + 4.0
+            study_button(mut v, "next-moment", right_x, 8.0, next_w, if wide { "Next moment ›" } else { "Next ›" },
+                .NextMoment, 0, true, "Next key moment")
+            if wide {
+                right_x -= 64.0 + 4.0
+                study_button(mut v, "return", right_x, 8.0, 64.0, "Return", .Return, 0, false, "Return to game")
+            }
+        } else if b.review.is_some() {
+            let done_w: f64 = if wide { 114.0 } else { 64.0 }
+            right_x -= done_w + 4.0
+            study_button(mut v, "return", right_x, 8.0, done_w, if has_story { "Done" } else if wide { "Return to game" } else { "Return" },
+                .Return, 0, has_story, "Return to game")
+        }
+        if can_preview {
+            let prev_w: f64 = if wide { 68.0 } else { 56.0 }
+            right_x -= prev_w + 4.0
+            study_button(mut v, "preview", right_x, 8.0, prev_w, if previewing { "Stop" } else { "Preview" },
+                .PreviewLine, 0, false, if previewing { "Stop preview" } else { "Preview tactical line" })
+        }
     } else if b.advice is .Some(a) {
-        title = if b.analyzing && a.kind == .TurningPoint && w >= 400.0 { "Turning point  ·  ${a.title}" } else { a.title.clone() }
-        detail = a.detail.clone()
+        let is_hint_nudge = !b.analyzing && b.hint_nudged
+        if is_hint_nudge {
+            title = a.title.clone()
+            detail = if !a.nudge.is_empty() { a.nudge.clone() } else { "Look closely at the highlighted piece." }
+            let show_w: f64 = if wide { 92.0 } else { 82.0 }
+            right_x -= show_w + 4.0
+            study_button(mut v, "reveal-hint", right_x, 8.0, show_w, "Show move", .RevealHint, 0, true, "Reveal suggested move")
+        } else {
+            title = if has_story {
+                "${story_idx + 1}/$total_moments · ${a.title}"
+            } else if b.analyzing && a.kind == .TurningPoint && w >= 400.0 {
+                "Turning point  ·  ${a.title}"
+            } else { a.title.clone() }
+            detail = a.detail.clone()
+            if has_next {
+                let next_w: f64 = if wide { 102.0 } else { 66.0 }
+                right_x -= next_w + 4.0
+                study_button(mut v, "next-moment", right_x, 8.0, next_w, if wide { "Next moment ›" } else { "Next ›" },
+                    .NextMoment, 0, true, "Next key moment")
+                if wide {
+                    right_x -= 64.0 + 4.0
+                    study_button(mut v, "return", right_x, 8.0, 64.0, "Return", .Return, 0, false, "Return to game")
+                }
+            } else if b.review.is_some() {
+                let ret_w: f64 = if wide { 114.0 } else { 64.0 }
+                right_x -= ret_w + 4.0
+                study_button(mut v, "return", right_x, 8.0, ret_w, if has_story { "Done" } else if wide { "Return to game" } else { "Return" },
+                    .Return, 0, has_story, "Return to game")
+            } else if !b.analyzing && !b.game.bot_turn() && b.game.position.outcome == .Playing {
+                let play_w: f64 = if wide { 86.0 } else { 76.0 }
+                right_x -= play_w + 4.0
+                study_button(mut v, "play-hint", right_x, 8.0, play_w, "Play move", .PlayHint, 0, true, "Play suggested move")
+            }
+            if has_prev {
+                right_x -= 28.0 + 4.0
+                study_button(mut v, "prev-moment", right_x, 8.0, 28.0, "‹", .PrevMoment, 0, false, "Previous key moment")
+            }
+            if can_preview {
+                let prev_w: f64 = if wide { 68.0 } else { 54.0 }
+                right_x -= prev_w + 4.0
+                study_button(mut v, "preview", right_x, 8.0, prev_w, if previewing { "Stop" } else { "Preview" },
+                    .PreviewLine, 0, false, if previewing { "Stop preview" } else { "Preview tactical line" })
+            }
+        }
     } else {
         return
     }
-    label(mut v, "idea", 16.0, 14.0, title, text_style(mut v, 15.0, ui.FACE_SEMIBOLD, title_color), true)
-    if show_idea {
-        let idea_w: f64 = if w >= 460.0 { 86.0 } else { 76.0 }
-        study_button(mut v, "reveal", right_x - idea_w - 6.0, 8.0, idea_w, "Show idea", .RevealIdea, 0, true, "Show idea")
+    let title_w = std.num.max(64.0, right_x - 22.0)
+    v.stack("idea", at(16.0, 14.0)) { mut v =>
+        v.text_box("label", title, .Fixed { pt: title_w.to_f32() }, .Hug,
+            text_style(mut v, 14.5, ui.FACE_SEMIBOLD, title_color))
+        v.describe_live_polite()
     }
+    let body = if previewing && !b.preview_label.is_empty() { b.preview_label.clone() } else { detail }
     v.stack("explanation", at(16.0, 42.0)) { mut v =>
-        v.text_box("message", detail, .Fixed { pt: (w - 32.0).to_f32() }, .Hug,
+        v.text_box("message", body, .Fixed { pt: (w - 32.0).to_f32() }, .Hug,
             text_style(mut v, 13.0, ui.FACE_MEDIUM, LABEL))
         v.describe_live_polite()
     }

@@ -34,7 +34,7 @@ fn Board.load(mut window: ui.Window, reduced: bool) -> Option<Board> needs { ui.
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, Preferences, Platform, Feedback, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+    provide { ui.WindowHost, Preferences, Platform, Feedback, Updater, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
         Platform.prepare()
         let window = open_board_window(Platform.light())
         if !window.is_open() { return 2 }
@@ -44,6 +44,7 @@ pub fn main() -> u8 {
         let .Some(board) = Board.load(mut window, Preferences.reduce_motion()) else { return 3 }
         if SaveSlot.for_user() is .Some(slot) { board.load_save(move slot) }
         board.launch(std.os.args())
+        board.init_updates(host)
         if board.game.bot_turn() && !window.post_event(ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_ESCAPE, 0) {
             board.notice = "Press Escape to start the computer’s turn."
         }

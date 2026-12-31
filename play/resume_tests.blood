@@ -155,9 +155,18 @@ test "resume rejects malformed, truncated, oversize, and corrupted records" {
     assert Game.restore(huge.view_of()).is_none()
     assert Game.restore(resume_fixture(0, []).view_of()).is_none()
     assert Game.restore(resume_fixture(65535, []).view_of()).is_none()
-    let invalid_fields: [(u64, u8); 8] = [(4, 2), (5, 2), (6, 3), (7, 1), (7, 2), (8, 3), (8, 1), (8, 2)]
+    let invalid_fields: [(u64, u8); 8] = [(4, 2), (5, 2), (6, 5), (7, 1), (7, 2), (8, 3), (8, 1), (8, 2)]
     for (at, value) in invalid_fields {
         assert Game.restore(resume_replace_byte(data, at, value).view_of()).is_none()
+    }
+    // Beginner (3) and Adaptive (4) round-trip cleanly.
+    for level in [Level.Beginner, .Adaptive] {
+        let g = Game.computer_opening()
+        g.level = level
+        assert g.position.play(52, 36)
+        let .Some(saved) = g.save() else { assert false }
+        let .Some(restored) = Game.restore(saved.view_of()) else { assert false }
+        assert restored.level == level
     }
 }
 

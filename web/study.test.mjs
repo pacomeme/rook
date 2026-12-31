@@ -12,10 +12,16 @@ test('coach arrows identify a playable move in the exact position shown', async 
   const { game, study } = await tab(t);
   const hint = game.advice(false);
   assert.ok(game.state().legal.some(([a, b]) => a === hint.from && b === hint.to));
+  assert.equal(typeof hint.nudge, 'string');
+  assert.ok(hint.nudge.length > 0);
+  assert.ok(Array.isArray(hint.line) && hint.line.length >= 1);
+  assert.deepEqual([hint.line[0].from, hint.line[0].to], [hint.from, hint.to]);
   assert.ok(game.importPgn(mate));
   const result = game.record();
   const tactic = game.advice(true);
   assert.deepEqual([tactic.ply, tactic.from, tactic.to], [3, 3, 39]);
+  assert.ok(tactic.nudge.length > 0);
+  assert.ok(Array.isArray(tactic.line) && tactic.line.length >= 1);
   assert.ok(study.seek(tactic.ply));
   assert.ok(game.move(tactic.from, tactic.to));
   assert.ok(game.state().over);
@@ -199,11 +205,11 @@ test('launch migrates a 0.2.0 save once and skips damaged and completed games', 
   const store = storage(t);
   const { game } = await tab(t);
   assert.ok(game.importPgn('1. e4 c5 2. Nf3 *'));
-  // Two-player game saved by the published v0.2.0 Rook.html.
+  // Two-player game saved by the published v0.2.0 Rook.html (which defaulted to Normal).
   store.setItem('rook.game', '123/3:Uk9PSwEAAQAAAwA0JAAKGgA+LQCW7Pyb');
   const migrated = await tab(t);
   assert.ok(migrated.history.resume());
-  assert.equal(migrated.game.record(), game.record());
+  assert.equal(migrated.game.record(), game.record().replace('|L|A|', '|L|N|'));
   assert.equal(migrated.history.entries().length, 1);
   const finished = await tab(t);
   assert.ok(finished.game.importPgn(mate));

@@ -27,17 +27,17 @@ test "play options work by keyboard and mode changes confirm over active play" {
     g.command(.More)
     g.input(.Confirm, grid, point, 0.0)
     assert g.panel == .Options
-    for _ in 0..3 { g.input(.Right, grid, point, 0.0) }
+    for _ in 0..5 { g.input(.Right, grid, point, 0.0) }
     g.input(.Confirm, grid, point, 0.0)
-    assert g.panel == .ConfirmMode { mode: .Computer, level: .Hard, human: .White }
+    assert g.panel == .ConfirmMode { mode: .Computer, level: .Hard, style: .Balanced, human: .White }
     g.input(.Cancel, grid, point, 0.0)
     g.command(.ConfirmMode)
     assert g.mode == .Local
-    assert g.level == .Normal
+    assert g.level == .Adaptive
     assert g.position.notation() == "1. e4"
 
     g.command(.Options)
-    for action in [Action.Right, .Right, .Right, .Confirm, .Right, .Confirm] {
+    for action in [Action.Right, .Right, .Right, .Right, .Right, .Confirm, .Right, .Confirm] {
         g.input(action, grid, point, 0.0)
     }
     assert g.mode == .Computer
@@ -46,7 +46,7 @@ test "play options work by keyboard and mode changes confirm over active play" {
     assert g.panel == .Closed
     assert g.position.play(52, 36)
     g.command(.Options)
-    assert g.cursor == 3
+    assert g.cursor == 5
     g.input(.UpArrow, grid, point, 0.0)
     g.input(.Confirm, grid, point, 0.0)
     assert g.level == .Normal
@@ -70,16 +70,22 @@ test "play options expose every seat and preserve the game for difficulty change
         g.mode = mode
         g.command(.Options)
         let choices = g.choices()
-        assert choices.len() == 8
+        assert choices.len() == 14
         assert choices[0] == .ChooseLocal
-        assert choices[1] == .ChooseComputer { level: .Easy }
-        assert choices[2] == .ChooseComputer { level: .Normal }
-        assert choices[3] == .ChooseComputer { level: .Hard }
-        assert choices[4] == .ChooseSide { side: .White }
-        assert choices[5] == .ChooseRandom
-        assert choices[6] == .ChooseSide { side: .Black }
-        assert choices[7] == .New
-        assert choices[5].title(g.position) == "Random side…"
+        assert choices[1] == .ChooseComputer { level: .Adaptive }
+        assert choices[2] == .ChooseComputer { level: .Beginner }
+        assert choices[3] == .ChooseComputer { level: .Easy }
+        assert choices[4] == .ChooseComputer { level: .Normal }
+        assert choices[5] == .ChooseComputer { level: .Hard }
+        assert choices[6] == .ChooseStyle { style: .Balanced }
+        assert choices[7] == .ChooseStyle { style: .Tactician }
+        assert choices[8] == .ChooseStyle { style: .Positional }
+        assert choices[9] == .ChooseStyle { style: .Greedy }
+        assert choices[10] == .ChooseSide { side: .White }
+        assert choices[11] == .ChooseRandom
+        assert choices[12] == .ChooseSide { side: .Black }
+        assert choices[13] == .New
+        assert choices[11].title(g.position) == "Random side…"
         g.command(.Cancel)
     }
     g.mode = .Local
@@ -92,6 +98,10 @@ test "play options expose every seat and preserve the game for difficulty change
     g.command(.ChooseComputer { level: .Hard })
     assert g.position.notation() == "1. e4"
     assert g.level == .Hard
+    g.command(.Options)
+    g.command(.ChooseStyle { style: .Tactician })
+    assert g.position.notation() == "1. e4"
+    assert g.style == .Tactician
 }
 
 test "random side starts a new computer game and confirms even for the same side" {
@@ -128,7 +138,7 @@ test "keyboard random side uses the supplied side" {
     let grid = Grid.fit(352.0, 400.0, 2.0)
     let point = grid.center(0)
     g.command(.Options)
-    for _ in 0..5 { g.input(.Right, grid, point, 0.0) }
+    for _ in 0..11 { g.input(.Right, grid, point, 0.0) }
     g.input(.Confirm, grid, point, 0.0, .Black)
     assert g.mode == .Computer
     assert g.human == .Black

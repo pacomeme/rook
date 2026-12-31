@@ -80,7 +80,7 @@ function wood(context, frequency) {
 function contacts() {
   let context
   const buffers = new Map()
-  return ({ castle, victim }, check, delay) => {
+  return ({ castle, victim, promotion }, check, delay, outcome = null) => {
     if (!window.AudioContext || document.hidden) return
     try {
       context ??= new window.AudioContext()
@@ -100,7 +100,17 @@ function contacts() {
         source.connect(gain).connect(context.destination)
         source.start(at + offset)
       }
-      if (castle) {
+      if (outcome === 'win') {
+        tap(0, 300, 0.58)
+        tap(0.075, 445, 0.52)
+        tap(0.145, 525, 0.44)
+      } else if (outcome === 'draw') {
+        tap(0, 325, 0.42)
+        tap(0.085, 300, 0.38)
+      } else if (promotion) {
+        tap(0, 370, 0.50)
+        tap(0.048, 485, 0.58)
+      } else if (castle) {
         tap(0, check ? 345 : 310, 0.62)
         tap(0.065, 375, 0.48)
       } else if (victim !== null) {
@@ -190,7 +200,11 @@ export function createBoard(root, play) {
       const source = guideSuggestion.querySelector('rect')
       source.setAttribute('x', 100 * file(a) + 3)
       source.setAttribute('y', 100 * row(a) + 3)
-      setArrow(guideSuggestion, move.from, move.to)
+      const showArrow = !move.nudgeOnly
+      for (const part of guideSuggestion.querySelectorAll('.casing, .shaft, .head')) {
+        part.toggleAttribute('hidden', !showArrow)
+      }
+      if (showArrow) setArrow(guideSuggestion, move.from, move.to)
     }
 
     guideFocal.replaceChildren()
@@ -219,6 +233,21 @@ export function createBoard(root, play) {
   const playable = () => state && !state.bot && !state.over && state.panel === 'Closed'
   const owns = i => state.cells[i] !== '' && color(state.cells[i]) === state.turn
   const legal = i => selected !== null && state.legal.some(([a, b]) => a === selected && b === i)
+  function castleTarget(from, to) {
+    if (from === null || to === null || from === to || row(from) !== row(to)) return null
+    const a = state.cells[from]
+    const b = state.cells[to]
+    if (!a || !b || color(a) !== state.turn || color(b) !== state.turn) return null
+    if (a.toUpperCase() !== 'K' || b.toUpperCase() !== 'R') return null
+    const dest = to > from ? from + 2 : from - 2
+    return state.legal.some(([orig, dst]) => orig === from && dst === dest) ? dest : null
+  }
+  const resolveTarget = i => {
+    if (i === null || selected === null) return null
+    const castle = castleTarget(selected, i)
+    if (castle !== null) return castle
+    return legal(i) ? i : null
+  }
 
   function focus() {
     cellAt(cursor).focus({ preventScroll: true })
@@ -374,7 +403,8 @@ export function createBoard(root, play) {
       const drop = move.promotion ? null : dropOffset
       const delay = drop || options.animate
         ? animateMove(move, before, sets[options.set], drop) : 0
-      if (options.sounds) contact(move, state.check, delay)
+      const outcome = state.over ? (state.status.startsWith('Draw') ? 'draw' : 'win') : null
+      if (options.sounds) contact(move, state.check, delay, outcome)
     }
     if (state.panel !== 'Promotion') {
       clearPromotionGuard()
@@ -389,8 +419,9 @@ export function createBoard(root, play) {
   }
 
   function activate(i) {
-    if (legal(i)) {
-      commit(i, false)
+    const dest = resolveTarget(i)
+    if (dest !== null) {
+      commit(dest, false)
     } else if (owns(i)) {
       selected = selected === i ? null : i
       markSelection()
@@ -439,11 +470,17 @@ export function createBoard(root, play) {
     if (!playable()) return
     aim(i)
     const toggle = selected === i
-    if (owns(i)) {
+    const castle = castleTarget(selected, i)
+    if (castle !== null) {
+      // Clicking own rook while king is selected completes castling.
+    } else if (owns(i)) {
       selected = i
       markSelection()
     } else if (!legal(i)) return
-    held = { id: event.pointerId, i, toggle, x: event.clientX, y: event.clientY, img: null }
+    held = {
+      id: event.pointerId, i, toggle, x: event.clientX, y: event.clientY,
+      img: null, touch: event.pointerType === 'touch',
+    }
     root.setPointerCapture(held.id)
     window.addEventListener('blur', cancel)
   })
@@ -452,17 +489,19 @@ export function createBoard(root, play) {
     if (!held || event.pointerId !== held.id || held.i !== selected) return
     const { clientX: x, clientY: y } = event
     if (!held.img) {
-      const threshold = event.pointerType === 'touch' ? 6 : 3
+      const threshold = held.touch ? 6 : 3
       if (Math.hypot(x - held.x, y - held.y) < threshold) return
       held.img = cellAt(selected).querySelector('img')
       root.classList.add('dragging')
       root.classList.toggle('lifted', !!document.querySelector('#strip.animate'))
     }
     const box = cellAt(selected).getBoundingClientRect()
+    const liftY = held.touch ? box.height * 0.75 : 0
     const dx = x - box.left - box.width / 2
-    const dy = y - box.top - box.height / 2 + (row(orient(selected)) === 7 ? box.height / 24 : 0)
-    const target = hints ? hit(document.elementFromPoint(x, y)) : null
-    const drop = target !== null && legal(target) ? cellAt(target) : null
+    const dy = y - liftY - box.top - box.height / 2 + (row(orient(selected)) === 7 ? box.height / 24 : 0)
+    const target = hints ? hit(document.elementFromPoint(x, y - liftY)) : null
+    const resolved = target !== null ? resolveTarget(target) : null
+    const drop = resolved !== null ? cellAt(resolved) : null
     if (held.drop !== drop) {
       held.drop?.classList.remove('drop')
       drop?.classList.add('drop')
@@ -488,19 +527,21 @@ export function createBoard(root, play) {
 
   root.addEventListener('pointerup', event => {
     if (!held || event.pointerId !== held.id) return
-    const { i, toggle, img } = held
+    const { i, toggle, img, touch } = held
     const lifted = root.classList.contains('lifted')
+    const liftY = img && touch && selected !== null ? cellAt(selected).getBoundingClientRect().height * 0.75 : 0
     // Native hit testing shares the grid's pixel-rounded edges, even in capture.
-    const to = hit(document.elementFromPoint(event.clientX, event.clientY))
+    const rawTo = hit(document.elementFromPoint(event.clientX, event.clientY - liftY))
     endHold()
-    if (!img && i !== to) return
+    if (!img && i !== rawTo) return
     if (!img && toggle) return cancel()
-    if (!legal(to)) return
+    const to = resolveTarget(rawTo)
+    if (to === null) return
     if (img && lifted) {
       const box = cellAt(to).getBoundingClientRect()
       dropOffset = {
         x: ((event.clientX - box.left) / box.width - 0.5) * 72 / 64 * 100,
-        y: ((event.clientY - box.top) / box.height - 0.5 + (row(orient(to)) === 7 ? 1 / 24 : 0)) * 72 / 64 * 100,
+        y: ((event.clientY - liftY - box.top) / box.height - 0.5 + (row(orient(to)) === 7 ? 1 / 24 : 0)) * 72 / 64 * 100,
       }
     }
     commit(to, Boolean(img))
