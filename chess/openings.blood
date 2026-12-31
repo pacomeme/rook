@@ -1,0 +1,371 @@
+namespace rook
+
+// Curated 48-bit Zobrist ECO opening taxonomy and weighted style-tagged opening book.
+priv const STANDARD_START_FEN: str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+
+struct OpeningInfo {
+    eco: str
+    name: str
+    ply: u64
+}
+
+const ECO_ENTRIES: [u64; 278] = [
+    0x00259cd63c3900c5u64, 0x00f8fff17adf0102u64, 0x0160213c4c010074u64, 0x01eedac76f9b00e9u64,
+    0x020320f664d00099u64, 0x02e7fda16c0e0057u64, 0x076c76061c3d008fu64, 0x09c387acc51d0034u64,
+    0x0c22670e93d5006au64, 0x0c3a6bb2f34d00d3u64, 0x0ca01778a70300b6u64, 0x0e5681d4bafe0050u64,
+    0x0ebc3df8778200a7u64, 0x0eecde87b94c0103u64, 0x11634d947ff8004du64, 0x117ba99ac6d60096u64,
+    0x17cad9e7cf8b0040u64, 0x1a36d953271700b4u64, 0x1a55f98da04b00ebu64, 0x1bec378ce6a60077u64,
+    0x1f09d069272900cfu64, 0x1f33c065d778006du64, 0x1f617bcdf69d0003u64, 0x1ff450f8ce620062u64,
+    0x21faf2386d0d010au64, 0x22a597f53a4300feu64, 0x23f6a7aa8a8e00ecu64, 0x245d4411931b0093u64,
+    0x2504dc2dd880009cu64, 0x25ac14ee82860082u64, 0x25f4456cbc9400e1u64, 0x282abc5a40d900c9u64,
+    0x28bbc6fed2230084u64, 0x295ec7ef2a6f0112u64, 0x2a153b507092007du64, 0x2a17b01f3e230085u64,
+    0x2ad855ee1bfc00e8u64, 0x2aeb9165c23e00b5u64, 0x2aedff172d890113u64, 0x2ee3351df7900078u64,
+    0x3109e315599600e4u64, 0x330c40b0e662002fu64, 0x33459a86c39b0100u64, 0x35e6a38d353c00c0u64,
+    0x37500e02fa8300e0u64, 0x37f1e0d6cb900047u64, 0x39c5370d0233000du64, 0x3a28dbbbd116001bu64,
+    0x3b5ef9c83b43005du64, 0x3c0e44f030b500d4u64, 0x3f2e4ef0ac0a003bu64, 0x3f8cf2ead17100b2u64,
+    0x42268c34e033007bu64, 0x42894ba54b000022u64, 0x43091408c08c00f4u64, 0x451e0fe1c1b7005fu64,
+    0x455d11a9552400b1u64, 0x45610f08c10e0021u64, 0x45851bb370cd0032u64, 0x45ccc18555340030u64,
+    0x467af5b09d4e00cau64, 0x46a5e1e625fa0060u64, 0x470687d1cf1f00d1u64, 0x47485ada7b7d0011u64,
+    0x486fb367c15a004bu64, 0x49bf85d16edb005bu64, 0x4a34e4678800003du64, 0x4a8a7181918700dfu64,
+    0x4af9826ac2fd0013u64, 0x4b6626271334004eu64, 0x4b7ff0729efb003fu64, 0x4cb2944a7f600063u64,
+    0x4d096471c51800cdu64, 0x4ecd208cb4c400f1u64, 0x4ee790647bb200ddu64, 0x5061a378f94e003eu64,
+    0x5121c61ed6d300a5u64, 0x513bc29c9e9e010cu64, 0x515bc77ad3ed00dcu64, 0x51ee23eff30c0033u64,
+    0x5312733f8299002bu64, 0x536ee6f27cc700e2u64, 0x53c126a5f2e00026u64, 0x557f732c37670028u64,
+    0x558d2c5f9ef90087u64, 0x55cc325598bc0073u64, 0x5738292cd0f70039u64, 0x575925bce5f700eau64,
+    0x57f6098405f5000fu64, 0x5875353e429f00d7u64, 0x58ab497284060007u64, 0x58b956a5972600a3u64,
+    0x599718af2cb500a6u64, 0x5a40cdee6df10105u64, 0x5a61ddb66aa800e7u64, 0x5bdd4cf63d9400afu64,
+    0x5cde8a418ba60081u64, 0x5dfaf94ac68000adu64, 0x5f8c4b58250c0058u64, 0x61779c43e1f9008cu64,
+    0x624e8398568d010fu64, 0x63d102578d4c0070u64, 0x6418cab399140098u64, 0x64c581b8501600a1u64,
+    0x651a7da60bcc0092u64, 0x665f4ffdc9220071u64, 0x67216b23a3620018u64, 0x67a053d932df002eu64,
+    0x6830e53979c70108u64, 0x685d7e50c06c000bu64, 0x69d6150565d200c7u64, 0x6a067f65cb7600beu64,
+    0x6a09fbaa74800031u64, 0x6b1acef34fc3009bu64, 0x6c53262230110083u64, 0x6ddf089283af00c2u64,
+    0x6e6b9e80214300b0u64, 0x6e759803372e009eu64, 0x6e84e27f283c0088u64, 0x7187d3694d2900ccu64,
+    0x751ca41f62380044u64, 0x76fd0042179a0072u64, 0x77785e0b897200bfu64, 0x7852d9cc2ee20049u64,
+    0x785b573ce7e10069u64, 0x7912bcaa017f009fu64, 0x79763d373efb0042u64, 0x7a13ce2d83720054u64,
+    0x7a4b9964871700d6u64, 0x7a69cf49864c001eu64, 0x7ba49dad314b009au64, 0x7c36b6d90dd40068u64,
+    0x7c7946868c510035u64, 0x7d587dd8b00c010eu64, 0x7e042eac6c79001cu64, 0x7e629cc928e300a9u64,
+    0x7e851656fdc4002au64, 0x7ecbcb5d49a6009du64, 0x7f29e6cc278c00dau64, 0x8128f953d9710017u64,
+    0x81467dc94d7700edu64, 0x817ab6379ce9004au64, 0x82607bc7541e0055u64, 0x82c515e50a540094u64,
+    0x831a6126b8dc006eu64, 0x8340d39d3abb00fcu64, 0x8499a46a72620041u64, 0x854518b63344001au64,
+    0x858aef75f5fb008du64, 0x8673570ab0f30106u64, 0x86a8f400e0610095u64, 0x8786b05fbb3400e3u64,
+    0x8819325d7d270090u64, 0x8a9ceac8690e00e6u64, 0x8c312ffb1beb0064u64, 0x8e1998b2799d0101u64,
+    0x8e547b6d2b5e008au64, 0x908114a3af780061u64, 0x93f17cb7ecdf00d3u64, 0x947c2574809900f6u64,
+    0x94d431a4cdaf0075u64, 0x958e30062d240038u64, 0x9616a75e9ee90097u64, 0x9a482c279a3c00ffu64,
+    0x9b37cd93b69500f0u64, 0x9bc99dd93c000037u64, 0x9cf378f73a0800d3u64, 0x9d49807f23a5007cu64,
+    0x9e5b4bbc54f1007eu64, 0x9e69b682d18900b3u64, 0xa491e138ccba00f8u64, 0xa4b6f3bac5ae0048u64,
+    0xa8aab65013c500d2u64, 0xaae25786e622010bu64, 0xac3c16ecfc07006bu64, 0xacd9c15a989100efu64,
+    0xaec2f410460400fbu64, 0xaf9536d9ac32000cu64, 0xafb27f07b7c500b7u64, 0xb0f9b6b1b06b00bau64,
+    0xb14e141410e40107u64, 0xb16ab0c14719006cu64, 0xb30dbade46170110u64, 0xb377b6293944006fu64,
+    0xb4795c259f19004cu64, 0xb5b6079c426a00eeu64, 0xb699c1ebb60900bbu64, 0xb6a04602aa750104u64,
+    0xb6ce2cd7c58900cbu64, 0xb78ff464b1dd003au64, 0xb81b5e1139b100f5u64, 0xba1146abd2b900e5u64,
+    0xba5c04d898aa00f7u64, 0xbf2b6587d2ba000eu64, 0xc02d55f167e600f2u64, 0xc3d092cb09200002u64,
+    0xc50cafe098fa00a0u64, 0xc530d02bd542005au64, 0xc5b6a4cb62a00109u64, 0xc765386abfb50005u64,
+    0xc7aa31f4f44f005eu64, 0xc840e496c7d900bdu64, 0xc86e64f76048005cu64, 0xc92c76074cae00f3u64,
+    0xc9e59316f7180079u64, 0xca0817970bab00deu64, 0xcadd41d989a3008bu64, 0xcafe608f98520001u64,
+    0xcb88609cae3a007fu64, 0xccdbd2d2dec00066u64, 0xce2534eaec9e00dbu64, 0xd055179db04900f9u64,
+    0xd07b4e652aeb0045u64, 0xd09e8764338400b9u64, 0xd0c5e948b6bb00a4u64, 0xd1c11bd81a2a00c1u64,
+    0xd24058e082450020u64, 0xd28fbd11a79a00acu64, 0xd2a1ca22aecc008eu64, 0xd428983d706d00ceu64,
+    0xd67fb91f8422001fu64, 0xd7007165238500d8u64, 0xd81666ea5c100065u64, 0xd858bbe1e872002du64,
+    0xd8834ddf64ef0010u64, 0xd8d9831b79cf0024u64, 0xd8f2b3587a8f00d9u64, 0xdb7181dcc57300a8u64,
+    0xdba796c62695002cu64, 0xdf5ee71eea660089u64, 0xe17add3c530a0016u64, 0xe2043297df2500c6u64,
+    0xe2325fa8de650080u64, 0xe270dec8e8610012u64, 0xe2e223827e810111u64, 0xe454e6125eb60027u64,
+    0xe5733b3eaa6c00c4u64, 0xe65fbe4d34500086u64, 0xe6a3515e04c800c8u64, 0xe7562b3814af0014u64,
+    0xe78d3169f61700d5u64, 0xe799cec931700046u64, 0xe7b1cfb7d81c0023u64, 0xe81251d78afe004fu64,
+    0xe8542f78c2780015u64, 0xe88fd9464ee50025u64, 0xe8d5178253c50029u64, 0xe989e997bb660052u64,
+    0xe9b1c1530e5400aau64, 0xea66b70da3d50067u64, 0xea6f39fd6ad60091u64, 0xeb70f46180020051u64,
+    0xed71e08177340076u64, 0xed72da883eb60008u64, 0xeeb32cda10e5000au64, 0xef0c60751b1c003cu64,
+    0xef15b62096d3010du64, 0xf117d89249f900abu64, 0xf1be8f0628bc00a2u64, 0xf5165cae17ac0000u64,
+    0xf51c8b12e756001du64, 0xf7279d974ff80043u64, 0xf7338e58e6ba0036u64, 0xf818848a67630056u64,
+    0xf86b44dc2d4d00d0u64, 0xfa2328b97d7b0004u64, 0xfc4d1bb0364b00bcu64, 0xfc879dc356c50019u64,
+    0xfcea9187e62e007au64, 0xfd65b05238ef00aeu64, 0xfdd522ffedc100c3u64, 0xfe096fd3de8a0053u64,
+    0xfe0d7f846e6d0009u64, 0xfe7aaf8594a40006u64, 0xfec1a3cfc4b000fdu64, 0xff421101fac400fau64,
+    0xff748a27acf100b8u64, 0xff923aba4ade0059u64
+]
+
+priv const ECO_OFFSETS: [u16; 277] = [
+    0u16, 22u16, 39u16, 76u16, 96u16, 113u16, 136u16, 153u16, 169u16, 197u16, 225u16, 257u16,
+    286u16, 303u16, 335u16, 369u16, 384u16, 421u16, 436u16, 459u16, 500u16, 534u16, 552u16, 598u16,
+    635u16, 675u16, 709u16, 737u16, 770u16, 807u16, 844u16, 877u16, 910u16, 947u16, 983u16, 1015u16,
+    1058u16, 1089u16, 1127u16, 1158u16, 1202u16, 1239u16, 1259u16, 1276u16, 1308u16, 1342u16, 1363u16, 1380u16,
+    1400u16, 1415u16, 1446u16, 1471u16, 1489u16, 1517u16, 1538u16, 1555u16, 1570u16, 1595u16, 1611u16, 1645u16,
+    1672u16, 1688u16, 1716u16, 1749u16, 1776u16, 1803u16, 1830u16, 1867u16, 1886u16, 1903u16, 1925u16, 1948u16,
+    1981u16, 2011u16, 2032u16, 2065u16, 2096u16, 2125u16, 2142u16, 2169u16, 2184u16, 2211u16, 2237u16, 2269u16,
+    2289u16, 2321u16, 2352u16, 2383u16, 2407u16, 2439u16, 2465u16, 2488u16, 2518u16, 2541u16, 2574u16, 2593u16,
+    2625u16, 2664u16, 2691u16, 2720u16, 2747u16, 2777u16, 2796u16, 2826u16, 2851u16, 2883u16, 2914u16, 2945u16,
+    2970u16, 3007u16, 3031u16, 3060u16, 3091u16, 3110u16, 3144u16, 3169u16, 3199u16, 3226u16, 3253u16, 3288u16,
+    3321u16, 3348u16, 3376u16, 3411u16, 3441u16, 3465u16, 3499u16, 3516u16, 3543u16, 3569u16, 3596u16, 3622u16,
+    3646u16, 3675u16, 3703u16, 3730u16, 3760u16, 3785u16, 3815u16, 3841u16, 3867u16, 3879u16, 3893u16, 3909u16,
+    3928u16, 3963u16, 3977u16, 4001u16, 4026u16, 4042u16, 4058u16, 4083u16, 4123u16, 4148u16, 4181u16, 4212u16,
+    4245u16, 4274u16, 4298u16, 4316u16, 4333u16, 4352u16, 4379u16, 4398u16, 4428u16, 4454u16, 4488u16, 4505u16,
+    4524u16, 4540u16, 4554u16, 4579u16, 4602u16, 4626u16, 4646u16, 4669u16, 4702u16, 4726u16, 4754u16, 4769u16,
+    4803u16, 4837u16, 4866u16, 4890u16, 4914u16, 4943u16, 4972u16, 4994u16, 5028u16, 5065u16, 5096u16, 5108u16,
+    5135u16, 5163u16, 5193u16, 5225u16, 5248u16, 5276u16, 5304u16, 5336u16, 5364u16, 5392u16, 5410u16, 5430u16,
+    5457u16, 5486u16, 5514u16, 5541u16, 5570u16, 5590u16, 5615u16, 5640u16, 5656u16, 5671u16, 5700u16, 5715u16,
+    5732u16, 5767u16, 5800u16, 5835u16, 5857u16, 5872u16, 5895u16, 5920u16, 5950u16, 5982u16, 6008u16, 6045u16,
+    6072u16, 6098u16, 6127u16, 6151u16, 6177u16, 6198u16, 6221u16, 6245u16, 6266u16, 6286u16, 6316u16, 6346u16,
+    6366u16, 6395u16, 6420u16, 6444u16, 6466u16, 6492u16, 6518u16, 6541u16, 6560u16, 6589u16, 6616u16, 6651u16,
+    6678u16, 6696u16, 6720u16, 6746u16, 6768u16, 6793u16, 6821u16, 6850u16, 6873u16, 6897u16, 6923u16, 6949u16,
+    6982u16, 7009u16, 7034u16, 7058u16, 7082u16, 7110u16, 7134u16, 7161u16, 7187u16, 7222u16, 7247u16, 7274u16,
+    7305u16
+]
+
+priv const ECO_TEXT: str = "A00Anderssen's OpeningA00Polish OpeningA00Polish Opening: Outflank VariationA00Saragossa OpeningA00Mieses OpeningA00Van't Kruijs OpeningA00Barnes OpeningA00Grob's AttackA00King's Fianchetto OpeningA01Nimzowitsch-Larsen AttackA01Nimzowitsch-Larsen: ClassicalA01Nimzowitsch-Larsen: ModernA02Bird's OpeningA02Bird's Opening: From's GambitA03Bird's Opening: Dutch VariationA04Reti OpeningA05Reti Opening: King's Indian AttackA06Reti OpeningA07King's Indian AttackA08King's Indian Attack: French VariationA09Reti Opening: Advance VariationA10English OpeningA11English Opening: Caro-Kann Defensive SystemA13English Opening: Agincourt DefenseA15English Opening: Anglo-Indian DefenseA16English Opening: Anglo-GrunfeldA17English Opening: HedgehogA18English Opening: Mikenas-CarlsA20English Opening: Reversed SicilianA21English Opening: Reversed SicilianA22English Opening: Bremen SystemA23English Opening: Bremen, KeresA25English Opening: Sicilian ReversedA26English Opening: Botvinnik SystemA28English Opening: Four KnightsA29English Opening: Four Knights FianchettoA30English Opening: SymmetricalA31English Opening: Symmetrical BenoniA34English Opening: SymmetricalA35English Opening: Symmetrical Four KnightsA36English Opening: Ultra-SymmetricalA40Queen's Pawn GameA40Englund GambitA41Queen's Pawn: Wade-TartakowerA42Modern Defense: Averbakh SystemA43Old Benoni DefenseA45Indian DefenseA45Trompowsky AttackA46Torre AttackA48London System: King's IndianA50Indian Defense: NormalA51Budapest GambitA52Budapest Gambit: AcceptedA53Old Indian DefenseA56Benoni DefenseA57Benko GambitA58Benko Gambit: AcceptedA60Modern BenoniA65Modern Benoni: Modern Main LineA70Modern Benoni: ClassicalA80Dutch DefenseA81Dutch Defense: FianchettoA82Dutch Defense: Staunton GambitA85Dutch Defense: ClassicalA87Dutch Defense: LeningradA90Dutch Defense: StonewallA96Dutch Defense: Classical Main LineB00King's Pawn GameB00Owen's DefenseB00Nimzowitsch DefenseB01Scandinavian DefenseB01Scandinavian: Modern VariationB01Scandinavian: Mieses-KotrocB02Alekhine's DefenseB03Alekhine's Defense: Four PawnsB03Alekhine's Defense: ExchangeB04Alekhine's Defense: ModernB06Modern DefenseB06Modern Defense: RobatschB07Pirc DefenseB07Pirc Defense: Lion's JawB08Pirc Defense: ClassicalB09Pirc Defense: Austrian AttackB10Caro-Kann DefenseB11Caro-Kann: Two Knights AttackB12Caro-Kann: Advance VariationB12Caro-Kann: Fantasy VariationB12Caro-Kann: TartakowerB13Caro-Kann: Exchange VariationB14Caro-Kann: Panov AttackB15Caro-Kann: Main LineB17Caro-Kann: Karpov VariationB18Caro-Kann: ClassicalB19Caro-Kann: Classical Main LineB20Sicilian DefenseB20Sicilian Defense: Wing GambitB21Sicilian Defense: Smith-Morra GambitB22Sicilian Defense: AlapinB22Sicilian: Alapin Main LineB23Sicilian Defense: ClosedB23Sicilian: Grand Prix AttackB27Sicilian DefenseB30Sicilian Defense: RossolimoB32Sicilian Defense: OpenB32Sicilian Defense: KalashnikovB33Sicilian Defense: SveshnikovB35Sicilian: Accelerated DragonB36Sicilian: Maroczy BindB40Sicilian Defense: French VariationB42Sicilian Defense: KanB44Sicilian Defense: TaimanovB46Sicilian: Taimanov Main LineB50Sicilian DefenseB52Sicilian: Canal-Sokolsky AttackB54Sicilian Defense: OpenB56Sicilian Defense: ClassicalB60Sicilian: Richter-RauzerB70Sicilian Defense: DragonB76Sicilian: Dragon Yugoslav AttackB80Sicilian Defense: ScheveningenB80Sicilian: English AttackB90Sicilian Defense: NajdorfB90Sicilian: Najdorf English AttackB92Sicilian: Najdorf OpocenskyB96Sicilian: Najdorf Bg5B97Sicilian: Najdorf Poisoned PawnC00French DefenseC01French Defense: ExchangeC02French Defense: AdvanceC03French Defense: TarraschC06French: Tarrasch ClosedC07French: Tarrasch OpenC10French Defense: RubinsteinC11French Defense: ClassicalC11French Defense: SteinitzC12French Defense: MacCutcheonC13French: Classical BurnC14French: Classical Main LineC15French Defense: WinawerC18French: Winawer AdvanceC20Open GameC21Center GameC21Danish GambitC23Bishop's OpeningC24Bishop's Opening: Berlin DefenseC25Vienna GameC26Vienna Game: FalkbeerC28Vienna Game: Main LineC29Vienna GambitC30King's GambitC30King's Gambit DeclinedC31King's Gambit: Falkbeer CountergambitC33King's Gambit AcceptedC33King's Gambit: Bishop's GambitC34King's Gambit: King's KnightC36King's Gambit: Abbazia DefenseC39King's Gambit: KieseritzkyC40King's Knight OpeningC40Elephant GambitC40Latvian GambitC41Philidor DefenseC41Philidor Defense: HanhamC42Petrov's DefenseC42Petrov's Defense: ClassicalC42Petrov: Stafford GambitC43Petrov's Defense: Modern AttackC44Scotch OpeningC44Ponziani OpeningC44Scotch GambitC45Scotch GameC45Scotch Game: ClassicalC45Scotch Game: SchmidtC46Three Knights OpeningC47Four Knights GameC47Four Knights: ScotchC47Four Knights: Halloween GambitC48Four Knights: SpanishC49Four Knights: SymmetricalC50Italian GameC50Italian Game: Hungarian DefenseC50Italian Game: Giuoco PianissimoC51Italian Game: Evans GambitC51Evans Gambit DeclinedC52Evans Gambit AcceptedC53Italian Game: Giuoco PianoC54Giuoco Piano: Greco AttackC55Two Knights DefenseC57Two Knights: Fried Liver AttackC57Two Knights: Traxler CounterattackC58Two Knights: Polerio DefenseC60Ruy LopezC60Ruy Lopez: Cozio DefenseC61Ruy Lopez: Bird's DefenseC62Ruy Lopez: Steinitz DefenseC63Ruy Lopez: Schliemann DefenseC64Ruy Lopez: ClassicalC65Ruy Lopez: Berlin DefenseC67Ruy Lopez: Berlin EndgameC68Ruy Lopez: Exchange VariationC70Ruy Lopez: Morphy DefenseC78Ruy Lopez: Morphy DefenseC80Ruy Lopez: OpenC84Ruy Lopez: ClosedC88Ruy Lopez: Anti-MarshallC89Ruy Lopez: Marshall AttackC92Ruy Lopez: Closed ZaitsevC94Ruy Lopez: Closed BreyerC97Ruy Lopez: Closed ChigorinD00Queen's Pawn GameD00Blackmar-Diemer GambitD01Richter-Veresov AttackD02London SystemD03Torre AttackD04Queen's Pawn: Colle SystemD05Colle SystemD06Queen's GambitD06Queen's Gambit: Marshall DefenseD06Queen's Gambit: Baltic DefenseD07Queen's Gambit: Chigorin DefenseD08Albin CountergambitD10Slav DefenseD11Slav Defense: ModernD13Slav Defense: ExchangeD15Slav Defense: Three KnightsD17Slav Defense: Czech VariationD20Queen's Gambit AcceptedD26Queen's Gambit Accepted: ClassicalD27QGA: Classical Main LineD30Queen's Gambit DeclinedD31QGD: Semi-Slav AcceleratedD32QGD: Tarrasch DefenseD35QGD: Exchange VariationD37QGD: Three KnightsD38QGD: Ragozin DefenseD39QGD: Vienna VariationD40QGD: Semi-TarraschD43Semi-Slav DefenseD43Semi-Slav: Moscow VariationD44Semi-Slav: Botvinnik SystemD45Semi-Slav: StoltzD47Semi-Slav: Meran VariationD52QGD: Cambridge SpringsD53QGD: Orthodox DefenseD56QGD: Lasker DefenseD58QGD: Tartakower DefenseD60QGD: Orthodox Main LineD70Neo-Grunfeld DefenseD80Grunfeld DefenseD85Grunfeld Defense: ExchangeD94Grunfeld Defense: ClosedD97Grunfeld Defense: Russian SystemE00Indian Defense: SeirawanE01Catalan OpeningE04Catalan Opening: OpenE06Catalan Opening: ClosedE11Bogo-Indian DefenseE12Queen's Indian DefenseE12Queen's Indian: PetrosianE15Queen's Indian: FianchettoE20Nimzo-Indian DefenseE24Nimzo-Indian: SamischE30Nimzo-Indian: LeningradE32Nimzo-Indian: ClassicalE41Nimzo-Indian: Hubner VariationE46Nimzo-Indian: RubinsteinE54Nimzo-Indian: GligoricE60King's Indian DefenseE61King's Indian DefenseE62King's Indian: FianchettoE70King's Indian DefenseE71King's Indian: MakogonovE73King's Indian: AverbakhE76King's Indian: Four Pawns AttackE80King's Indian: SamischE90King's Indian: ClassicalE97King's Indian: Mar del Plata"
+
+const BOOK_KEYS: [u64; 273] = [
+    0x0290c09260ba0003u64, 0x02e7fda16c0e0064u64, 0x03acb2a07df400e2u64, 0x04703d760e6b0121u64,
+    0x076c76061c3d0142u64, 0x0bfa7002d5180181u64, 0x0c22670e93d501a2u64, 0x0c3a6bb2f34d01e3u64,
+    0x0c60491980480243u64, 0x0e5681d4bafe02a3u64, 0x0ec7fe846e890301u64, 0x0eecde87b94c0325u64,
+    0x10026f86e61a03c1u64, 0x11351fd1c59703e1u64, 0x11634d947ff80401u64, 0x117ba99ac6d60421u64,
+    0x118ec4b17ecd0442u64, 0x11f5f9d9b9760481u64, 0x1316e94ce01504a1u64, 0x1a36d953271704c1u64,
+    0x1b44235cab9004e1u64, 0x1bec378ce6a60504u64, 0x1d1a5ca9e1400582u64, 0x1d5baabfc45105c1u64,
+    0x1f33c065d77805e3u64, 0x1fe3c048e0cf0641u64, 0x1ff450f8ce620661u64, 0x21faf2386d0d0683u64,
+    0x22a597f53a4306e1u64, 0x23f6a7aa8a8e0702u64, 0x243d7f30f58e0742u64, 0x25da51aecd2b0783u64,
+    0x25f4456cbc9407e3u64, 0x282abc5a40d90841u64, 0x295ec7ef2a6f0862u64, 0x296e405db38108a1u64,
+    0x2a17b01f3e2308c2u64, 0x2ad855ee1bfc0904u64, 0x2aeb9165c23e0982u64, 0x2bfad63aee7d09c2u64,
+    0x2d38979c49480a01u64, 0x2e7a51fad4160a24u64, 0x3109e31559960aa2u64, 0x33459a86c39b0ae3u64,
+    0x334e4c66abeb0b42u64, 0x356402f0b3a30b83u64, 0x3612a56068960be3u64, 0x370b01d36f8c0c42u64,
+    0x37f1e0d6cb900c82u64, 0x381029d6a3dd0cc2u64, 0x3a1230d967ce0d02u64, 0x3a48127214cb0d41u64,
+    0x3d19c0eb921c0d61u64, 0x3e44ff07cbfe0d83u64, 0x3ec402a4aa9e0de1u64, 0x3f8cf2ead1710e03u64,
+    0x41b7948df6460e61u64, 0x421c753f212d0e82u64, 0x42268c34e0330ec2u64, 0x4400c43baa5e0f01u64,
+    0x45a1d062cf4d0f21u64, 0x467af5b09d4e0f42u64, 0x47485ada7b7d0f83u64, 0x484a5e9aadaa0fe5u64,
+    0x48e9e29158581083u64, 0x49bf85d16edb10e3u64, 0x4a4e51c5e5f41141u64, 0x4a8a718191871163u64,
+    0x4b662627133411c2u64, 0x4b6e8583efd01201u64, 0x4c5e5e0702f41221u64, 0x4cb2944a7f601243u64,
+    0x4ce0f92a9ea412a1u64, 0x4e2875955e6d12c4u64, 0x4ee790647bb21341u64, 0x4f02330175f91362u64,
+    0x4f12119774ce13a1u64, 0x5078752d748113c2u64, 0x50c2734bbaf41401u64, 0x5121c61ed6d31422u64,
+    0x515bc77ad3ed1463u64, 0x54d2d29d478f14c4u64, 0x55cc325598bc1543u64, 0x5738292cd0f715a1u64,
+    0x57f6098405f515c3u64, 0x5875353e429f1625u64, 0x599718af2cb516c4u64, 0x5a61ddb66aa81742u64,
+    0x5b41119e4e3a1781u64, 0x5cde8a418ba617a3u64, 0x5dacdd61e3661801u64, 0x5dfaf94ac6801823u64,
+    0x5e0bc3935e191883u64, 0x5e9626cb20e518e1u64, 0x5f7a716da2561903u64, 0x5f8c4b58250c1962u64,
+    0x5fd5fc00c76c19a1u64, 0x6139803733a119c2u64, 0x61779c43e1f91a04u64, 0x61c81199671e1a83u64,
+    0x630af46901d11ae1u64, 0x63d102578d4c1b02u64, 0x6418cab399141b42u64, 0x6513f356c2cf1b81u64,
+    0x651a7da60bcc1ba3u64, 0x655fd1de86c81c02u64, 0x6593e6f866951c43u64, 0x65d598572e131ca1u64,
+    0x66cfd7b0ba0e1cc1u64, 0x67216b23a3621ce3u64, 0x673578ec0a201d41u64, 0x674e4584cd9b1d61u64,
+    0x67a053d932df1d84u64, 0x6830e53979c71e03u64, 0x68a25799e4081e64u64, 0x69d6150565d21ee3u64,
+    0x6a067f65cb761f44u64, 0x6b9e462a10fc1fc2u64, 0x6bee47b81a732003u64, 0x6c53262230112062u64,
+    0x6fb680bca07720a1u64, 0x7001ce7ccdeb20c2u64, 0x71673bbe4fec2101u64, 0x7290e1a7fdaf2124u64,
+    0x7291d95c9a9a21a1u64, 0x74277c94df5821c2u64, 0x76fd0042179a2201u64, 0x7852d9cc2ee22222u64,
+    0x785b573ce7e12261u64, 0x7a69cf49864c2282u64, 0x7a98227b908d22c2u64, 0x7b2015746e742301u64,
+    0x7ba49dad314b2323u64, 0x7e042eac6c792382u64, 0x7e629cc928e323c2u64, 0x7ebba376ea9e2403u64,
+    0x7ecbcb5d49a62463u64, 0x803f47fdd1f024c1u64, 0x8128f953d97124e3u64, 0x81c3b877ab532543u64,
+    0x82607bc7541e25a2u64, 0x831a6126b8dc25e1u64, 0x8340d39d3abb2603u64, 0x834f2fe992572662u64,
+    0x8594d69c3ee526a2u64, 0x8673570ab0f326e3u64, 0x86a8f400e0612743u64, 0x88b5f542beb627a1u64,
+    0x8b659f22101227c1u64, 0x8e547b6d2b5e27e1u64, 0x908114a3af782802u64, 0x94d431a4cdaf2842u64,
+    0x94fcbd4ad9e92882u64, 0x95439d08460d28c3u64, 0x9616a75e9ee92921u64, 0x967d1e9450872942u64,
+    0x970c5b274a492981u64, 0x9bc99dd93c0029a2u64, 0x9cf378f73a0829e3u64, 0x9d49807f23a52a42u64,
+    0x9e5b4bbc54f12a82u64, 0xa14da098d0572ac2u64, 0xa1db3335dc992b01u64, 0xa29dd8cd3d442b22u64,
+    0xa2c8056e5bf62b61u64, 0xa446b2d4ddcf2b83u64, 0xa491e138ccba2be1u64, 0xa562f4445f392c03u64,
+    0xa5e053c630f52c61u64, 0xa6f16e4fa76d2c81u64, 0xa85faf70f7c62ca4u64, 0xaae25786e6222d22u64,
+    0xabc50b3b37462d62u64, 0xacd9c15a98912da1u64, 0xad8fa61aae122dc2u64, 0xaec2f41046042e03u64,
+    0xafb27f07b7c52e61u64, 0xb09d269e18752e82u64, 0xb0f9b6b1b06b2ec3u64, 0xb16ab0c147192f22u64,
+    0xb17ea30eee5b2f64u64, 0xb1fc048c81972fe1u64, 0xb349b68a06e03001u64, 0xb41ad79e24913021u64,
+    0xb53d562975d13042u64, 0xb5f5f71207ce3082u64, 0xb782db686b6230c1u64, 0xb7d78864c29330e2u64,
+    0xb884a48daa8a3122u64, 0xb8973e7716be3161u64, 0xb94d39510f323183u64, 0xba1146abd2b931e3u64,
+    0xba5c04d898aa3243u64, 0xbd6a6b9938b732a2u64, 0xbd745270f3a932e2u64, 0xbe3226bd1d103322u64,
+    0xbf0ec63b846e3362u64, 0xc02d55f167e633a1u64, 0xc06755cc15d433c2u64, 0xc192d43f1aa83402u64,
+    0xc268b85f1d3a3443u64, 0xc34e4b4f732334a1u64, 0xc50cafe098fa34c1u64, 0xc530d02bd54234e1u64,
+    0xc79ca6ca39423501u64, 0xc7aa31f4f44f3524u64, 0xc7be223b5d0d35a5u64, 0xc840e496c7d93641u64,
+    0xc86e64f760483661u64, 0xc8b621a4bbfe3682u64, 0xc90bcd1a051336c2u64, 0xc9e59316f7183705u64,
+    0xcadd41d989a337a2u64, 0xccdbd2d2dec037e3u64, 0xcfcddb68209c3842u64, 0xd09e876433843881u64,
+    0xd1166ac8e88f38a2u64, 0xd1730dd4c1c138e2u64, 0xd28fbd11a79a3921u64, 0xd2bff3cb65d23941u64,
+    0xd3a8009cb6db3961u64, 0xd3abce1aeabc3981u64, 0xd3bc5eaac41139a1u64, 0xd4ea9da5408839c1u64,
+    0xd50f912217e039e1u64, 0xd7a360b7cba73a02u64, 0xd81666ea5c103a43u64, 0xd8834ddf64ef3aa3u64,
+    0xd8d9831b79cf3b03u64, 0xdc208c925bd83b61u64, 0xdf222db94a0a3b82u64, 0xdf5ee71eea663bc1u64,
+    0xdfe1f82eba023be2u64, 0xe08e86948b7e3c21u64, 0xe2043297df253c41u64, 0xe2325fa8de653c61u64,
+    0xe44fdbb833123c82u64, 0xe5733b3eaa6c3cc2u64, 0xe6a3515e04c83d02u64, 0xe7562b3814af3d43u64,
+    0xe799cec931703da1u64, 0xe79fb1d89db63dc3u64, 0xe7d713c285123e22u64, 0xe81251d78afe3e62u64,
+    0xe8542f78c2783ea5u64, 0xe8d5178253c53f45u64, 0xe9b1c1530e543fe3u64, 0xea66b70da3d54044u64,
+    0xea6f39fd6ad640c2u64, 0xec39ce9d284d4104u64, 0xec7fb03260cb4182u64, 0xed71e081773441c2u64,
+    0xee0b56e849e04203u64, 0xef0c60751b1c4263u64, 0xef15b62096d342c1u64, 0xf117d89249f942e2u64,
+    0xf18087c51ba24321u64, 0xf1be8f0628bc4342u64, 0xf435565438ac4381u64, 0xf51c8b12e75643a3u64,
+    0xf7279d974ff84408u64, 0xf7338e58e6ba4502u64, 0xf7993abad3a84541u64, 0xf8261fbd69494561u64,
+    0xf86b44dc2d4d4583u64, 0xf8995a50ecf245e2u64, 0xf90851b7d2da4621u64, 0xf988441976804641u64,
+    0xfb6d0736480c4661u64, 0xfcea9187e62e4683u64, 0xfe096fd3de8a46e3u64, 0xff4ab51839034743u64,
+    0xff748a27acf147a1u64
+]
+
+priv const BOOK_EDGES: [u32; 574] = [
+    0x00580685u32, 0x00450305u32, 0x004405cfu32, 0x00580b7eu32, 0x00a609f7u32, 0x00150ab9u32, 0x00440d3du32, 0x0058054cu32,
+    0x0026054eu32, 0x00fd04cbu32, 0x00fa0546u32, 0x00150685u32, 0x00fc06cbu32, 0x005808b2u32, 0x00380ab9u32, 0x00fa0546u32,
+    0x0026068au32, 0x0045050cu32, 0x0039068au32, 0x0048050cu32, 0x00440742u32, 0x00580b7eu32, 0x00a70975u32, 0x00150b3au32,
+    0x00fc04cbu32, 0x00590b34u32, 0x00580cbbu32, 0x00240b75u32, 0x00240a30u32, 0x00150b7eu32, 0x00fd04cbu32, 0x00fe06d2u32,
+    0x00fd08f3u32, 0x00fb0b7eu32, 0x00aa0ab2u32, 0x00160b7eu32, 0x00fe08dau32, 0x00fc02d5u32, 0x00fc0546u32, 0x00fd0dbdu32,
+    0x00480d3du32, 0x00270b3au32, 0x00a409b6u32, 0x00240975u32, 0x00fc0649u32, 0x004304cbu32, 0x00fc050cu32, 0x00580afdu32,
+    0x00270ab9u32, 0x004508b2u32, 0x00fd02d5u32, 0x00fb0724u32, 0x00fd0ab9u32, 0x00450b7eu32, 0x00430bb6u32, 0x00fc0b7eu32,
+    0x00590b34u32, 0x00a707bau32, 0x005b0612u32, 0x00240649u32, 0x005b0845u32, 0x004706cbu32, 0x0023068au32, 0x00590b7eu32,
+    0x00260934u32, 0x00450b34u32, 0x003c08f3u32, 0x00fb070cu32, 0x004302c1u32, 0x00fe08edu32, 0x003907bau32, 0x00170724u32,
+    0x00570305u32, 0x00370845u32, 0x0017048au32, 0x0024089bu32, 0x00aa085au32, 0x0044045au32, 0x005a08f3u32, 0x00140f3du32,
+    0x00fc0a60u32, 0x00390ab9u32, 0x00580cf9u32, 0x00570724u32, 0x004406e4u32, 0x005b0ab9u32, 0x00590b7eu32, 0x005a0bb6u32,
+    0x00150a30u32, 0x00140ab9u32, 0x005806d4u32, 0x002606c3u32, 0x005907bau32, 0x005806e2u32, 0x00580b7eu32, 0x005a0ab2u32,
+    0x00460830u32, 0x00440bf7u32, 0x005b0830u32, 0x00240934u32, 0x005a08f3u32, 0x008508b2u32, 0x00fb068au32, 0x00150184u32,
+    0x005b050cu32, 0x00240982u32, 0x00fc0546u32, 0x00fc0184u32, 0x003a050cu32, 0x00a50649u32, 0x0044058eu32, 0x00fd06cbu32,
+    0x005a0685u32, 0x00390546u32, 0x00420305u32, 0x00fc068au32, 0x003a068au32, 0x00440306u32, 0x0019070cu32, 0x0048050cu32,
+    0x00fd0a9bu32, 0x00fd0489u32, 0x005c0f3du32, 0x00440af3u32, 0x005808b2u32, 0x005708f3u32, 0x00460bb6u32, 0x00bc0934u32,
+    0x005b08f3u32, 0x005508b2u32, 0x00540b7eu32, 0x00420bb6u32, 0x00590742u32, 0x005702c1u32, 0x00250546u32, 0x003807a4u32,
+    0x00570b7eu32, 0x001508bdu32, 0x00fc06cbu32, 0x0038050cu32, 0x0057089bu32, 0x00440408u32, 0x003a0ab9u32, 0x00460b7eu32,
+    0x00fd0184u32, 0x00fc0b5cu32, 0x00fa0481u32, 0x0045050cu32, 0x001404cbu32, 0x00fd08f3u32, 0x00390ab9u32, 0x00590724u32,
+    0x004606e4u32, 0x00a30b75u32, 0x00fd0546u32, 0x005b0184u32, 0x001505cfu32, 0x00fc0546u32, 0x00fc0934u32, 0x00450b7eu32,
+    0x00fd059du32, 0x00190915u32, 0x002608dcu32, 0x005b0b7eu32, 0x00170ab9u32, 0x004406e2u32, 0x00590b7eu32, 0x00660b75u32,
+    0x00150d3du32, 0x00a30975u32, 0x003907bau32, 0x00460d3du32, 0x002508bdu32, 0x00fc0ab9u32, 0x005a06cbu32, 0x005a0546u32,
+    0x0036068au32, 0x005b050cu32, 0x005a048au32, 0x00a5089bu32, 0x00220481u32, 0x00a2070cu32, 0x005a067du32, 0x003a08bdu32,
+    0x00a608f3u32, 0x00530ab9u32, 0x005b07bau32, 0x0044097au32, 0x00fc0b75u32, 0x00580546u32, 0x0038068au32, 0x00440305u32,
+    0x00fd0ab1u32, 0x0058067du32, 0x002608f3u32, 0x001408bdu32, 0x003808bdu32, 0x00570b7eu32, 0x00150b3au32, 0x00fd06cbu32,
+    0x00370a7bu32, 0x00460b34u32, 0x001407bau32, 0x00580afdu32, 0x003708b2u32, 0x00fe08dau32, 0x00a806cbu32, 0x005804cbu32,
+    0x00fd0b7eu32, 0x003408bdu32, 0x00340ab9u32, 0x00a30975u32, 0x005a0305u32, 0x004602c1u32, 0x002405cfu32, 0x00fd0ab9u32,
+    0x00fc08f3u32, 0x0055067du32, 0x003b0b7eu32, 0x002508bdu32, 0x00fd0ab9u32, 0x001808bdu32, 0x00a60975u32, 0x00440bb6u32,
+    0x0038058eu32, 0x0058050cu32, 0x001808dcu32, 0x004602c1u32, 0x00150546u32, 0x00fc0481u32, 0x00fd06e2u32, 0x00590ab9u32,
+    0x00580b7eu32, 0x00450bb6u32, 0x00fd08dau32, 0x00fe08edu32, 0x00fd08b2u32, 0x00560b7eu32, 0x0044097au32, 0x002307bau32,
+    0x00580afdu32, 0x00460b7eu32, 0x00440d3eu32, 0x005a08b2u32, 0x0058097au32, 0x00440b34u32, 0x001307bau32, 0x00fc0546u32,
+    0x004304cbu32, 0x00220649u32, 0x005b0408u32, 0x00570546u32, 0x00230685u32, 0x00a2074du32, 0x00fb06cbu32, 0x00a30685u32,
+    0x00580bb6u32, 0x00a60975u32, 0x0044067du32, 0x001906e4u32, 0x00470b7eu32, 0x00fd06d5u32, 0x005a0af3u32, 0x003708f3u32,
+    0x00fd06d4u32, 0x003a0408u32, 0x0026058eu32, 0x0056050cu32, 0x00150481u32, 0x00fc0a30u32, 0x005a0d3du32, 0x002508b2u32,
+    0x00fd0546u32, 0x00fc0724u32, 0x00130ab9u32, 0x00fd0663u32, 0x00590b7eu32, 0x00480bb6u32, 0x001a061bu32, 0x004504dbu32,
+    0x00fd06e4u32, 0x00a8078eu32, 0x005606cbu32, 0x00440305u32, 0x00fc0ab9u32, 0x00440bb6u32, 0x00390546u32, 0x00580685u32,
+    0x00580305u32, 0x0046091bu32, 0x00250845u32, 0x00fd0481u32, 0x00560546u32, 0x004204cbu32, 0x00fd06e4u32, 0x00580ab9u32,
+    0x00580b7eu32, 0x00450bb6u32, 0x00590184u32, 0x0036068au32, 0x00440449u32, 0x005b0742u32, 0x00260692u32, 0x00fb0ab9u32,
+    0x00590305u32, 0x0037089bu32, 0x00440845u32, 0x005b0b34u32, 0x00470b7eu32, 0x00fb0481u32, 0x00240443u32, 0x00580184u32,
+    0x004706cbu32, 0x0024068au32, 0x00a9095cu32, 0x002606cbu32, 0x00540685u32, 0x00fc0649u32, 0x005b04e4u32, 0x00fc0724u32,
+    0x00390546u32, 0x005806cbu32, 0x003b0b3au32, 0x00450d3du32, 0x003a08eau32, 0x00240724u32, 0x00590ab2u32, 0x00160fbcu32,
+    0x00140ab9u32, 0x00fc06e4u32, 0x00590402u32, 0x00160242u32, 0x00fc0915u32, 0x009b0662u32, 0x00440b7eu32, 0x0058050cu32,
+    0x0027068au32, 0x00440742u32, 0x00fb050cu32, 0x004302c1u32, 0x00fd08f3u32, 0x00420af3u32, 0x005a0fbcu32, 0x002508f3u32,
+    0x00fd0385u32, 0x005a0d3du32, 0x00440bf7u32, 0x00fd0b7eu32, 0x00390481u32, 0x00580408u32, 0x00150546u32, 0x00fd0385u32,
+    0x00390845u32, 0x00580546u32, 0x0045091bu32, 0x00fd0385u32, 0x00fc0b7eu32, 0x005a0ab2u32, 0x00570af3u32, 0x00a40871u32,
+    0x00140fbcu32, 0x003a0385u32, 0x003806cbu32, 0x00590b7eu32, 0x002708b2u32, 0x00fb02c1u32, 0x005a0afdu32, 0x00450cbbu32,
+    0x005a0ab9u32, 0x00590b7eu32, 0x00570bb6u32, 0x00fd0ab2u32, 0x00fc08f3u32, 0x002408b2u32, 0x005a0af3u32, 0x00a607adu32,
+    0x002508f3u32, 0x00fc08f3u32, 0x00430af3u32, 0x005906cbu32, 0x00570449u32, 0x00450845u32, 0x0023068au32, 0x00fd0385u32,
+    0x00fd0ab1u32, 0x00fd06d5u32, 0x005b0b34u32, 0x0014083bu32, 0x00fd08edu32, 0x004208fbu32, 0x00fc085au32, 0x005b0742u32,
+    0x00240982u32, 0x001906c3u32, 0x00380546u32, 0x00fe0a60u32, 0x005805cfu32, 0x004702c1u32, 0x00130449u32, 0x005b0546u32,
+    0x00450305u32, 0x0024068au32, 0x003906e2u32, 0x00570b7eu32, 0x0044097au32, 0x003b08edu32, 0x00a408bdu32, 0x00380443u32,
+    0x004602c2u32, 0x003a0481u32, 0x004502c1u32, 0x003a0fbcu32, 0x004406e3u32, 0x00fc0b34u32, 0x005a0bb6u32, 0x00150ab9u32,
+    0x005b0ab9u32, 0x00450b34u32, 0x005804cbu32, 0x00170184u32, 0x00440408u32, 0x00fe08dau32, 0x00fc08f3u32, 0x00fd091bu32,
+    0x00fb0564u32, 0x00fd0b7eu32, 0x00650ab9u32, 0x00550ab2u32, 0x00a208f3u32, 0x005b050cu32, 0x003a058eu32, 0x00a4068au32,
+    0x004304cbu32, 0x00a2070cu32, 0x00fc0662u32, 0x00fd0ba4u32, 0x003909f7u32, 0x00570b7eu32, 0x0029091cu32, 0x0015095cu32,
+    0x00390b3au32, 0x00a807bau32, 0x00470d3du32, 0x002508bdu32, 0x00440bf7u32, 0x005a0306u32, 0x00260283u32, 0x0058058eu32,
+    0x0017050cu32, 0x004504cbu32, 0x00fb0aa1u32, 0x00430621u32, 0x00fd08dcu32, 0x00fb0afdu32, 0x00240975u32, 0x005c0819u32,
+    0x00c40499u32, 0x00fc0546u32, 0x00fd0ab2u32, 0x00fd05cfu32, 0x00fc0724u32, 0x00fc06d5u32, 0x00fc0fbcu32, 0x00fe092au32,
+    0x00a809bbu32, 0x00570b7eu32, 0x003a04cbu32, 0x00390481u32, 0x0058050cu32, 0x005a08b2u32, 0x00460bb6u32, 0x004608f3u32,
+    0x00590ab9u32, 0x00590b7eu32, 0x00450bb6u32, 0x00fd06d4u32, 0x001b06c3u32, 0x00240546u32, 0x00fb0724u32, 0x005904cbu32,
+    0x00370184u32, 0x00fd06d4u32, 0x00fd048bu32, 0x00fd068au32, 0x005a0915u32, 0x00240685u32, 0x005b0fbcu32, 0x00460af3u32,
+    0x00fc0fbcu32, 0x00440af3u32, 0x003708dbu32, 0x0047048au32, 0x0046050cu32, 0x00fe06e4u32, 0x005b0305u32, 0x00a50915u32,
+    0x00230685u32, 0x00fc0546u32, 0x0044050cu32, 0x00fb058eu32, 0x0013070cu32, 0x003a070cu32, 0x00590546u32, 0x0057068au32,
+    0x0046050cu32, 0x0044048au32, 0x00fc0546u32, 0x005b06cbu32, 0x0044050cu32, 0x00a3074du32, 0x0023058eu32, 0x00590b3au32,
+    0x00450a63u32, 0x001304a3u32, 0x00390546u32, 0x0057058eu32, 0x0025070cu32, 0x0015050cu32, 0x00fa0546u32, 0x00160481u32,
+    0x0059050cu32, 0x0026058eu32, 0x0015068au32, 0x002406cbu32, 0x00fc0546u32, 0x0044058eu32, 0x00fb0184u32, 0x00140481u32,
+    0x0039070cu32, 0x001604cbu32, 0x0046050cu32, 0x005a08b2u32, 0x00470bb6u32, 0x00150b7eu32, 0x00fd04cbu32, 0x005904a3u32,
+    0x00250ab9u32, 0x00fd0ab9u32, 0x005a072du32, 0x003608f3u32, 0x00fc0975u32, 0x005a0546u32, 0x00370481u32, 0x00240845u32,
+    0x003a070cu32, 0x00bc068au32, 0x0057050cu32, 0x0057048au32, 0x00a306cbu32, 0x00230546u32, 0x003304cbu32, 0x0062058eu32,
+    0x00fc06e3u32, 0x00440b7eu32, 0x00fc04cbu32, 0x00fc06d3u32, 0x005c08b2u32, 0x00570b7eu32, 0x0046097au32, 0x00590621u32,
+    0x00450321u32, 0x00fe08dcu32, 0x00fd0ab9u32, 0x00fc0934u32, 0x0039070cu32, 0x0058050cu32, 0x00240995u32, 0x00fd08f3u32,
+    0x00540ab9u32, 0x004308b2u32, 0x003b08f3u32, 0x0057067du32, 0x00430ab9u32, 0x00fc0546u32
+]
+
+priv fn style_bit(style: Style) -> u64 {
+    match style {
+        .Balanced => 1
+        .Tactician => 2
+        .Positional => 4
+        .Greedy => 8
+    }
+}
+
+fn lookup_opening(key: u64) -> Option<(str, str)> {
+    let target = key >> 16
+    let lo: u64 = 0
+    let hi: u64 = ECO_ENTRIES.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let entry = ECO_ENTRIES[mid]
+        let k = entry >> 16
+        if k == target {
+            let id = entry & 0xFFFF
+            let start = ECO_OFFSETS[id].to_u64()
+            let end = ECO_OFFSETS[id + 1].to_u64()
+            return .Some((ECO_TEXT[start..start + 3], ECO_TEXT[start + 3..end]))
+        } else if k < target {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    .None
+}
+
+fn Layout.opening_name(p: Layout) -> Option<(str, str)> {
+    lookup_opening(p.zobrist())
+}
+
+fn Position.opening_info(p: Position) -> Option<OpeningInfo> {
+    if p.played.is_empty() { return .None }
+    if p.root_fen is .Some(rf) {
+        if rf != STANDARD_START_FEN { return .None }
+    } else if p.root().fen() != STANDARD_START_FEN {
+        return .None
+    }
+    let fb = FastBoard.from_layout(Layout.opening())
+    let limit = std.num.min(p.played.len(), 30u64)
+    let best: Option<OpeningInfo> = .None
+    for i in 0..limit {
+        fb = fb.make_move(p.played[i])
+        if lookup_opening(fb.key()) is .Some((eco, name)) {
+            best = .Some(OpeningInfo { eco, name, ply: i + 1 })
+        }
+    }
+    best
+}
+
+fn book_move(p: Position, seed: u64, style: Style) -> Option<Move> {
+    if p.outcome != .Playing || p.ply >= 16 { return .None }
+    if p.ply > 0 {
+        if p.root_fen is .Some(rf) {
+            if rf != STANDARD_START_FEN { return .None }
+        } else if p.root().fen() != STANDARD_START_FEN {
+            return .None
+        }
+    } else if p.fen() != STANDARD_START_FEN {
+        return .None
+    }
+    let target = p.layout.zobrist() >> 16
+    let lo: u64 = 0
+    let hi: u64 = BOOK_KEYS.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let entry = BOOK_KEYS[mid]
+        let k = entry >> 16
+        if k == target {
+            let start = (entry >> 5) & 0x7FF
+            let count = entry & 0x1F
+            let moves: [Option<Move>; 32] = [.None; 32]
+            let weights: [u64; 32] = [0; 32]
+            let n: u64 = 0
+            let total: u64 = 0
+            let s_bit = style_bit(style)
+            for i in 0..count {
+                if n >= 32 { break }
+                let edge = BOOK_EDGES[start + i].to_u64()
+                let .Some(m) = unpack_move((edge & 0xFFFF).to_u16()) else { continue }
+                if p.layout.after(m).is_none() { continue }
+                let base_w = (edge >> 16) & 0xF
+                let style_mask = (edge >> 20) & 0xF
+                let w = base_w * (if (style_mask & s_bit) != 0 { 3u64 } else { 1u64 })
+                if w == 0 { continue }
+                moves[n] = .Some(m)
+                weights[n] = w
+                n += 1
+                total += w
+            }
+            if total == 0 { return .None }
+            let rng = std.rand.seeded(seed)
+            let pick = rng.below(total)
+            let seen: u64 = 0
+            for i in 0..n {
+                seen += weights[i]
+                if pick < seen { return moves[i] }
+            }
+            return moves[n - 1]
+        } else if k < target {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    .None
+}

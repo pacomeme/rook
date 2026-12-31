@@ -1,5 +1,13 @@
 Rook Third-Party Notices
 
+Chess evaluation
+
+The piece values and piece-square tables in chess/evaluation.blood are
+from PeSTO by Ronald Friederich, published for public use at
+https://www.chessprogramming.org/PeSTO%27s_Evaluation_Function
+The win probability calculation uses the formula documented by Lichess:
+https://lichess.org/page/accuracy
+
 Blood 0.0.26 (runtime, standard library, and desktop UI and SVG packages)
 Source: https://github.com/anomalyco/blood/tree/v0.0.26
 Copyright (c) 2026 Anomaly

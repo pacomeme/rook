@@ -1,0 +1,125 @@
+namespace rook
+
+// Compact fixed-size transposition table with Zobrist key verification,
+// ply-relative mate score normalization, and age/depth replacement.
+const TT_NONE: u8 = 0
+const TT_EXACT: u8 = 1
+const TT_LOWER: u8 = 2
+const TT_UPPER: u8 = 3
+const TT_MATE_THRESHOLD: i64 = 99_000
+
+@budget(max_heap_allocs: 0)
+fn pack_move(m: Move) -> u16 {
+    let origin: u64 = m.origin
+    let target: u64 = m.target
+    let promo: u64 = match m.promotion {
+        .None => 0
+        .Some(.Queen) => 1
+        .Some(.Rook) => 2
+        .Some(.Bishop) => 3
+        .Some(.Knight) => 4
+    }
+    (origin | (target << 6) | (promo << 12)).to_u16()
+}
+
+@budget(max_heap_allocs: 0)
+fn unpack_move(bits: u16) -> Option<Move> {
+    if bits == 0u16 { return .None }
+    let v = bits.to_u64()
+    let origin = v & 63
+    let target = (v >> 6) & 63
+    if origin == target { return .None }
+    let promo: Option<Promotion> = match (v >> 12) & 7 {
+        0 => .None
+        1 => .Some(.Queen)
+        2 => .Some(.Rook)
+        3 => .Some(.Bishop)
+        4 => .Some(.Knight)
+        _ => return .None
+    }
+    Move.from_indices(origin, target, promo)
+}
+
+@derive(Copy)
+struct TTEntry {
+    key32: u32 = 0
+    score: i32 = 0
+    best_move: u16 = 0
+    depth: i8 = 0
+    bound_age: u8 = 0
+}
+
+struct TranspositionTable {
+    entries: Vec<TTEntry>
+    mask: u64
+    age: u8 = 0
+}
+
+fn TranspositionTable.with_entries(size: u64) -> TranspositionTable {
+    let cap: u64 = 1024
+    let target = std.num.min(std.num.max(size, 1024), 16_777_216)
+    while cap < target { cap *= 2 }
+    TranspositionTable {
+        entries: Vec.filled(cap, TTEntry {})
+        mask: cap - 1
+    }
+}
+
+fn TranspositionTable.new_search(mut tt: TranspositionTable) {
+    tt.age = ((tt.age.to_u64() + 1) & 63).to_u8()
+}
+
+fn TranspositionTable.clear(mut tt: TranspositionTable) {
+    for i in 0..tt.entries.len() {
+        tt.entries[i] = TTEntry {}
+    }
+    tt.age = 0u8
+}
+
+@budget(max_heap_allocs: 0)
+fn TranspositionTable.probe(tt: TranspositionTable, key: u64, ply: u64)
+    -> Option<(i64, i64, u8, Option<Move>)> {
+    if tt.entries.is_empty() { return .None }
+    let entry = tt.entries[key & tt.mask]
+    let bound = (entry.bound_age.to_u64() & 3).to_u8()
+    if bound == TT_NONE || entry.key32 != (key >> 32).to_u32() { return .None }
+    let raw_score = entry.score.to_i64()
+    let p = ply.to_i64()
+    let score = if raw_score > TT_MATE_THRESHOLD { raw_score - p }
+        else if raw_score < -TT_MATE_THRESHOLD { raw_score + p }
+        else { raw_score }
+    .Some((score, entry.depth.to_i64(), bound, unpack_move(entry.best_move)))
+}
+
+@budget(max_heap_allocs: 0)
+fn TranspositionTable.store(mut tt: TranspositionTable, key: u64, score: i64, depth: i64,
+    bound: u8, best: Option<Move>, ply: u64) {
+    if tt.entries.is_empty() || bound == TT_NONE { return }
+    let idx = key & tt.mask
+    let key32 = (key >> 32).to_u32()
+    let existing = tt.entries[idx]
+    let existing_bound = (existing.bound_age.to_u64() & 3).to_u8()
+    let existing_age = (existing.bound_age.to_u64() >> 2).to_u8()
+    let same_key = existing_bound != TT_NONE && existing.key32 == key32
+    if !(existing_bound == TT_NONE || same_key || existing_age != tt.age ||
+        depth >= existing.depth.to_i64() - 2) {
+        return
+    }
+    let p = ply.to_i64()
+    let norm_score = if score > TT_MATE_THRESHOLD { score + p }
+        else if score < -TT_MATE_THRESHOLD { score - p }
+        else { score }
+    let stored_score = std.num.min(std.num.max(norm_score, -2_000_000_000), 2_000_000_000).to_i32()
+    let stored_depth = std.num.min(std.num.max(depth, -128), 127).to_i8()
+    let next_move: u16 = if best is .Some(m) { pack_move(m) }
+        else if same_key { existing.best_move }
+        else { 0u16 }
+    let bound_age = ((bound.to_u64() & 3) | ((tt.age.to_u64() & 63) << 2)).to_u8()
+    tt.entries[idx] = TTEntry {
+        key32
+        score: stored_score
+        best_move: next_move
+        depth: stored_depth
+        bound_age
+    }
+}

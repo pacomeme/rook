@@ -133,3 +133,77 @@ test "evaluation rewards a bishop pair and rooks on open files" {
     let closed = diagram("4k3/8/8/8/8/8/P7/R3K3", .White)
     assert open.evaluate() > closed.evaluate()
 }
+
+test "evaluation breakdown sums cleanly and matches FastBoard" {
+    let positions = [
+        Layout.opening(),
+        diagram("r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/2N2N2/PPPP1PPP/R1BQK2R", .White),
+        diagram("r2q1rk1/pp2bppp/2n1pn2/3p4/3P4/2NBPN2/PP3PPP/R1BQ1RK1", .Black),
+        diagram("4k3/2R5/8/3N4/2P5/8/4P3/4K3", .White)
+    ]
+    for p in positions {
+        let bd = p.eval_breakdown()
+        let fb = FastBoard.from_layout(p)
+        assert fb.eval_breakdown() == bd
+        assert fb.evaluate() == p.evaluate()
+        assert bd.total == p.evaluate()
+        let sum = bd.material + bd.pst + bd.bishop_pair + bd.mobility + bd.king_safety +
+            bd.pawn_structure + bd.passed_pawns + bd.rooks + bd.outposts + bd.threats + bd.mop_up
+        assert sum == bd.total
+    }
+}
+
+test "evaluation breakdown captures rooks on open files and 7th rank, knight outposts, and king danger" {
+    let rook_open_7th = diagram("4k3/1R6/8/8/8/8/8/4K3", .White).eval_breakdown()
+    let rook_closed = diagram("4k3/1p6/8/8/8/8/1P6/1R2K3", .White).eval_breakdown()
+    assert rook_open_7th.rooks > rook_closed.rooks
+
+    let outpost = diagram("4k3/8/8/3N4/2P5/8/8/4K3", .White).eval_breakdown()
+    let contested = diagram("4k3/4p3/8/3N4/2P5/8/8/4K3", .White).eval_breakdown()
+    assert outpost.outposts > 0
+    assert contested.outposts == 0
+
+    let safe_king = diagram("5rk1/5ppp/8/8/8/8/5PPP/5RK1", .White).eval_breakdown()
+    let attacked_king = diagram("5rk1/5ppp/4Q2B/6N1/8/8/5PPP/5RK1", .White).eval_breakdown()
+    assert attacked_king.king_safety > safe_king.king_safety
+}
+
+test "evaluation handles mop-up endgames and drawish OCB or zero-pawn scaling" {
+    let corner_close = diagram("7k/8/8/8/8/5K2/3Q4/8", .White).eval_breakdown()
+    let center_far = diagram("4k3/8/8/8/8/8/3Q4/3K4", .White).eval_breakdown()
+    assert corner_close.mop_up > center_far.mop_up
+
+    let ocb = diagram("2b1k3/8/8/8/8/8/PPP5/2B1K3", .White)
+    let scb = diagram("4kb2/8/8/8/8/8/PPP5/2B1K3", .White)
+    assert ocb.evaluate() < scb.evaluate()
+
+    let kn_k = diagram("4k3/8/8/8/8/8/8/4K1N1", .White).eval_breakdown()
+    assert kn_k.material > 200
+    assert kn_k.total < kn_k.material
+}
+
+test "win probability curve, material imbalance, and search personalities" {
+    let d0 = win_probability(0) - 0.5
+    assert d0 > -0.0001 && d0 < 0.0001
+    assert win_probability(300) > 0.74 && win_probability(300) < 0.76
+    assert win_probability(-300) > 0.24 && win_probability(-300) < 0.26
+    assert win_probability(10000) > 0.999 && win_probability(-10000) < 0.001
+    let dpct = win_probability_pct(300) - win_probability(300) * 100.0
+    assert dpct > -0.0001 && dpct < 0.0001
+
+    assert material_imbalance(Layout.opening()) == 0
+    assert material_imbalance(diagram("4k3/8/8/8/8/8/8/3QK3", .White)) == 9
+    assert material_imbalance(diagram("3rk3/8/8/8/8/8/8/3QK3", .White)) == 4
+
+    assert Personality.from_style(.Balanced) == Personality.balanced()
+    assert Personality.from_style(.Tactician) == Personality.tactician()
+    assert Personality.from_style(.Positional) == Personality.positional()
+    assert Personality.from_style(.Greedy) == Personality.greedy()
+
+    let open_fb = FastBoard.from_layout(Layout.opening())
+    assert open_fb.evaluate_search(Personality.balanced()) == 14
+    assert open_fb.evaluate_search(Personality.tactician()) == 29
+
+    let eg_fb = FastBoard.from_layout(diagram("4k3/8/8/8/8/8/8/4K3", .White))
+    assert eg_fb.evaluate_search(Personality.balanced()) == 8
+}

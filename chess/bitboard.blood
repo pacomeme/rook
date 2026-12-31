@@ -1,0 +1,947 @@
+namespace rook
+
+// Bitboard representation, compile-time Kindergarten sliding attacks,
+// SplitMix64 on-demand Zobrist keys, strict legal move generation, and SEE.
+const WHITE_IDX: u64 = 0
+const BLACK_IDX: u64 = 1
+
+const BB_PAWN: u64 = 0
+const BB_KNIGHT: u64 = 1
+const BB_BISHOP: u64 = 2
+const BB_ROOK: u64 = 3
+const BB_QUEEN: u64 = 4
+const BB_KING: u64 = 5
+
+const ALL_SQUARES: u64 = 0xFFFFFFFFFFFFFFFFu64
+priv const A_FILE: u64 = 0x0101010101010101u64
+priv const FILE_MAGIC: u64 = 0x0002040810204000u64
+const LIGHT_SQUARES: u64 = 0xAA55AA55AA55AA55u64
+priv const DARK_SQUARES: u64 = 0x55AA55AA55AA55AAu64
+priv const BACK_RANKS: u64 = 0xFF000000000000FFu64
+priv const SEE_VALUES: [i64; 6] = [100, 320, 330, 500, 900, 20000]
+
+priv fn make_first_rank_attacks() -> [[u8; 8]; 64] {
+    let table: [[u8; 8]; 64] = [[0; 8]; 64]
+    for occ6 in 0..64 {
+        for f in 0..8 {
+            let mask: u64 = 0
+            for step in 1..8 {
+                if f + step >= 8 { break }
+                let x = f + step
+                mask |= 1u64 << x
+                if x >= 1 && x <= 6 && ((occ6 >> (x - 1)) & 1) != 0 { break }
+            }
+            for step in 1..8 {
+                if f < step { break }
+                let x = f - step
+                mask |= 1u64 << x
+                if x >= 1 && x <= 6 && ((occ6 >> (x - 1)) & 1) != 0 { break }
+            }
+            table[occ6][f] = mask.to_u8()
+        }
+    }
+    table
+}
+
+priv fn make_a_file_attacks() -> [[u64; 8]; 64] {
+    let table: [[u64; 8]; 64] = [[0; 8]; 64]
+    for occ6 in 0..64 {
+        for r in 0..8 {
+            let mask: u64 = 0
+            for step in 1..8 {
+                if r + step >= 8 { break }
+                let y = r + step
+                mask |= 1u64 << (y * 8)
+                if y >= 1 && y <= 6 && ((occ6 >> (y - 1)) & 1) != 0 { break }
+            }
+            for step in 1..8 {
+                if r < step { break }
+                let y = r - step
+                mask |= 1u64 << (y * 8)
+                if y >= 1 && y <= 6 && ((occ6 >> (y - 1)) & 1) != 0 { break }
+            }
+            table[occ6][r] = mask
+        }
+    }
+    table
+}
+
+priv fn make_diag_masks(anti: bool) -> [u64; 64] {
+    let masks: [u64; 64] = [0; 64]
+    for a in 0..64 {
+        let r1 = (a / 8).to_i64()
+        let f1 = (a % 8).to_i64()
+        for b in 0..64 {
+            let r2 = (b / 8).to_i64()
+            let f2 = (b % 8).to_i64()
+            let same = if anti { r2 + f2 == r1 + f1 } else { r2 - f2 == r1 - f1 }
+            if same { masks[a] |= 1u64 << b }
+        }
+    }
+    masks
+}
+
+priv fn make_pawn_attacks() -> [[u64; 64]; 2] {
+    let table: [[u64; 64]; 2] = [[0; 64]; 2]
+    for a in 0..64 {
+        let r = (a / 8).to_i64()
+        let f = (a % 8).to_i64()
+        for b in 0..64 {
+            let dx = ((b % 8).to_i64() - f).abs()
+            let dy = (b / 8).to_i64() - r
+            if dx == 1 && dy == -1 { table[0][a] |= 1u64 << b }
+            if dx == 1 && dy == 1 { table[1][a] |= 1u64 << b }
+        }
+    }
+    table
+}
+
+priv fn make_knight_attacks() -> [u64; 64] {
+    let table: [u64; 64] = [0; 64]
+    for a in 0..64 {
+        let r = (a / 8).to_i64()
+        let f = (a % 8).to_i64()
+        for b in 0..64 {
+            let dx = ((b % 8).to_i64() - f).abs()
+            let dy = ((b / 8).to_i64() - r).abs()
+            if dx * dy == 2 { table[a] |= 1u64 << b }
+        }
+    }
+    table
+}
+
+priv fn make_king_attacks() -> [u64; 64] {
+    let table: [u64; 64] = [0; 64]
+    for a in 0..64 {
+        let r = (a / 8).to_i64()
+        let f = (a % 8).to_i64()
+        for b in 0..64 {
+            if a == b { continue }
+            let dx = ((b % 8).to_i64() - f).abs()
+            let dy = ((b / 8).to_i64() - r).abs()
+            if dx <= 1 && dy <= 1 { table[a] |= 1u64 << b }
+        }
+    }
+    table
+}
+
+priv const FIRST_RANK_ATTACKS: [[u8; 8]; 64] = make_first_rank_attacks()
+priv const A_FILE_ATTACKS: [[u64; 8]; 64] = make_a_file_attacks()
+priv const DIAG_MASKS: [u64; 64] = make_diag_masks(false)
+priv const ANTI_MASKS: [u64; 64] = make_diag_masks(true)
+priv const PAWN_ATTACKS_BB: [[u64; 64]; 2] = make_pawn_attacks()
+priv const KNIGHT_ATTACKS_BB: [u64; 64] = make_knight_attacks()
+priv const KING_ATTACKS_BB: [u64; 64] = make_king_attacks()
+
+@budget(max_heap_allocs: 0)
+fn pawn_attacks_bb(side_idx: u64, sq: u64) -> u64 {
+    if side_idx > 1 || sq >= 64 { return 0 }
+    PAWN_ATTACKS_BB[side_idx][sq]
+}
+
+@budget(max_heap_allocs: 0)
+fn knight_attacks_bb(sq: u64) -> u64 {
+    if sq >= 64 { return 0 }
+    KNIGHT_ATTACKS_BB[sq]
+}
+
+@budget(max_heap_allocs: 0)
+fn king_attacks_bb(sq: u64) -> u64 {
+    if sq >= 64 { return 0 }
+    KING_ATTACKS_BB[sq]
+}
+
+@budget(max_heap_allocs: 0)
+fn bishop_attacks_bb(sq: u64, occ: u64) -> u64 {
+    if sq >= 64 { return 0 }
+    let file = sq % 8
+    let diag_mask = DIAG_MASKS[sq]
+    let anti_mask = ANTI_MASKS[sq]
+    let occ6_d = ((occ & diag_mask).wrapping_mul(A_FILE) >> 57) & 63
+    let atk_d = FIRST_RANK_ATTACKS[occ6_d][file].to_u64().wrapping_mul(A_FILE) & diag_mask
+    let occ6_a = ((occ & anti_mask).wrapping_mul(A_FILE) >> 57) & 63
+    let atk_a = FIRST_RANK_ATTACKS[occ6_a][file].to_u64().wrapping_mul(A_FILE) & anti_mask
+    atk_d | atk_a
+}
+
+@budget(max_heap_allocs: 0)
+fn rook_attacks_bb(sq: u64, occ: u64) -> u64 {
+    if sq >= 64 { return 0 }
+    let rank = sq / 8
+    let file = sq % 8
+    let shift = rank * 8
+    let occ6_r = (occ >> (shift + 1)) & 63
+    let rank_atk = FIRST_RANK_ATTACKS[occ6_r][file].to_u64() << shift
+    let occ_a = (occ >> file) & 0x0001010101010100u64
+    let occ6_f = (occ_a.wrapping_mul(FILE_MAGIC) >> 57) & 63
+    let file_atk = A_FILE_ATTACKS[occ6_f][rank] << file
+    rank_atk | file_atk
+}
+
+@budget(max_heap_allocs: 0)
+fn queen_attacks_bb(sq: u64, occ: u64) -> u64 {
+    bishop_attacks_bb(sq, occ) | rook_attacks_bb(sq, occ)
+}
+
+@budget(max_heap_allocs: 0)
+fn between_bb(a: u64, b: u64) -> u64 {
+    if a >= 64 || b >= 64 || a == b { return 0 }
+    let bb_a = 1u64 << a
+    let bb_b = 1u64 << b
+    if (rook_attacks_bb(a, 0) & bb_b) != 0 {
+        return rook_attacks_bb(a, bb_b) & rook_attacks_bb(b, bb_a)
+    }
+    if (bishop_attacks_bb(a, 0) & bb_b) != 0 {
+        return bishop_attacks_bb(a, bb_b) & bishop_attacks_bb(b, bb_a)
+    }
+    0
+}
+
+@budget(max_heap_allocs: 0)
+fn line_bb(a: u64, b: u64) -> u64 {
+    if a >= 64 || b >= 64 || a == b { return 0 }
+    let bb_a = 1u64 << a
+    let bb_b = 1u64 << b
+    if (rook_attacks_bb(a, 0) & bb_b) != 0 {
+        return (rook_attacks_bb(a, 0) & rook_attacks_bb(b, 0)) | bb_a | bb_b
+    }
+    if (bishop_attacks_bb(a, 0) & bb_b) != 0 {
+        return (bishop_attacks_bb(a, 0) & bishop_attacks_bb(b, 0)) | bb_a | bb_b
+    }
+    0
+}
+
+@budget(max_heap_allocs: 0)
+fn splitmix64(x: u64) -> u64 {
+    let z = x.wrapping_add(0x9E3779B97F4A7C15u64)
+    let a = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9u64)
+    let b = (a ^ (a >> 27)).wrapping_mul(0x94D049BB133111EBu64)
+    b ^ (b >> 31)
+}
+
+@budget(max_heap_allocs: 0)
+fn zobrist_piece(side_idx: u64, kind_idx: u64, sq: u64) -> u64 {
+    splitmix64((side_idx * 6 + kind_idx) * 64 + sq + 1)
+}
+
+@budget(max_heap_allocs: 0)
+fn zobrist_castle(wing: u64, rook_file: u64) -> u64 {
+    splitmix64(1024 + wing * 8 + rook_file)
+}
+
+@budget(max_heap_allocs: 0)
+fn zobrist_ep(file: u64) -> u64 {
+    splitmix64(1100 + file)
+}
+
+@budget(max_heap_allocs: 0)
+fn zobrist_side() -> u64 {
+    splitmix64(1200)
+}
+
+priv fn side_to_idx(side: Side) -> u64 {
+    if side == .White { WHITE_IDX } else { BLACK_IDX }
+}
+
+priv fn kind_to_idx(kind: Kind) -> u64 {
+    match kind {
+        .Pawn => BB_PAWN
+        .Knight => BB_KNIGHT
+        .Bishop => BB_BISHOP
+        .Rook => BB_ROOK
+        .Queen => BB_QUEEN
+        .King => BB_KING
+    }
+}
+
+priv fn idx_to_kind(idx: u64) -> Kind {
+    match idx {
+        0 => .Pawn
+        1 => .Knight
+        2 => .Bishop
+        3 => .Rook
+        4 => .Queen
+        _ => .King
+    }
+}
+
+priv fn promo_to_idx(p: Promotion) -> u64 {
+    match p {
+        .Queen => BB_QUEEN
+        .Rook => BB_ROOK
+        .Bishop => BB_BISHOP
+        .Knight => BB_KNIGHT
+    }
+}
+
+// Compact bitboard + mailbox board for fast move generation, SEE, and hashing.
+@derive(Eq)
+struct FastBoard {
+    pieces: [u64; 6] = [0; 6]
+    colors: [u64; 2] = [0; 2]
+    board: [u8; 64] = [0; 64]
+    kings: [u8; 2] = [64, 64]
+    turn: u8 = 0
+    rights: u8 = 0
+    castle_rooks: [u8; 4] = [0, 7, 0, 7]
+    ep: u8 = 64
+    hash: u64 = 0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn FastBoard.build(p: Layout, with_hash: bool) -> FastBoard {
+    let b = FastBoard {
+        turn: if p.turn == .White { 0u8 } else { 1u8 }
+        castle_rooks: p.castle_rooks
+    }
+    let hash: u64 = if with_hash && b.turn == 1u8 { zobrist_side() } else { 0u64 }
+    let rights: u64 = 0
+    for w in 0..4 {
+        if p.rights[w] {
+            rights |= 1u64 << w
+            if with_hash { hash ^= zobrist_castle(w, p.castle_rooks[w].to_u64()) }
+        }
+    }
+    b.rights = rights.to_u8()
+    if p.ep is .Some(ep) && ep < 64 { b.ep = ep.to_u8() }
+    for sq in 0..64 {
+        let .Some(piece) = p.cells[sq] else { continue }
+        let s = side_to_idx(piece.side)
+        let k = kind_to_idx(piece.kind)
+        let bit = 1u64 << sq
+        b.pieces[k] |= bit
+        b.colors[s] |= bit
+        b.board[sq] = ((s << 3) | (k + 1)).to_u8()
+        if k == BB_KING { b.kings[s] = sq.to_u8() }
+        if with_hash { hash ^= zobrist_piece(s, k, sq) }
+    }
+    b.hash = hash
+    b
+}
+
+@budget(max_heap_allocs: 0)
+fn FastBoard.from_layout(p: Layout) -> FastBoard {
+    FastBoard.build(p, true)
+}
+
+@budget(max_heap_allocs: 0)
+fn FastBoard.geometry(p: Layout) -> FastBoard {
+    FastBoard.build(p, false)
+}
+
+@budget(max_heap_allocs: 0)
+fn FastBoard.to_layout(b: FastBoard) -> Layout {
+    let p = Layout {
+        turn: if b.turn == 0u8 { .White } else { .Black }
+        castle_rooks: b.castle_rooks
+    }
+    let r = b.rights.to_u64()
+    for w in 0..4 {
+        p.rights[w] = ((r >> w) & 1) != 0
+    }
+    if b.ep < 64u8 { p.ep = .Some(b.ep.to_u64()) }
+    for sq in 0..64 {
+        let code = b.board[sq].to_u64()
+        if code == 0 { continue }
+        let side: Side = if (code >> 3) == 0 { .White } else { .Black }
+        let kind = idx_to_kind((code & 7) - 1)
+        p.cells[sq] = .Some(Piece { side, kind })
+    }
+    p
+}
+
+@budget(max_heap_allocs: 0)
+fn FastBoard.occ(b: FastBoard) -> u64 {
+    b.colors[0] | b.colors[1]
+}
+
+@budget(max_heap_allocs: 0)
+fn FastBoard.attackers_to(b: FastBoard, sq: u64, occ: u64) -> u64 {
+    if sq >= 64 { return 0 }
+    (pawn_attacks_bb(BLACK_IDX, sq) & b.pieces[BB_PAWN] & b.colors[WHITE_IDX]) |
+        (pawn_attacks_bb(WHITE_IDX, sq) & b.pieces[BB_PAWN] & b.colors[BLACK_IDX]) |
+        (knight_attacks_bb(sq) & b.pieces[BB_KNIGHT]) |
+        (king_attacks_bb(sq) & b.pieces[BB_KING]) |
+        (bishop_attacks_bb(sq, occ) & (b.pieces[BB_BISHOP] | b.pieces[BB_QUEEN])) |
+        (rook_attacks_bb(sq, occ) & (b.pieces[BB_ROOK] | b.pieces[BB_QUEEN]))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn FastBoard.is_attacked_occ(b: FastBoard, sq: u64, by_side: u64, occ: u64) -> bool {
+    if sq >= 64 || by_side > 1 { return false }
+    let enemy = b.colors[by_side]
+    if (pawn_attacks_bb(by_side ^ 1, sq) & b.pieces[BB_PAWN] & enemy) != 0 { return true }
+    if (knight_attacks_bb(sq) & b.pieces[BB_KNIGHT] & enemy) != 0 { return true }
+    if (king_attacks_bb(sq) & b.pieces[BB_KING] & enemy) != 0 { return true }
+    if (bishop_attacks_bb(sq, occ) & (b.pieces[BB_BISHOP] | b.pieces[BB_QUEEN]) & enemy) != 0 { return true }
+    if (rook_attacks_bb(sq, occ) & (b.pieces[BB_ROOK] | b.pieces[BB_QUEEN]) & enemy) != 0 { return true }
+    false
+}
+
+@budget(max_heap_allocs: 0)
+fn FastBoard.attackers(b: FastBoard, sq: u64, by_side: u64) -> u64 {
+    if sq >= 64 || by_side > 1 { return 0 }
+    let occ = b.occ()
+    let enemy = b.colors[by_side]
+    ((pawn_attacks_bb(by_side ^ 1, sq) & b.pieces[BB_PAWN]) |
+        (knight_attacks_bb(sq) & b.pieces[BB_KNIGHT]) |
+        (king_attacks_bb(sq) & b.pieces[BB_KING]) |
+        (bishop_attacks_bb(sq, occ) & (b.pieces[BB_BISHOP] | b.pieces[BB_QUEEN])) |
+        (rook_attacks_bb(sq, occ) & (b.pieces[BB_ROOK] | b.pieces[BB_QUEEN]))) & enemy
+}
+
+@budget(max_heap_allocs: 0)
+fn FastBoard.is_attacked(b: FastBoard, sq: u64, by_side: u64) -> bool {
+    b.is_attacked_occ(sq, by_side, b.occ())
+}
+
+@budget(max_heap_allocs: 0)
+fn FastBoard.in_check(b: FastBoard) -> bool {
+    let us = b.turn.to_u64()
+    let ksq = b.kings[us].to_u64()
+    if ksq >= 64 { return true }
+    b.is_attacked_occ(ksq, us ^ 1, b.occ())
+}
+
+@budget(max_heap_allocs: 0)
+fn FastBoard.pinned(b: FastBoard, side: u64) -> u64 {
+    if side > 1 { return 0 }
+    let ksq = b.kings[side].to_u64()
+    if ksq >= 64 { return 0 }
+    let enemy = b.colors[side ^ 1]
+    let occ = b.occ()
+    let snipers = ((rook_attacks_bb(ksq, 0) & (b.pieces[BB_ROOK] | b.pieces[BB_QUEEN])) |
+        (bishop_attacks_bb(ksq, 0) & (b.pieces[BB_BISHOP] | b.pieces[BB_QUEEN]))) & enemy
+    let pinned: u64 = 0
+    for _ in 0..snipers.popcount() {
+        let ssq = snipers.trailing_zeros()
+        snipers &= snipers - 1
+        let btw = between_bb(ksq, ssq) & occ
+        if btw != 0 && (btw & (btw - 1)) == 0 {
+            pinned |= btw & b.colors[side]
+        }
+    }
+    pinned
+}
+
+// Verifies EP legality on the exact post-capture board (resolving pins, checks,
+// and rank discovered checks across both removed pawns).
+@budget(max_heap_allocs: 0)
+priv fn FastBoard.ep_legal_from(b: FastBoard, a: u64, occ: u64, ksq: u64, us: u64) -> bool {
+    if b.ep >= 64u8 || ksq >= 64 { return false }
+    let ep_sq = b.ep.to_u64()
+    let ep_bit = 1u64 << ep_sq
+    if (pawn_attacks_bb(us, a) & ep_bit) == 0 || (occ & ep_bit) != 0 { return false }
+    if (us == WHITE_IDX && ep_sq >= 56) || (us == BLACK_IDX && ep_sq < 8) { return false }
+    let cap_sq = if us == WHITE_IDX { ep_sq + 8 } else { ep_sq - 8 }
+    let them = us ^ 1
+    if b.board[cap_sq] != ((them << 3) | (BB_PAWN + 1)).to_u8() { return false }
+    let after_occ = (occ ^ (1u64 << a) ^ (1u64 << cap_sq)) | ep_bit
+    let enemy = b.colors[them] ^ (1u64 << cap_sq)
+    if (pawn_attacks_bb(us, ksq) & b.pieces[BB_PAWN] & enemy) != 0 { return false }
+    if (knight_attacks_bb(ksq) & b.pieces[BB_KNIGHT] & enemy) != 0 { return false }
+    if (king_attacks_bb(ksq) & b.pieces[BB_KING] & enemy) != 0 { return false }
+    if (bishop_attacks_bb(ksq, after_occ) & (b.pieces[BB_BISHOP] | b.pieces[BB_QUEEN]) & enemy) != 0 {
+        return false
+    }
+    (rook_attacks_bb(ksq, after_occ) & (b.pieces[BB_ROOK] | b.pieces[BB_QUEEN]) & enemy) == 0
+}
+
+@budget(max_heap_allocs: 0)
+fn FastBoard.has_legal_ep(b: FastBoard) -> bool {
+    if b.ep >= 64u8 { return false }
+    let us = b.turn.to_u64()
+    let ksq = b.kings[us].to_u64()
+    if ksq >= 64 { return false }
+    let ep_sq = b.ep.to_u64()
+    let them = us ^ 1
+    let occ = b.occ()
+    let cands = pawn_attacks_bb(them, ep_sq) & b.pieces[BB_PAWN] & b.colors[us]
+    for _ in 0..cands.popcount() {
+        let a = cands.trailing_zeros()
+        cands &= cands - 1
+        if b.ep_legal_from(a, occ, ksq, us) { return true }
+    }
+    false
+}
+
+@budget(max_heap_allocs: 0)
+fn FastBoard.key(b: FastBoard) -> u64 {
+    if b.has_legal_ep() {
+        b.hash ^ zobrist_ep((b.ep % 8u8).to_u64())
+    } else {
+        b.hash
+    }
+}
+
+@budget(max_heap_allocs: 0)
+fn FastBoard.is_capture(b: FastBoard, m: Move) -> bool {
+    let a: u64 = m.origin
+    let t: u64 = m.target
+    let tc = b.board[t]
+    if tc != 0 && (tc >> 3).to_u64() != b.turn.to_u64() { return true }
+    let code = b.board[a]
+    if code == 0 { return false }
+    let kind = (code & 7).to_u64() - 1
+    kind == BB_PAWN && b.ep < 64u8 && t == b.ep.to_u64() && a % 8 != t % 8
+}
+
+@budget(max_heap_allocs: 0)
+fn FastBoard.resets_halfmove(b: FastBoard, m: Move) -> bool {
+    let a: u64 = m.origin
+    let t: u64 = m.target
+    let code = b.board[a]
+    if code == 0 { return false }
+    let kind = (code & 7).to_u64() - 1
+    if kind == BB_PAWN { return true }
+    let tc = b.board[t]
+    tc != 0 && (tc >> 3).to_u64() != b.turn.to_u64()
+}
+
+@budget(max_heap_allocs: 0)
+fn FastBoard.insufficient(b: FastBoard) -> bool {
+    if (b.pieces[BB_PAWN] | b.pieces[BB_ROOK] | b.pieces[BB_QUEEN]) != 0 { return false }
+    let knights = b.pieces[BB_KNIGHT]
+    let bishops = b.pieces[BB_BISHOP]
+    if bishops == 0 { return knights.popcount() <= 1 }
+    if knights != 0 { return false }
+    (bishops & LIGHT_SQUARES) == 0 || (bishops & DARK_SQUARES) == 0
+}
+
+@budget(max_heap_allocs: 0)
+fn FastBoard.has_non_pawn_material(b: FastBoard, side: u64) -> bool {
+    if side > 1 { return false }
+    ((b.pieces[BB_KNIGHT] | b.pieces[BB_BISHOP] | b.pieces[BB_ROOK] | b.pieces[BB_QUEEN]) &
+        b.colors[side]) != 0
+}
+
+@budget(max_heap_allocs: 0)
+fn FastBoard.make_null(b: FastBoard) -> FastBoard {
+    let next = b
+    next.turn = b.turn ^ 1u8
+    next.ep = 64u8
+    next.hash ^= zobrist_side()
+    next
+}
+
+@budget(max_heap_allocs: 0)
+fn FastBoard.make_move(b: FastBoard, m: Move) -> FastBoard {
+    let next = b
+    let a: u64 = m.origin
+    let t: u64 = m.target
+    let us = b.turn.to_u64()
+    let them = us ^ 1
+    let code = b.board[a]
+    if code == 0 { return next }
+    let kind = (code & 7).to_u64() - 1
+    let tc = b.board[t]
+    let is_castle_kxr = kind == BB_KING && tc != 0 && (tc >> 3).to_u64() == us &&
+        ((tc & 7).to_u64() - 1) == BB_ROOK
+    let is_castle_std = kind == BB_KING && (a + 2 == t || t + 2 == a)
+    let is_castle = is_castle_kxr || is_castle_std
+    let is_ep = kind == BB_PAWN && b.ep < 64u8 && t == b.ep.to_u64() && a % 8 != t % 8
+
+    next.ep = 64u8
+    let bit_a = 1u64 << a
+    next.pieces[kind] ^= bit_a
+    next.colors[us] ^= bit_a
+    next.board[a] = 0u8
+    next.hash ^= zobrist_piece(us, kind, a)
+
+    if is_castle {
+        let queenside = t < a
+        let base: u64 = if us == WHITE_IDX { 56 } else { 0 }
+        let q_wing: u64 = if us == WHITE_IDX { 2 } else { 0 }
+        let wing = if queenside { q_wing } else { q_wing + 1 }
+        let rook_from = if is_castle_kxr { t } else { base + b.castle_rooks[wing].to_u64() }
+        let king_dest = base + (if queenside { 2u64 } else { 6u64 })
+        let rook_dest = base + (if queenside { 3u64 } else { 5u64 })
+        let bit_rf = 1u64 << rook_from
+        next.pieces[BB_ROOK] ^= bit_rf
+        next.colors[us] ^= bit_rf
+        next.board[rook_from] = 0u8
+        next.hash ^= zobrist_piece(us, BB_ROOK, rook_from)
+
+        let bit_kd = 1u64 << king_dest
+        next.pieces[BB_KING] |= bit_kd
+        next.colors[us] |= bit_kd
+        next.board[king_dest] = code
+        next.kings[us] = king_dest.to_u8()
+        next.hash ^= zobrist_piece(us, BB_KING, king_dest)
+
+        let bit_rd = 1u64 << rook_dest
+        next.pieces[BB_ROOK] |= bit_rd
+        next.colors[us] |= bit_rd
+        next.board[rook_dest] = ((us << 3) | (BB_ROOK + 1)).to_u8()
+        next.hash ^= zobrist_piece(us, BB_ROOK, rook_dest)
+    } else {
+        if tc != 0 {
+            let cap_kind = (tc & 7).to_u64() - 1
+            let bit_t = 1u64 << t
+            next.pieces[cap_kind] ^= bit_t
+            next.colors[them] ^= bit_t
+            next.hash ^= zobrist_piece(them, cap_kind, t)
+        } else if is_ep {
+            let cap_sq = if us == WHITE_IDX { t + 8 } else { t - 8 }
+            let bit_cap = 1u64 << cap_sq
+            next.pieces[BB_PAWN] ^= bit_cap
+            next.colors[them] ^= bit_cap
+            next.board[cap_sq] = 0u8
+            next.hash ^= zobrist_piece(them, BB_PAWN, cap_sq)
+        }
+        let new_kind = if m.promotion is .Some(promo) { promo_to_idx(promo) } else { kind }
+        let bit_t = 1u64 << t
+        next.pieces[new_kind] |= bit_t
+        next.colors[us] |= bit_t
+        next.board[t] = ((us << 3) | (new_kind + 1)).to_u8()
+        if new_kind == BB_KING { next.kings[us] = t.to_u8() }
+        next.hash ^= zobrist_piece(us, new_kind, t)
+        if kind == BB_PAWN && (a + 16 == t || t + 16 == a) {
+            next.ep = ((a + t) / 2).to_u8()
+        }
+    }
+
+    let old_rights = next.rights.to_u64()
+    if old_rights != 0 {
+        let clear_mask: u64 = 0
+        for w in 0..4 {
+            let w_base: u64 = if w >= 2 { 56 } else { 0 }
+            let rsq = w_base + next.castle_rooks[w].to_u64()
+            if a == rsq || t == rsq { clear_mask |= 1u64 << w }
+        }
+        if kind == BB_KING {
+            let q_wing: u64 = if us == WHITE_IDX { 2 } else { 0 }
+            clear_mask |= (1u64 << q_wing) | (1u64 << (q_wing + 1))
+        }
+        let new_rights = old_rights & (clear_mask ^ 0xFu64)
+        let diff = old_rights ^ new_rights
+        if diff != 0 {
+            next.rights = new_rights.to_u8()
+            for w in 0..4 {
+                if ((diff >> w) & 1) != 0 {
+                    next.hash ^= zobrist_castle(w, next.castle_rooks[w].to_u64())
+                }
+            }
+        }
+    }
+
+    next.turn = them.to_u8()
+    next.hash ^= zobrist_side()
+    next
+}
+
+@budget(max_heap_allocs: 0)
+priv fn FastBoard.castling_targets(b: FastBoard, ksq: u64, us: u64, occ: u64) -> u64 {
+    let base: u64 = if us == WHITE_IDX { 56 } else { 0 }
+    if ksq / 8 != base / 8 { return 0 }
+    let q_wing: u64 = if us == WHITE_IDX { 2 } else { 0 }
+    let k_wing = q_wing + 1
+    let them = us ^ 1
+    let our_rook = ((us << 3) | (BB_ROOK + 1)).to_u8()
+    let rights = b.rights.to_u64()
+    let targets: u64 = 0
+    for wing in [q_wing, k_wing] {
+        if ((rights >> wing) & 1) == 0 { continue }
+        let queenside = wing == q_wing
+        let rfile = b.castle_rooks[wing].to_u64()
+        let rook_sq = base + rfile
+        if rook_sq == ksq || b.board[rook_sq] != our_rook { continue }
+        let king_dest = base + (if queenside { 2u64 } else { 6u64 })
+        let rook_dest = base + (if queenside { 3u64 } else { 5u64 })
+        let occ_other = occ ^ (1u64 << ksq) ^ (1u64 << rook_sq)
+        let king_path = between_bb(ksq, king_dest) | (1u64 << king_dest)
+        let rook_path = between_bb(rook_sq, rook_dest) | (1u64 << rook_dest)
+        if ((king_path | rook_path) & occ_other) != 0 { continue }
+        let safe = true
+        let transit = between_bb(ksq, king_dest)
+        for _ in 0..transit.popcount() {
+            let tsq = transit.trailing_zeros()
+            transit &= transit - 1
+            if b.is_attacked_occ(tsq, them, occ) { safe = false; break }
+        }
+        if !safe { continue }
+        let occ_done = occ_other | (1u64 << king_dest) | (1u64 << rook_dest)
+        if b.is_attacked_occ(king_dest, them, occ_done) { continue }
+        let std_file: u64 = if queenside { 0 } else { 7 }
+        let m_target = if ksq == base + 4 && rfile == std_file { king_dest } else { rook_sq }
+        targets |= 1u64 << m_target
+    }
+    targets
+}
+
+@budget(max_heap_allocs: 0)
+priv fn FastBoard.pawn_targets(b: FastBoard, a: u64, us: u64, occ: u64, ksq: u64,
+    enemy_non_king: u64, checkmask: u64, pin_mask: u64, allowed: u64) -> u64 {
+    let empty = occ ^ ALL_SQUARES
+    let pushes: u64 = 0
+    if us == WHITE_IDX && a >= 8 {
+        let s1 = a - 8
+        if ((empty >> s1) & 1) != 0 {
+            pushes |= 1u64 << s1
+            if a / 8 == 6 && ((empty >> (a - 16)) & 1) != 0 { pushes |= 1u64 << (a - 16) }
+        }
+    } else if us == BLACK_IDX && a < 56 {
+        let s1 = a + 8
+        if ((empty >> s1) & 1) != 0 {
+            pushes |= 1u64 << s1
+            if a / 8 == 1 && ((empty >> (a + 16)) & 1) != 0 { pushes |= 1u64 << (a + 16) }
+        }
+    }
+    let caps = pawn_attacks_bb(us, a) & enemy_non_king
+    let targets = (pushes | caps) & checkmask & pin_mask & allowed
+    if b.ep < 64u8 {
+        let ep_bit = 1u64 << b.ep.to_u64()
+        if (allowed & ep_bit) != 0 && b.ep_legal_from(a, occ, ksq, us) {
+            targets |= ep_bit
+        }
+    }
+    targets
+}
+
+fn FastBoard.generate_legal(b: FastBoard, set: MoveSet, mut moves: Vec<Move>) {
+    moves.clear()
+    let us = b.turn.to_u64()
+    let ksq = b.kings[us].to_u64()
+    if ksq >= 64 { return }
+    let them = us ^ 1
+    let occ = b.occ()
+    let our = b.colors[us]
+    let enemy = b.colors[them]
+    let enemy_non_king = enemy & ((b.pieces[BB_KING] & enemy) ^ ALL_SQUARES)
+    let valid_dest = (our | (b.pieces[BB_KING] & enemy)) ^ ALL_SQUARES
+
+    let checkers = b.attackers(ksq, them)
+    let nchk = checkers.popcount()
+    let checkmask: u64 = if nchk == 0 { ALL_SQUARES }
+        else if nchk == 1 {
+            let csq = checkers.trailing_zeros()
+            between_bb(ksq, csq) | (1u64 << csq)
+        } else { 0 }
+    let pinned = if nchk < 2 { b.pinned(us) } else { 0 }
+
+    let all_moves = match set {
+        .All => true
+        .Tactical => false
+    }
+    let (targets_other, targets_pawn) = if all_moves {
+        (ALL_SQUARES, ALL_SQUARES)
+    } else {
+        let ep_mask = if b.ep < 64u8 { 1u64 << b.ep.to_u64() } else { 0 }
+        (enemy_non_king, enemy_non_king | BACK_RANKS | ep_mask)
+    }
+
+    // Precompute legal king moves (and castling for .All when not in check).
+    let king_targets: u64 = 0
+    let occ_no_king = occ ^ (1u64 << ksq)
+    let king_cands = king_attacks_bb(ksq) & valid_dest & targets_other
+    for _ in 0..king_cands.popcount() {
+        let t = king_cands.trailing_zeros()
+        king_cands &= king_cands - 1
+        if !b.is_attacked_occ(t, them, occ_no_king) { king_targets |= 1u64 << t }
+    }
+    if all_moves && nchk == 0 {
+        king_targets |= b.castling_targets(ksq, us, occ)
+    }
+
+    // Iterate our pieces in ascending origin order, and each piece's targets
+    // in ascending target order, matching Layout.moves ordering exactly.
+    let iter_our = our
+    for _ in 0..iter_our.popcount() {
+        let a = iter_our.trailing_zeros()
+        iter_our &= iter_our - 1
+        let code = b.board[a].to_u64()
+        let kind = (code & 7) - 1
+        if kind == BB_KING {
+            let kt = king_targets
+            for _ in 0..kt.popcount() {
+                let t = kt.trailing_zeros()
+                kt &= kt - 1
+                moves.push(Move { origin: Square(a), target: Square(t) })
+            }
+            continue
+        }
+        if nchk >= 2 { continue }
+        let bit_a = 1u64 << a
+        let pin_mask = if (pinned & bit_a) != 0 { line_bb(ksq, a) } else { ALL_SQUARES }
+        if kind == BB_PAWN {
+            let targets = b.pawn_targets(a, us, occ, ksq, enemy_non_king, checkmask, pin_mask, targets_pawn)
+            for _ in 0..targets.popcount() {
+                let t = targets.trailing_zeros()
+                targets &= targets - 1
+                if t / 8 == 0 || t / 8 == 7 {
+                    for promo in PROMOTIONS {
+                        moves.push(Move { origin: Square(a), target: Square(t), promotion: .Some(promo) })
+                    }
+                } else {
+                    moves.push(Move { origin: Square(a), target: Square(t) })
+                }
+            }
+        } else {
+            let raw = match kind {
+                1 => knight_attacks_bb(a)
+                2 => bishop_attacks_bb(a, occ)
+                3 => rook_attacks_bb(a, occ)
+                _ => bishop_attacks_bb(a, occ) | rook_attacks_bb(a, occ)
+            }
+            let targets = raw & valid_dest & checkmask & pin_mask & targets_other
+            for _ in 0..targets.popcount() {
+                let t = targets.trailing_zeros()
+                targets &= targets - 1
+                moves.push(Move { origin: Square(a), target: Square(t) })
+            }
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+fn FastBoard.has_legal_move(b: FastBoard) -> bool {
+    let us = b.turn.to_u64()
+    let ksq = b.kings[us].to_u64()
+    if ksq >= 64 { return false }
+    let them = us ^ 1
+    let occ = b.occ()
+    let our = b.colors[us]
+    let enemy = b.colors[them]
+    let enemy_non_king = enemy & ((b.pieces[BB_KING] & enemy) ^ ALL_SQUARES)
+    let valid_dest = (our | (b.pieces[BB_KING] & enemy)) ^ ALL_SQUARES
+
+    let occ_no_king = occ ^ (1u64 << ksq)
+    let king_cands = king_attacks_bb(ksq) & valid_dest
+    for _ in 0..king_cands.popcount() {
+        let t = king_cands.trailing_zeros()
+        king_cands &= king_cands - 1
+        if !b.is_attacked_occ(t, them, occ_no_king) { return true }
+    }
+
+    let checkers = b.attackers(ksq, them)
+    let nchk = checkers.popcount()
+    if nchk >= 2 { return false }
+    let checkmask: u64 = if nchk == 0 { ALL_SQUARES }
+        else {
+            let csq = checkers.trailing_zeros()
+            between_bb(ksq, csq) | (1u64 << csq)
+        }
+    let pinned = b.pinned(us)
+
+    let knights = b.pieces[BB_KNIGHT] & our & (pinned ^ ALL_SQUARES)
+    for _ in 0..knights.popcount() {
+        let a = knights.trailing_zeros()
+        knights &= knights - 1
+        if (knight_attacks_bb(a) & valid_dest & checkmask) != 0 { return true }
+    }
+
+    let bq = (b.pieces[BB_BISHOP] | b.pieces[BB_QUEEN]) & our
+    for _ in 0..bq.popcount() {
+        let a = bq.trailing_zeros()
+        bq &= bq - 1
+        let pin_mask = if (pinned & (1u64 << a)) != 0 { line_bb(ksq, a) } else { ALL_SQUARES }
+        if (bishop_attacks_bb(a, occ) & valid_dest & checkmask & pin_mask) != 0 { return true }
+    }
+
+    let rq = (b.pieces[BB_ROOK] | b.pieces[BB_QUEEN]) & our
+    for _ in 0..rq.popcount() {
+        let a = rq.trailing_zeros()
+        rq &= rq - 1
+        let pin_mask = if (pinned & (1u64 << a)) != 0 { line_bb(ksq, a) } else { ALL_SQUARES }
+        if (rook_attacks_bb(a, occ) & valid_dest & checkmask & pin_mask) != 0 { return true }
+    }
+
+    let pawns = b.pieces[BB_PAWN] & our
+    for _ in 0..pawns.popcount() {
+        let a = pawns.trailing_zeros()
+        pawns &= pawns - 1
+        let pin_mask = if (pinned & (1u64 << a)) != 0 { line_bb(ksq, a) } else { ALL_SQUARES }
+        if b.pawn_targets(a, us, occ, ksq, enemy_non_king, checkmask, pin_mask, ALL_SQUARES) != 0 {
+            return true
+        }
+    }
+
+    nchk == 0 && b.castling_targets(ksq, us, occ) != 0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn FastBoard.see_setup(b: FastBoard, m: Move) -> (bool, i64, i64, bool) {
+    let a: u64 = m.origin
+    let t: u64 = m.target
+    let code = b.board[a]
+    if code == 0 { return (false, 0, 0, false) }
+    let tc = b.board[t]
+    let us = b.turn.to_u64()
+    if tc != 0 && (tc >> 3).to_u64() == us { return (false, 0, 0, false) }
+    let att_kind = (code & 7).to_u64() - 1
+    let is_ep = att_kind == BB_PAWN && b.ep < 64u8 && t == b.ep.to_u64() &&
+        a % 8 != t % 8 && tc == 0
+    let cap_val: i64 = if tc != 0 {
+        SEE_VALUES[(tc & 7).to_u64() - 1]
+    } else if is_ep {
+        SEE_VALUES[BB_PAWN]
+    } else { 0 }
+    let promo_bonus: i64 = if m.promotion is .Some(promo) {
+        SEE_VALUES[promo_to_idx(promo)] - SEE_VALUES[BB_PAWN]
+    } else { 0 }
+    let next_victim: i64 = if m.promotion is .Some(promo) {
+        SEE_VALUES[promo_to_idx(promo)]
+    } else { SEE_VALUES[att_kind] }
+    (true, cap_val + promo_bonus, next_victim, is_ep)
+}
+
+@budget(max_heap_allocs: 0)
+fn FastBoard.see(b: FastBoard, m: Move) -> i64 {
+    let (valid, gain0, next_victim, is_ep) = b.see_setup(m)
+    if !valid { return 0 }
+    let a: u64 = m.origin
+    let t: u64 = m.target
+    let us = b.turn.to_u64()
+
+    let gain: [i64; 32] = [0; 32]
+    gain[0] = gain0
+    let occ = b.occ() ^ (1u64 << a)
+    if is_ep {
+        let cap_sq = if us == WHITE_IDX { t + 8 } else { t - 8 }
+        occ ^= 1u64 << cap_sq
+    }
+    let attackers = b.attackers_to(t, occ) & occ
+    let d: u64 = 1
+    let side = us ^ 1
+    while d < 32 {
+        let stm = attackers & b.colors[side]
+        if stm == 0 { break }
+        let att_k: u64 = 0
+        let att_sq: u64 = 64
+        for k in 0..6 {
+            let subset = stm & b.pieces[k]
+            if subset != 0 {
+                att_k = k
+                att_sq = subset.trailing_zeros()
+                break
+            }
+        }
+        occ ^= 1u64 << att_sq
+        if att_k == BB_PAWN || att_k == BB_BISHOP || att_k == BB_QUEEN || att_k == BB_KING {
+            attackers |= bishop_attacks_bb(t, occ) & (b.pieces[BB_BISHOP] | b.pieces[BB_QUEEN])
+        }
+        if att_k == BB_ROOK || att_k == BB_QUEEN || att_k == BB_KING {
+            attackers |= rook_attacks_bb(t, occ) & (b.pieces[BB_ROOK] | b.pieces[BB_QUEEN])
+        }
+        attackers &= occ
+        if att_k == BB_KING && (attackers & b.colors[side ^ 1]) != 0 { break }
+        gain[d] = next_victim - gain[d - 1]
+        next_victim = SEE_VALUES[att_k]
+        side ^= 1
+        d += 1
+    }
+    while d > 1 {
+        d -= 1
+        gain[d - 1] = -std.num.max(-gain[d - 1], gain[d])
+    }
+    gain[0]
+}
+
+@budget(max_heap_allocs: 0)
+fn FastBoard.see_ge(b: FastBoard, m: Move, threshold: i64) -> bool {
+    let (valid, gain0, next_victim, _) = b.see_setup(m)
+    if !valid { return 0 >= threshold }
+    if gain0 < threshold { return false }
+    if gain0 - next_victim >= threshold { return true }
+    b.see(m) >= threshold
+}

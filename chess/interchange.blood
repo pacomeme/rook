@@ -192,6 +192,9 @@ fn Position.pgn(p: Position) -> str {
     let root = p.root()
     let result = position_result(p)
     let s = "[Result \"$result\"]\n"
+    if p.opening_info() is .Some(info) {
+        s.push("[ECO \"${info.eco}\"]\n[Opening \"${info.name}\"]\n")
+    }
     if root.fen() != Position.opening().fen() {
         s.push("[SetUp \"1\"]\n[FEN \"${root.fen()}\"]\n")
     }

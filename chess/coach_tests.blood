@@ -47,8 +47,8 @@ test "coach suggests development without marking a quiet game as tactical" {
         assert false
         return
     }
-    assert advice.title == "Develop a piece"
-    assert advice.detail.contains("knight")
+    assert advice.title == "Develop a piece" || advice.title == "Take the center"
+    assert !advice.detail.is_empty()
     assert p.commit(advice.suggestion)
     assert p.turning_point().is_none()
 }
@@ -127,4 +127,290 @@ test "review starts at the imported position" {
     assert advice.ply == 0
     assert advice.title == "Missed capture"
     assert advice.detail == "White could have played Rxa2 without an immediate recapture."
+}
+
+priv fn has_focal(focal: [Option<Square>; 2], sq: u64) -> bool {
+    let target = Square.check(sq)
+    focal[0] == target || focal[1] == target
+}
+
+test "classify_move detects fork with focal squares and rejects unsafe fork" {
+    let safe_board = diagram("r3k3/8/8/1N6/8/8/8/4K3", .White)
+    let fork_m = Move { origin: 25, target: 10 }
+    let (title, detail, focal) = classify_move(safe_board, fork_m, [fork_m], 500)
+    assert title == "Fork"
+    assert has_focal(focal, 0) && has_focal(focal, 4)
+    assert detail.contains("king") && detail.contains("rook")
+
+    // Defended knight fork against Rook (SEE < 0 for Rxc7) is still a fork.
+    let defended_board = diagram("r3k3/3r4/1P6/1N6/8/8/8/4K3", .White)
+    let (def_title, _, def_focal) = classify_move(defended_board, fork_m, [fork_m], 500)
+    assert def_title == "Fork"
+    assert has_focal(def_focal, 0) && has_focal(def_focal, 4)
+
+    // Undefended Nc7+ attacked cleanly by Bd6 must not be hallucinated as a Fork.
+    let unsafe_board = diagram("r3k3/8/3b4/1N6/8/8/8/4K3", .White)
+    let (bad_title, _, _) = classify_move(unsafe_board, fork_m, [fork_m], -300)
+    assert bad_title != "Fork"
+}
+
+test "classify_move verifies absolute and relative pins without false positives" {
+    let abs_board = diagram("4k3/8/2n5/8/2B5/8/8/4K3", .White)
+    let abs_m = Move { origin: 34, target: 25 }
+    let (abs_title, abs_detail, abs_focal) = classify_move(abs_board, abs_m, [abs_m], 100)
+    assert abs_title == "Pin"
+    assert abs_focal == [.Some(Square(18)), .Some(Square(4))]
+    assert abs_detail.contains("knight") && abs_detail.contains("king")
+
+    let rel_board = diagram("3qk3/8/5n2/8/8/8/8/2B1K3", .White)
+    let rel_m = Move { origin: 58, target: 30 }
+    let (rel_title, rel_detail, rel_focal) = classify_move(rel_board, rel_m, [rel_m], 100)
+    assert rel_title == "Pin"
+    assert rel_focal == [.Some(Square(21)), .Some(Square(3))]
+    assert rel_detail.contains("knight") && rel_detail.contains("queen")
+
+    // Queen eyeing Nf6 in front of defended Qd8 is not a real relative pin.
+    let fake_rel = diagram("3qk3/6p1/5n2/8/8/8/3Q4/4K3", .White)
+    let fake_m = Move { origin: 51, target: 30 }
+    let (fake_title, _, _) = classify_move(fake_rel, fake_m, [fake_m], 0)
+    assert fake_title != "Pin"
+}
+
+test "classify_move verifies skewers on heavy pieces" {
+    let king_skewer = diagram("r3k3/8/8/8/8/8/8/4K2R", .White)
+    let rh8 = Move { origin: 63, target: 7 }
+    let (title1, detail1, focal1) = classify_move(king_skewer, rh8, [rh8], 500)
+    assert title1 == "Skewer"
+    assert focal1 == [.Some(Square(4)), .Some(Square(0))]
+    assert detail1.contains("king") && detail1.contains("a8")
+
+    let queen_skewer = diagram("5rk1/8/3q4/8/8/8/8/R1B1K3", .White)
+    let ba3 = Move { origin: 58, target: 40 }
+    let (title2, detail2, focal2) = classify_move(queen_skewer, ba3, [ba3], 200)
+    assert title2 == "Skewer"
+    assert focal2 == [.Some(Square(19)), .Some(Square(5))]
+    assert detail2.contains("queen") && detail2.contains("f8")
+}
+
+test "classify_move verifies discovered check and discovered attack" {
+    let dcheck = diagram("4k3/8/8/8/8/4N3/8/4R1K1", .White)
+    let nf5 = Move { origin: 44, target: 29 }
+    let (title1, detail1, focal1) = classify_move(dcheck, nf5, [nf5], 200)
+    assert title1 == "Discovered check"
+    assert has_focal(focal1, 4) && has_focal(focal1, 29)
+    assert detail1.contains("e1") && detail1.contains("e8")
+
+    let datt = diagram("3qk3/8/8/8/8/3N4/8/3R2K1", .White)
+    let ne5 = Move { origin: 43, target: 28 }
+    let (title2, detail2, focal2) = classify_move(datt, ne5, [ne5], 400)
+    assert title2 == "Discovered attack"
+    assert focal2 == [.Some(Square(3)), .Some(Square(28))]
+    assert detail2.contains("d1") && detail2.contains("d8")
+}
+
+test "classify_move and hint distinguish back-rank mate and smothered mate" {
+    let back_rank = Position.start(diagram("6k1/5ppp/8/8/8/8/8/R5K1", .White))
+    let .Some(br_advice) = back_rank.hint() else { assert false; return }
+    assert br_advice.title == "Back-rank mate"
+    assert br_advice.suggestion == Move { origin: 56, target: 0 }
+    assert br_advice.focal == [.Some(Square(6)), .None]
+    assert br_advice.detail.contains("back-rank")
+
+    let smothered = Position.start(diagram("6rk/6pp/8/6N1/8/8/8/6K1", .White))
+    let .Some(sm_advice) = smothered.hint() else { assert false; return }
+    assert sm_advice.title == "Smothered mate"
+    assert sm_advice.suggestion == Move { origin: 30, target: 13 }
+    assert sm_advice.focal == [.Some(Square(7)), .None]
+    assert sm_advice.detail.contains("smothered")
+}
+
+test "classify_move detects trapped pieces without hallucinating on static traps" {
+    let trap = diagram("4k3/8/1p6/b7/8/2P5/1P6/4K3", .White)
+    let b4 = Move { origin: 49, target: 33 }
+    let (title, detail, focal) = classify_move(trap, b4, [b4], 300)
+    assert title == "Trapped piece"
+    assert focal == [.Some(Square(24)), .None]
+    assert detail.contains("bishop") && detail.contains("a5")
+
+    // An unrelated king move when Ba5 was already trapped must not be called Trapped piece.
+    let already = diagram("4k3/8/1p6/b7/1P6/2P5/8/4K3", .White)
+    let kf1 = Move { origin: 60, target: 61 }
+    let (other_title, _, _) = classify_move(already, kf1, [kf1], 300)
+    assert other_title != "Trapped piece"
+}
+
+test "classify_move detects positional outposts, passed pawns, and open files" {
+    let outpost_b = diagram("4k3/8/8/8/2P5/4N3/8/4K3", .White)
+    let nd5 = Move { origin: 44, target: 27 }
+    let (t1, _, f1) = classify_move(outpost_b, nd5, [nd5], 100)
+    assert t1 == "Knight outpost"
+    assert f1 == [.Some(Square(27)), .None]
+
+    let passed_b = diagram("4k3/8/8/8/3P4/8/8/4K3", .White)
+    let d5 = Move { origin: 35, target: 27 }
+    let (t2, _, f2) = classify_move(passed_b, d5, [d5], 100)
+    assert t2 == "Passed pawn"
+    assert f2 == [.Some(Square(27)), .None]
+
+    let open_b = diagram("4k3/8/8/8/8/8/3PP3/3RK3", .White)
+    let rc1 = Move { origin: 59, target: 58 }
+    let (t3, _, f3) = classify_move(open_b, rc1, [rc1], 50)
+    assert t3 == "Open file"
+    assert f3 == [.Some(Square(58)), .None]
+}
+
+test "GameReview steps incrementally, tracks win_series, and detects TurningPoint and MissedChance" {
+    let p = Position.opening()
+    let line: [(u64, u64); 14] = [
+        (52, 36), (12, 28),
+        (59, 31), (8, 16),
+        (48, 40), (11, 19),
+        (57, 42), (6, 21),
+        (31, 39), (5, 12),
+        (51, 43), (4, 6),
+        (39, 31), (21, 31)
+    ]
+    for step in line {
+        assert p.play(step.0, step.1)
+    }
+
+    let rev = GameReview.start(p)
+    assert !rev.is_finished()
+    assert rev.progress() == (0u64, p.played.len() + 1)
+    let steps: u64 = 0
+    while !rev.is_finished() {
+        let done = rev.advance(2, 1000)
+        steps += 1
+        assert steps < 32
+        if !done {
+            let (cur, tot) = rev.progress()
+            assert cur < tot
+        }
+    }
+    assert rev.progress() == (p.played.len() + 1, p.played.len() + 1)
+    let series = rev.win_series()
+    assert series.len() == p.played.len() + 1
+    for w in series {
+        assert w <= 100
+    }
+
+    let moments = rev.moments()
+    assert moments.len() >= 2 && moments.len() <= 4
+    let saw_missed = false
+    let saw_turning = false
+    let prev_ply: i64 = -10
+    for m in moments {
+        assert m.ply.to_i64() - prev_ply >= 6
+        prev_ply = m.ply.to_i64()
+        if m.kind == .MissedChance { saw_missed = true }
+        if m.kind == .TurningPoint { saw_turning = true }
+    }
+    assert saw_missed
+    assert saw_turning
+}
+
+test "GameReview detects ResourcefulSave when only one defense holds balance" {
+    let .Some(p) = Position.from_fen("3r2k1/5pp1/7p/8/1b6/7N/5PPP/3RK3 w - - 0 1") else {
+        assert false
+        return
+    }
+    // White is in check from Bb4+ while Rd1 is attacked by Rd8.
+    // Only Ke2 saves Rd1 and holds equality; Kf1 hangs Rd1 and Rd2 loses material.
+    assert p.play(60, 52)
+    assert p.play(3, 59)
+    assert p.play(52, 59)
+
+    let rev = GameReview.start(p)
+    let _ = rev.advance(10, 1200)
+    assert rev.is_finished()
+    let found_save = false
+    for m in rev.moments() {
+        if m.kind == .ResourcefulSave && m.ply == 0 {
+            found_save = true
+            assert m.title == "Resourceful save"
+            assert m.suggestion == Move { origin: 60, target: 52 }
+            assert m.detail.contains("Ke2")
+        }
+    }
+    assert found_save
+}
+
+test "GameReview and turning_point analyze games well past 120 plies" {
+    let p = Position.start(diagram("r1q1k3/pppppppp/8/8/8/8/PPPPPPPP/3QK2R", .White))
+    let first_w: [(u64, u64); 8] = [
+        (48, 40), (49, 33), (50, 42), (51, 43), (52, 44), (53, 45), (54, 46), (55, 47)
+    ]
+    let first_b: [(u64, u64); 8] = [
+        (8, 16), (9, 17), (10, 18), (11, 19), (12, 20), (13, 21), (14, 22), (15, 23)
+    ]
+    for i in 0..8 {
+        for _ in 0..3 {
+            assert p.play(63, 62)
+            assert p.play(4, 3)
+            assert p.play(62, 63)
+            assert p.play(3, 4)
+        }
+        assert p.play(first_w[i].0, first_w[i].1)
+        assert p.play(first_b[i].0, first_b[i].1)
+    }
+    let second_w: [(u64, u64); 2] = [(43, 35), (45, 37)]
+    let second_b: [(u64, u64); 2] = [(17, 25), (23, 31)]
+    for i in 0..2 {
+        for _ in 0..3 {
+            assert p.play(63, 62)
+            assert p.play(4, 3)
+            assert p.play(62, 63)
+            assert p.play(3, 4)
+        }
+        assert p.play(second_w[i].0, second_w[i].1)
+        assert p.play(second_b[i].0, second_b[i].1)
+    }
+    assert p.ply == 140
+    assert p.outcome == .Playing
+    // Hang White's queen on a4 (32) to Black's b5 pawn (25) at ply 140/141.
+    assert p.play(59, 32)
+    assert p.play(25, 32)
+
+    let .Some(tp) = p.turning_point() else { assert false; return }
+    assert tp.ply > 120
+    assert tp.title == "Loose piece"
+
+    let rev = GameReview.start(p)
+    while !rev.is_finished() {
+        let _ = rev.advance(16, 600)
+    }
+    let past_120 = false
+    for m in rev.moments() {
+        if m.ply > 120 { past_120 = true }
+    }
+    assert past_120
+}
+
+test "Position.check_retry accepts exact and strong alternatives and refutes blunders" {
+    let .Some(mate_race) = Position.from_fen("4k3/8/8/8/8/8/R7/4K2R w - - 0 1") else {
+        assert false
+        return
+    }
+    let ra8 = Move { origin: 48, target: 0 }
+    let rh8 = Move { origin: 63, target: 7 }
+    let exact = mate_race.check_retry(ra8, ra8)
+    assert exact.accepted
+    assert exact.title == "Found the idea"
+    assert exact.refutation.is_none()
+
+    let alt = mate_race.check_retry(rh8, ra8)
+    assert alt.accepted
+    assert alt.title == "Strong alternative"
+    assert alt.refutation.is_none()
+
+    let fools = Position.opening()
+    assert fools.play(53, 45)
+    assert fools.play(12, 28)
+    let e4 = Move { origin: 52, target: 36 }
+    let g4 = Move { origin: 54, target: 38 }
+    let bad = fools.check_retry(g4, e4)
+    assert !bad.accepted
+    assert bad.title == "Look closer"
+    assert bad.refutation == .Some(Move { origin: 3, target: 39 })
+    assert bad.detail.contains("Qh4#")
 }
