@@ -399,7 +399,7 @@ function oraclePly(game, line, context) {
   return { after, result };
 }
 
-test('browser moves, notation, pieces and turn match python-chess over 9,801 plies', async t => {
+test('browser moves, notation, pieces, turn and outcomes match python-chess over 9,801 plies', async t => {
   const game = await opening(t, 'Two players');
   const [corpus] = oracleBlocks();
   let games = 0;
@@ -411,26 +411,34 @@ test('browser moves, notation, pieces and turn match python-chess over 9,801 pli
       games++;
       continue;
     }
-    oraclePly(game, line, line);
+    const { after, result } = oraclePly(game, line, line);
+    oracleOutcome(after, result, line);
     plies++;
   }
   assert.equal(games, 50);
   assert.equal(plies, 9801);
 });
 
-const drawStatuses = {
+const oracleStatuses = {
   threefold_repetition: 'Draw · Threefold repetition',
   fivefold_repetition: 'Draw · Fivefold repetition',
   fifty_moves: 'Draw · 50 moves',
   seventyfive_moves: 'Draw · 75 moves',
   'checkmate:white': 'White wins · Checkmate',
+  'checkmate:black': 'Black wins · Checkmate',
+  insufficient_material: 'Draw · Dead position',
+  stalemate: 'Draw · Stalemate',
 };
 
-function oracleDrawOutcome(state, result, context) {
+function oracleOutcome(state, result, context) {
   assert.equal(state.over, result !== 'playing', context);
   if (state.over) {
-    assert.equal(state.status, drawStatuses[result], context);
+    assert.equal(state.status, oracleStatuses[result], context);
     assert.deepEqual(state.legal, [], context);
+  } else {
+    const side = state.turn === 'white' ? 'White' : 'Black';
+    assert.equal(state.status, `${side} ${state.check ? 'in check' : 'to move'}`, context);
+    assert.ok(state.legal.length > 0, context);
   }
 }
 
@@ -471,10 +479,10 @@ test('browser draw scenarios match python-chess', async t => {
         const context = `${name}, action ${i + 1}: ${action} ${expected}`;
         if (action === 'claim') {
           oracleClaim(game, witnesses, context);
-          oracleDrawOutcome(game.state(), expected, context);
+          oracleOutcome(game.state(), expected, context);
         } else {
           const { after, result } = oraclePly(game, line, context);
-          oracleDrawOutcome(after, result, context);
+          oracleOutcome(after, result, context);
         }
       }
       const after = game.state();
