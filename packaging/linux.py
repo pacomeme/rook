@@ -254,11 +254,10 @@ def build_appimage(stage, appdir, tools, artifact, version, env):
         "VERSION": version,
         "APPIMAGE_EXTRACT_AND_RUN": "1",
     }
+    # The pinned appimagetool bundles a zstd-only SquashFS builder.
     run(
         appimagetool,
         "--no-appstream",
-        "--comp",
-        "xz",
         "--runtime-file",
         tools / "appimage-runtime",
         appdir,
