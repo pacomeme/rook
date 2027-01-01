@@ -155,8 +155,11 @@ static unsigned __stdcall update_worker(void *arg) {
         store_error("could not create request");
         goto cleanup;
     }
-    DWORD redirect = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
-    (void)WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY, &redirect, sizeof(redirect));
+    DWORD redirect = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+    if (!WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY, &redirect, sizeof(redirect))) {
+        store_error("could not set redirect policy");
+        goto cleanup;
+    }
     (void)WinHttpAddRequestHeaders(request, L"Accept: application/json\r\n", (DWORD)-1, WINHTTP_ADDREQ_FLAG_ADD);
     if (wetag) {
         size_t hlen = wcslen(wetag) + 24;
