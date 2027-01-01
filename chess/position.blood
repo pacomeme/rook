@@ -2,10 +2,10 @@ namespace rook
 
 // FIDE Laws 5, 6.9 and 9. A claim is an action; it is never implicit in a move.
 @derive(Copy, Eq)
-enum Draw { Stalemate, Dead, Agreement, Threefold, Fifty, Fivefold, SeventyFive, NoMate }
+enum Draw { Stalemate, Dead, Agreement, Threefold, Fifty, Fivefold, SeventyFive, NoMate, Declared }
 
 @derive(Copy, Eq)
-enum Win { Mate, Resignation, Time }
+enum Win { Mate, Resignation, Time, Declared }
 
 @derive(Copy, Eq)
 enum Outcome {
@@ -137,7 +137,8 @@ fn Position.commit(mut p: Position, m: Move) -> bool
     p.previous_layout = .Some(std.mem.replace(mut p.layout, move next))
     p.ply += 1
     let number = p.fullmove
-    if piece.side == .Black { p.fullmove += 1 }
+    // Fullmove is notation metadata. An imported counter must not prevent play or overflow.
+    if piece.side == .Black && p.fullmove < std.u64.MAX { p.fullmove += 1 }
     p.last = .Some(m)
     p.record()
     if p.check {

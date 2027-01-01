@@ -236,6 +236,20 @@ function sanitizeDrill(raw) {
   }
 }
 
+export function recordDrillAttempt(drills, session, id, outcome) {
+  if (session.completed) return false
+  // The first miss is durable even if the player never finishes this drill.
+  const first = !session.hadMiss
+  const solved = outcome === 'solved'
+  const result = first ? drills.record(id, solved) : null
+  if (first && solved) session.cleanCount++
+  if (!solved) session.hadMiss = true
+  session.completed = outcome !== 'missed'
+  session.lastInterval = 'Due again soon'
+  if (solved && result) session.lastInterval = result.mastered ? 'Mastered' : `Next in ${result.interval}`
+  return first
+}
+
 export function createDrills(engine) {
   let durable = new Map()
   const pending = new Map()

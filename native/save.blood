@@ -179,21 +179,22 @@ fn Board.resume_latest(mut b: Board) needs { std.sys.Fs, std.sys.Clock } {
     }
 }
 
-priv fn Board.bookmark(mut b: Board) needs { std.sys.Fs } {
-    let .Some(slot) = b.save_slot else { return }
+priv fn Board.bookmark(mut b: Board) -> bool needs { std.sys.Fs } {
+    let .Some(slot) = b.save_slot else { return true }
     let bookmark = std.bytes.Bytes.with_capacity(8)
     bookmark.push_u64_le(if b.game.position.outcome == .Playing { b.game_id } else { 0 })
     std.sys.Fs.make_dir_all(slot.directory) catch {
-        std.sys.IoError { .. } => { b.notice = "Couldn’t save the current game."; return }
+        std.sys.IoError { .. } => { b.notice = "Couldn’t save the current game."; return false }
     }
     std.sys.Fs.write_atomic(slot.active_path(), bookmark.view_of()) catch {
-        std.sys.IoError { .. } => { b.notice = "Couldn’t save the current game." }
+        std.sys.IoError { .. } => { b.notice = "Couldn’t save the current game."; return false }
     }
+    true
 }
 
 priv fn Board.persist(mut b: Board) needs { std.sys.Fs, std.sys.Clock } {
     let .Some(slot) = b.save_slot else { return }
-    b.dirty_document = false
+    b.dirty_document = true
     let p = b.game.position
     let custom = p.root().fen() != Position.opening().fen()
     let keep = p.ply > 0 || custom || p.outcome != .Playing
@@ -219,7 +220,7 @@ priv fn Board.persist(mut b: Board) needs { std.sys.Fs, std.sys.Clock } {
             std.sys.IoError { .. } => { b.notice = "Couldn’t save. Export a PGN copy." }
         }
     }
-    b.bookmark()
+    b.dirty_document = !b.bookmark()
 }
 
 @derive(Copy, Eq)
@@ -259,12 +260,14 @@ fn Board.update_native(mut b: Board, raw: Msg, mut cmds: ui.Cmds<Msg>) needs { s
         b.partial_drills = partial_drills
     }
     let reviewing = b.review.is_some()
+    let opening = if event is .Tool { tool: .Open { index } } { index < b.recent.len() } else { false }
     let before = SavedState.from_game(b.game)
     let display = b.display
     let msg = b.update_realtime(event, mut cmds)
     if b.drills_dirty && b.save_slot is .Some(slot) {
-        b.drills_dirty = false
-        if !slot.store_drills(b.drills) {
+        if slot.store_drills(b.drills) {
+            b.drills_dirty = false
+        } else {
             b.notice = "Couldn’t save mistake notebook on this device."
         }
     }
@@ -273,10 +276,9 @@ fn Board.update_native(mut b: Board, raw: Msg, mut cmds: ui.Cmds<Msg>) needs { s
         slot.store_display(b.display) catch { std.sys.IoError { .. } => { b.notice = "Couldn’t save settings on this device." } }
     }
     if b.review.is_some() || (reviewing && !b.dirty_document) { return }
-    if msg is .Tool { tool: .Open { .. } } && b.dirty_document {
-        b.dirty_document = false
+    if opening && b.dirty_document {
         b.saved_bytes = b.game.save()
-        b.bookmark()
+        b.dirty_document = !b.bookmark()
         return
     }
     // Continue only applies a game that has already been saved. Remember

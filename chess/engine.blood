@@ -559,7 +559,7 @@ priv fn Search.enter_node(mut s: Search, ply: u64, board: FastBoard, key: u64,
     let tt_move: Option<Move> = .None
     let probe_depth = if eff_depth > 0 { eff_depth } else { -(q_ply.to_i64()) }
     if ply > 0 {
-        if s.tt.probe(key, ply) is .Some((tt_score, tt_depth, tt_bound, ttm)) {
+        if s.tt.probe(key, ply, quiet) is .Some((tt_score, tt_depth, tt_bound, ttm)) {
             tt_move = ttm
             if !pv_node && tt_depth >= probe_depth {
                 if tt_bound == TT_EXACT ||
@@ -846,17 +846,15 @@ priv fn Search.accept(mut s: Search, value: i64) {
             }
         }
 
-        if s.stack[i].quiet < 90 {
-            let bound = if s.stack[i].score >= s.stack[i].beta { TT_LOWER }
-                else if s.stack[i].score <= s.stack[i].orig_alpha { TT_UPPER }
-                else { TT_EXACT }
-            // Avoid storing QSearch TT_UPPER when delta pruning may have dropped captures.
-            if s.stack[i].rem_depth > 0 || s.stack[i].in_check || bound != TT_UPPER {
-                let store_depth = if s.stack[i].rem_depth > 0 { s.stack[i].rem_depth }
-                    else { -(s.stack[i].q_ply.to_i64()) }
-                let store_best: Option<Move> = if bound == TT_UPPER { .None } else { s.stack[i].best_move }
-                s.tt.store(s.stack[i].key, s.stack[i].score, store_depth, bound, store_best, i)
-            }
+        let bound = if s.stack[i].score >= s.stack[i].beta { TT_LOWER }
+            else if s.stack[i].score <= s.stack[i].orig_alpha { TT_UPPER }
+            else { TT_EXACT }
+        // Avoid storing QSearch TT_UPPER when delta pruning may have dropped captures.
+        if s.stack[i].rem_depth > 0 || s.stack[i].in_check || bound != TT_UPPER {
+            let store_depth = if s.stack[i].rem_depth > 0 { s.stack[i].rem_depth }
+                else { -(s.stack[i].q_ply.to_i64()) }
+            let store_best: Option<Move> = if bound == TT_UPPER { .None } else { s.stack[i].best_move }
+            s.tt.store(s.stack[i].key, s.stack[i].score, store_depth, bound, store_best, i, s.stack[i].quiet)
         }
 
         reply = -s.stack[i].score
@@ -945,9 +943,9 @@ priv fn Search.complete_iteration(mut s: Search) {
             s.best_score = root_score
             s.best_pv = move cur_pv
             s.top_first = .Some((best_move, root_score))
-            if s.stack[0].quiet < 90 {
-                s.tt.store(s.stack[0].key, root_score, s.depth.to_i64(), TT_EXACT, .Some(best_move), 0)
-            }
+            s.top_second = .None
+            s.second_pv_moves.clear()
+            s.tt.store(s.stack[0].key, root_score, s.depth.to_i64(), TT_EXACT, .Some(best_move), 0, s.stack[0].quiet)
             s.mpv_pass = 1u8
             s.aspiration_delta = 0
             s.candidate = .None
@@ -1055,8 +1053,8 @@ priv fn Search.complete_iteration(mut s: Search) {
     s.top_first = .Some((best_move, root_score))
     s.top_second = if second_idx is .Some(j) { .Some((s.stack[0].moves[j], second_score)) } else { .None }
 
-    if s.variation.is_none() && s.stack[0].quiet < 90 {
-        s.tt.store(s.stack[0].key, root_score, s.depth.to_i64(), TT_EXACT, .Some(best_move), 0)
+    if s.variation.is_none() {
+        s.tt.store(s.stack[0].key, root_score, s.depth.to_i64(), TT_EXACT, .Some(best_move), 0, s.stack[0].quiet)
     }
 
     // Win% Softmax move selection for Easy and early-ply Normal/Hard opening variety.

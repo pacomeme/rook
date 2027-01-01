@@ -64,6 +64,7 @@ priv fn result_name(p: rook.Position) -> str {
                 .Mate => "checkmate"
                 .Resignation => "resignation"
                 .Time => "time"
+                .Declared => "declared"
             }
             "$result:$winner"
         }
@@ -77,6 +78,7 @@ priv fn result_name(p: rook.Position) -> str {
             .Threefold => "threefold_repetition"
             .Fifty => "fifty_moves"
             .NoMate => "no_mate"
+            .Declared => "declared_draw"
         }
     }
 }

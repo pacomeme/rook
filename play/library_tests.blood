@@ -54,7 +54,8 @@ test "resigning after declining a draw still saves a restorable result" {
 }
 
 test "PGN declared results survive archive replay" {
-    let texts: [str; 4] = ["1. e4 1/2-1/2", "1. e4 1-0", "1. e4 0-1", "1/2-1/2"]
+    let texts: [str; 5] = ["1. e4 1/2-1/2", "1. e4 1-0", "1. e4 0-1", "1/2-1/2",
+        "[Termination \"time forfeit\"]\n\n1. e4 1-0"]
     for text in texts {
         let .Some(p) = Position.from_pgn(text) else { assert false; return }
         let g = Game { position: move p }
@@ -71,7 +72,7 @@ test "PGN declared results survive archive replay" {
     let .Some(p) = Position.from_pgn(pgn) else { assert false; return }
     let g = Game { position: move p }
     let .Some(restored) = Game.load_record(g.record()) else { assert false; return }
-    assert restored.position.outcome == .Won { side: .White, reason: .Resignation }
+    assert restored.position.outcome == .Won { side: .White, reason: .Declared }
     assert restored.position.pgn() == g.position.pgn()
 }
 

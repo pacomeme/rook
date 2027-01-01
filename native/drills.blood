@@ -159,17 +159,20 @@ fn Board.advance_drill(mut b: Board) {
 
 fn Board.record_active_drill(mut b: Board, outcome: DrillOutcome) {
     let .Some(ds) = b.drill_session else { return }
-    if ds.index >= ds.queue.len() { return }
+    if ds.completed || ds.index >= ds.queue.len() { return }
     let id = ds.queue[ds.index]
     match outcome {
         .Solved => {
             let clean = !ds.had_miss
-            let updated = record_drill_result(mut b.drills, id, clean, b.clock_sec)
-            b.drills_dirty = true
-            let label = if updated is .Some(d) {
+            let updated: Option<Drill> = if clean {
+                let result = record_drill_result(mut b.drills, id, true, b.clock_sec)
+                b.drills_dirty = true
+                result
+            } else { .None }
+            let label = if !clean { "Due again soon" }
+            else if updated is .Some(d) {
                 if d.mastered() { "Mastered" }
-                else if clean { "Next in ${drill_interval_label(d.box)}" }
-                else { "Due again soon" }
+                else { "Next in ${drill_interval_label(d.box)}" }
             } else { "" }
             b.drill_session = .Some(DrillSession {
                 queue: ds.queue.clone(),

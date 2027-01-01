@@ -173,6 +173,83 @@ test "native autosave leaves play available when storage cannot be written" {
     }
 }
 
+test "native game history retries a busy save without another move" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let temp = std.test.TempDir.with_prefix("rook-retry-game")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let slot = SaveSlot.in_directory(temp.path())
+        let board = bot_board(true)
+        board.game.mode = .Local
+        board.load_save(SaveSlot.in_directory(temp.path()))
+        let cmds = ui.Cmds.new<Msg>()
+        {
+            let path = temp.join("history.save")?
+            let .Some(lock) = std.sys.Fs.try_lock_path(path)? else { assert false; return }
+            defer std.sys.Fs.Lock.release(move lock)
+            autosave_click(mut board, 52, mut cmds)
+            autosave_click(mut board, 36, mut cmds)
+            assert board.game.position.notation() == "1. e4"
+            assert slot.recent().is_empty()
+            assert board.dirty_document
+            board.update_native(.Tool { tool: .Open { index: 0 } }, mut cmds)
+            assert board.dirty_document
+        }
+
+        board.update_native(.Choose { command: .More }, mut cmds)
+        assert !board.dirty_document
+        assert slot.recent().len() == 1
+        let reopened = bot_board(true)
+        reopened.load_save(SaveSlot.in_directory(temp.path()))
+        reopened.resume_latest()
+        assert reopened.game.position.notation() == "1. e4"
+    }
+}
+
+test "native notebook keeps and retries progress when reopening after a failed save" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let temp = std.test.TempDir.with_prefix("rook-retry-drills")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let slot = SaveSlot.in_directory(temp.path())
+        let .Some(position) = Position.from_fen("6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1") else {
+            assert false
+            return
+        }
+        let mate = Move { origin: 59, target: 3 }
+        let advice = Advice {
+            ply: 0, title: "Back-rank mate", detail: "Rd8# is mate.", suggestion: mate,
+            kind: .MissedChance, line: [mate]
+        }
+        let .Some(drill) = drill_from_moment(position, Move { origin: 53, target: 45 }, advice, 1) else {
+            assert false
+            return
+        }
+        let id = drill.id
+        let deck: Vec<Drill> = []
+        deck.push(move drill)
+        assert slot.store_drills(deck)
+        let board = bot_board(true)
+        board.load_save(SaveSlot.in_directory(temp.path()))
+        let cmds = ui.Cmds.new<Msg>()
+        {
+            let path = temp.join("drills.save")?
+            let .Some(lock) = std.sys.Fs.try_lock_path(path)? else { assert false; return }
+            defer std.sys.Fs.Lock.release(move lock)
+            assert record_drill_result(mut board.drills, id, false, 2).is_some()
+            board.drills_dirty = true
+            board.update_native(.Tool { tool: .Drills }, mut cmds)
+            assert board.drills_dirty
+            assert board.drills[0].attempts == 1
+            let (saved, warning) = slot.read_drills()
+            assert !warning && saved[0].attempts == 0
+        }
+
+        board.update_native(.Tool { tool: .Drills }, mut cmds)
+        assert !board.drills_dirty
+        let (saved, warning) = slot.read_drills()
+        assert !warning && saved[0].attempts == 1
+    }
+}
+
 test "native Black-seat start and resume schedule one fresh computer reply" {
     let fresh = bot_board(true)
     let cmds = ui.Cmds.new<Msg>()

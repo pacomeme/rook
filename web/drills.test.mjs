@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createDrills } from '../site/study.mjs';
+import { storedAdaptiveRating } from '../site/platform.mjs';
+import { createDrills, recordDrillAttempt } from '../site/study.mjs';
+
+test('browser adaptive startup distinguishes a missing setting from zero', () => {
+  for (const [saved, expected] of [[null, 500], ['', 500], ['0', 0], ['742', 742], ['1001', 500]]) {
+    assert.equal(storedAdaptiveRating(saved, 500), expected, `stored rating ${saved}`);
+  }
+});
 
 function storage(t) {
   const data = new Map();
@@ -52,6 +59,31 @@ function seed() {
 function progress() {
   return createDrills(engine).entries().map(({ id, box, attempts, solved }) => [id, box, attempts, solved]).sort();
 }
+
+test('browser drill misses are recorded once even when followed by a solve or reveal', t => {
+  storage(t);
+  const [drills] = seed();
+  for (const [i, completion] of ['solved', 'revealed'].entries()) {
+    const session = { hadMiss: false, completed: false, cleanCount: 0 };
+    const key = id(i);
+    assert.ok(recordDrillAttempt(drills, session, key, 'missed'));
+    const recorded = progress().find(([id]) => id === key);
+    assert.deepEqual(recorded, [key, 0, 1, 0]);
+    assert.equal(session.completed, false);
+    assert.equal(recordDrillAttempt(drills, session, key, 'missed'), false);
+    assert.equal(recordDrillAttempt(drills, session, key, completion), false);
+    assert.deepEqual(progress().find(([id]) => id === key), recorded);
+    assert.equal(session.completed, true);
+    assert.equal(session.cleanCount, 0);
+    assert.equal(session.lastInterval, 'Due again soon');
+  }
+  const clean = { hadMiss: false, completed: false, cleanCount: 0 };
+  assert.ok(recordDrillAttempt(drills, clean, id(0), 'solved'));
+  assert.equal(recordDrillAttempt(drills, clean, id(0), 'solved'), false);
+  assert.deepEqual(progress().find(([key]) => key === id(0)), [id(0), 1, 2, 1]);
+  assert.equal(clean.cleanCount, 1);
+  assert.equal(clean.lastInterval, 'Next in 1 day');
+});
 
 test('two preloaded tabs retain progress on different drills', t => {
   storage(t);

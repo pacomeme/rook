@@ -27,13 +27,13 @@ fn Game.record(g: Game) -> str {
         .Playing => "P"
         .Won { side, reason } => {
             let s = if side == .White { "W" } else { "B" }
-            let r = match reason { .Mate => "M", .Resignation => "R", .Time => "T" }
+            let r = match reason { .Mate => "M", .Resignation => "R", .Time => "T", .Declared => "U" }
             "$s$r"
         }
         .Drawn { reason } => match reason {
             .Stalemate => "DS", .Dead => "DD", .Agreement => "DA"
             .Threefold => "DT", .Fifty => "DF", .Fivefold => "DV"
-            .SeventyFive => "DS75", .NoMate => "DN"
+            .SeventyFive => "DS75", .NoMate => "DN", .Declared => "DU"
         }
     }
     let out = "R2|${p.root().fen()}|$mode|$level_field|$human|$offer|$outcome|"
@@ -109,6 +109,8 @@ fn Game.load_record(text: str) -> Option<Game> {
         "BR" => .Won { side: .Black, reason: .Resignation }
         "WT" => .Won { side: .White, reason: .Time }
         "BT" => .Won { side: .Black, reason: .Time }
+        "WU" => .Won { side: .White, reason: .Declared }
+        "BU" => .Won { side: .Black, reason: .Declared }
         "DS" => .Drawn { reason: .Stalemate }
         "DD" => .Drawn { reason: .Dead }
         "DA" => .Drawn { reason: .Agreement }
@@ -117,6 +119,7 @@ fn Game.load_record(text: str) -> Option<Game> {
         "DV" => .Drawn { reason: .Fivefold }
         "DS75" => .Drawn { reason: .SeventyFive }
         "DN" => .Drawn { reason: .NoMate }
+        "DU" => .Drawn { reason: .Declared }
         _ => return .None
     }
     if parts[5] == "O" || parts[5] == "D" {
@@ -124,12 +127,10 @@ fn Game.load_record(text: str) -> Option<Game> {
         if parts[5] == "D" && !p.reply(false) { return .None }
     } else if parts[5] != "-" { return .None }
     if p.outcome != target {
-        // PGN declares a result without recording a draw offer or the
-        // circumstances of resignation. A forced replay result cannot be
-        // overridden by such a declaration.
+        // Neither an imported result nor a legacy record may override a forced replay result.
         if p.outcome != .Playing { return .None }
         match target {
-            .Won { reason: .Resignation, .. } | .Drawn { reason: .Agreement } => {
+            .Won { reason: .Resignation | .Declared, .. } | .Drawn { reason: .Agreement | .Declared } => {
                 if p.offered || p.declined { return .None }
                 p.outcome = target
             }

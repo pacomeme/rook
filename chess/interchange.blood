@@ -40,14 +40,15 @@ priv fn piece_fen(p: Piece) -> str {
     } else { s }
 }
 
-priv fn fen_number(s: str) -> Option<u64> {
-    if s.is_empty() || s.len() > 7 { return .None }
+priv fn fen_number(s: str, max_digits: u64 = 7) -> Option<u64> {
+    if s.is_empty() || s.len() > max_digits { return .None }
+    let n: u64 = 0
     for i in 0..s.len() {
-        if s.byte(i) < 48 || s.byte(i) > 57 { return .None }
-    }
-    let n = std.num.parse_u64(s) catch {
-        std.Malformed { .. } => return .None
-        std.Overflow { .. } => return .None
+        let c = s.byte(i)
+        if c < 48 || c > 57 { return .None }
+        let digit = (c - 48).to_u64()
+        if n > (std.u64.MAX - digit) / 10 { return .None }
+        n = n * 10 + digit
     }
     .Some(n)
 }
@@ -129,8 +130,8 @@ fn Position.from_fen(text: str) -> Option<Position> {
         layout.ep = .Some(sq)
     }
     let .Some(quiet) = fen_number(fields[4]) else { return .None }
-    let .Some(fullmove) = fen_number(fields[5]) else { return .None }
-    if fullmove == 0 || fullmove > 1000000 { return .None }
+    let .Some(fullmove) = fen_number(fields[5], 20) else { return .None }
+    if fullmove == 0 { return .None }
     if layout.ep.is_some() && quiet != 0 { return .None }
     let p = Position.start(layout)
     p.quiet = quiet
@@ -192,6 +193,7 @@ fn Position.pgn(p: Position) -> str {
     let root = p.root()
     let result = position_result(p)
     let s = "[Result \"$result\"]\n"
+    if p.outcome is .Won { reason: .Time, .. } { s.push("[Termination \"time forfeit\"]\n") }
     if p.opening_info() is .Some(info) {
         s.push("[ECO \"${info.eco}\"]\n[Opening \"${info.name}\"]\n")
     }
@@ -241,6 +243,7 @@ fn Position.from_pgn(text: str) -> Option<Position> {
     let fen: Option<str> = .None
     let setup: Option<str> = .None
     let tag_result: Option<str> = .None
+    let time_forfeit = false
     for _ in 0..text.len() {
         if at >= text.len() || !pgn_space(text.byte(at)) { break }
         at += 1
@@ -294,6 +297,8 @@ fn Position.from_pgn(text: str) -> Option<Position> {
         } else if name == "Result" {
             if tag_result.is_some() { return .None }
             tag_result = .Some(value.clone())
+        } else if name == "Termination" {
+            time_forfeit = value == "time forfeit"
         }
         for _ in 0..text.len() {
             if at >= text.len() || !pgn_space(text.byte(at)) { break }
@@ -357,7 +362,7 @@ fn Position.from_pgn(text: str) -> Option<Position> {
                 pos += 1
             }
             if pos > 0 && pos < token.len() && token.byte(pos) == 46 {
-                let .Some(number) = fen_number(token[0..pos]) else { return .None }
+                let .Some(number) = fen_number(token[0..pos], 20) else { return .None }
                 let dots_start = pos
                 for _ in 0..3 {
                     if pos >= token.len() || token.byte(pos) != 46 { break }
@@ -385,8 +390,13 @@ fn Position.from_pgn(text: str) -> Option<Position> {
     let actual = position_result(p)
     if actual != "*" && actual != end { return .None }
     if actual == "*" && end != "*" {
-        p.outcome = if end == "1/2-1/2" { .Drawn { reason: .Agreement } }
-            else { .Won { side: if end == "1-0" { .White } else { .Black }, reason: .Resignation } }
+        if end == "1/2-1/2" {
+            p.outcome = .Drawn { reason: .Declared }
+        } else {
+            let side: Side = if end == "1-0" { .White } else { .Black }
+            let reason: Win = if time_forfeit && !p.layout.cannot_mate(side) { .Time } else { .Declared }
+            p.outcome = .Won { side, reason }
+        }
     }
     .Some(p)
 }
