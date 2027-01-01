@@ -24,9 +24,9 @@ const license = readFileSync('LICENSE', 'utf8').trimEnd();
 if (!license) throw Error('LICENSE must not be empty.');
 
 // Allow for the coaching code, Studio UI upgrades (terrain, check-rays, pill),
-// and LLVM size differences across hosts.
+// download metadata, and LLVM size differences across hosts.
 const MAX_WASM_BYTES = 360 * 1024;
-const MAX_HTML_BYTES = 444 * 1024;
+const MAX_HTML_BYTES = 456 * 1024;
 
 // Keep the Mac UI and its native FFI out of the freestanding Wasm package.
 const stage = mkdtempSync(join(tmpdir(), 'rook-web-'));
