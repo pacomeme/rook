@@ -868,5 +868,5 @@ test "GameReview.arc synthesizes calm 2-sentence narratives for human, two-playe
     let arc_d = rev_d.arc()
     assert !arc_d.is_empty() && arc_d.len() <= 150
     assert rev_d.moments().is_empty()
-    assert arc_d.contains("Draw by agreement, with no clear turning point.")
+    assert arc_d.contains("The game ended in a draw with no clear turning point.")
 }

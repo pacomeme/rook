@@ -12,6 +12,26 @@ test "FEN opening and black-to-move counters round trip" {
     assert p.notation() == "12. e4"
 }
 
+test "FEN and PGN round trip after advancing a large fullmove counter" {
+    let .Some(p) = Position.from_fen("4k3/8/8/8/8/8/8/R3K3 b - - 0 1000000") else { assert false; return }
+    assert p.play(4, 3)
+    assert p.play(56, 48)
+    assert p.notation() == "1000001. Ra2"
+    let .Some(fen) = Position.from_fen(p.fen()) else { assert false; return }
+    let .Some(pgn) = Position.from_pgn(p.pgn()) else { assert false; return }
+    assert fen.fullmove == 1000001
+    assert pgn.fen() == p.fen()
+
+    let .Some(limit) = Position.from_fen("4k3/8/8/8/8/8/8/R3K3 b - - 0 18446744073709551615") else {
+        assert false
+        return
+    }
+    assert limit.play(4, 3)
+    assert limit.fullmove == std.u64.MAX
+    assert Position.from_fen(limit.fen()).is_some()
+    assert Position.from_fen("4k3/8/8/8/8/8/8/R3K3 b - - 0 18446744073709551616").is_none()
+}
+
 test "PGN replay skips variations comments and NAG" {
     let text = "[Result \"*\"]\n\n1. e4 {comment} e5 (1... c5 (1... e6)) 2.Nf3 $1 Nc6 *"
     let .Some(p) = Position.from_pgn(text) else { assert false; return }
@@ -50,6 +70,27 @@ test "PGN mate and annotations round trip" {
     let .Some(q) = Position.from_pgn(p.pgn()) else { assert false; return }
     assert q.fen() == p.fen()
     assert q.outcome == p.outcome
+}
+
+test "PGN preserves time forfeit and leaves unspecified results unclassified" {
+    let .Some(timed) = Position.from_pgn("[Result \"1-0\"]\n[Termination \"time forfeit\"]\n\n1. e4 1-0") else {
+        assert false
+        return
+    }
+    assert timed.status() == "White wins · Time"
+    let .Some(reimported) = Position.from_pgn(timed.pgn()) else { assert false; return }
+    assert reimported.outcome == timed.outcome
+
+    let .Some(win) = Position.from_pgn("1. e4 1-0") else { assert false; return }
+    let .Some(draw) = Position.from_pgn("1. e4 1/2-1/2") else { assert false; return }
+    assert win.status() == "White wins"
+    assert draw.status() == "Draw"
+
+    let .Some(mate) = Position.from_pgn("[Termination \"time forfeit\"]\n\n1. f3 e5 2. g4 Qh4# 0-1") else {
+        assert false
+        return
+    }
+    assert mate.status() == "Black wins · Checkmate"
 }
 
 test "PGN promotion castling and en passant replay" {

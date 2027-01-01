@@ -1581,6 +1581,7 @@ priv fn build_game_arc(r: GameReview) -> str {
                 .Mate => "$winner won by checkmate."
                 .Resignation => "$winner won by resignation."
                 .Time => "$winner won on time."
+                .Declared => "$winner won."
             }
             let control = last + 1
             for i in 0..=last {
@@ -1631,8 +1632,10 @@ priv fn build_game_arc(r: GameReview) -> str {
                     .Agreement => "agreement"
                     .Threefold | .Fivefold => "repetition"
                     .Fifty | .SeventyFive => "the move limit"
+                    .Declared => ""
                 }
-                "Draw by $cause, with no clear turning point."
+                if cause.is_empty() { "The game ended in a draw with no clear turning point." }
+                else { "Draw by $cause, with no clear turning point." }
             }
         }
         .Playing => {

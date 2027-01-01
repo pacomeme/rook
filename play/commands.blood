@@ -51,6 +51,7 @@ fn Position.status(p: Position) -> str {
                 .Mate => "Checkmate"
                 .Resignation => "Resignation"
                 .Time => "Time"
+                .Declared => return "${side.name()} wins"
             }
             "${side.name()} wins · $why"
         }
@@ -63,6 +64,7 @@ fn Position.status(p: Position) -> str {
             .SeventyFive => "Draw · 75 moves"
             .NoMate => "Draw · No mate possible"
             .Agreement => "Draw · Agreement"
+            .Declared => "Draw"
         }
     }
 }

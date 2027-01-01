@@ -515,7 +515,7 @@ test('reviewData exposes a deterministic 2-sentence game arc on completion', asy
   while (game.reviewStep(1, 2000) === 1 && steps < 20) steps++;
   const drawData = game.reviewData();
   assert.equal(drawData.finished, true);
-  assert.match(drawData.arc, /Draw by agreement, with no clear turning point/);
+  assert.match(drawData.arc, /The game ended in a draw with no clear turning point/);
 });
 
 test('review returns comparative reasoning for a positional move', async t => {
