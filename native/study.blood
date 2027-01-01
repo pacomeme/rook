@@ -3,7 +3,7 @@ namespace rook
 // The board owns one live game. A study borrows its position and keeps the
 // original game intact until Return, including any draw offer and the opponent.
 @derive(Copy, Eq)
-enum Shelf { Closed, Moves, History, Tools }
+enum Shelf { Closed, Moves, History, Tools, Shortcuts }
 
 @derive(Copy, Eq)
 enum Tool {
@@ -39,6 +39,7 @@ enum Tool {
     EnableGuard
     DismissGuard
     JumpMoment { index: u64 }
+    Shortcuts
 }
 
 const QUICK: [Tool; 3] = [.Moves, .History, .Tools]
@@ -73,6 +74,7 @@ fn Tool.caption(tool: Tool) -> str {
         .PlayAnyway => "Play anyway"
         .EnableGuard => "Turn on Blunder guard"
         .DismissGuard => "Not now"
+        .Shortcuts => "Keyboard shortcuts"
         .Seek { .. } | .Open { .. } | .Focus { .. } | .Quick { .. } | .JumpMoment { .. } => ""
     }
 }
@@ -97,9 +99,12 @@ fn Board.close_shelf(mut b: Board) {
     b.shelf = .Closed
     b.advice = .None
     b.hint_nudged = false
+    b.hint_search = .None
+    b.hint_generation += 1
     b.blunder = .None
     b.retry_moment = .None
     b.retry_feedback = .None
+    b.retry_attempt = .None
     b.retry_hidden = false
     b.story_index = .None
     b.solved_line = []
@@ -116,9 +121,12 @@ priv fn Board.show_shelf(mut b: Board, shelf: Shelf, index: u64) {
     b.game.open_panel(.More)
     b.advice = .None
     b.hint_nudged = false
+    b.hint_search = .None
+    b.hint_generation += 1
     b.blunder = .None
     b.retry_moment = .None
     b.retry_feedback = .None
+    b.retry_attempt = .None
     b.retry_hidden = false
     b.story_index = .None
     b.solved_line = []
@@ -132,8 +140,11 @@ fn Board.leave_review(mut b: Board) {
     let .Some(game) = move original else { return }
     // A pending practice search can have the same ply as the live game.
     b.search = .None
+    b.bot_tt = .None
     b.generation += 1
     b.frame_generation += 1
+    b.clear_marks()
+    b.clear_premove()
     b.rotated = b.review_rotated
     b.variation = .None
     b.game = move game
@@ -146,6 +157,8 @@ priv fn Board.seek_review(mut b: Board, ply: u64) {
     let flipped = b.flipped()
     let trial = b.line().to_owned()
     if !trial.seek(ply) { return }
+    b.clear_marks()
+    b.clear_premove()
     b.dismiss()
     if b.review.is_none() {
         b.review_rotated = b.rotated
@@ -160,7 +173,8 @@ fn Board.study_count(b: Board) -> u64 {
     match b.shelf {
         .Moves => b.line().position.ply + 1
         .History => b.recent.len()
-        .Tools => STUDY_TOOLS.len()
+        .Tools => STUDY_TOOLS.len() + 1
+        .Shortcuts => 0
         .Closed => 0
     }
 }
@@ -187,10 +201,16 @@ fn Board.story_solved_count(b: Board) -> u64 {
 
 fn Board.preview_source_moves(b: Board) -> Vec<Move> {
     if b.blunder is .Some(bw) {
+        if bw.line.len() >= 2 { return bw.line.clone() }
         let out = Vec.with_capacity<Move>(2)
         out.push(bw.move_played)
         if bw.refutation is .Some(r) { out.push(r) }
         return out
+    }
+    if b.retry_hidden && b.retry_feedback is .Some(rf) && rf.refutation is .Some(r) {
+        if b.retry_attempt is .Some(att) {
+            return [att, r]
+        }
     }
     if b.advice is .Some(a) && !b.hint_nudged && !b.retry_hidden {
         return a.line.clone()
@@ -214,7 +234,7 @@ fn Board.study_key(b: Board, action: Action) -> Option<Tool> {
     if b.preview_layout.is_some() && action == .Cancel && b.game.panel == .Closed {
         return .Some(.PreviewLine)
     }
-    if (b.advice.is_some() || b.retry_feedback.is_some() || b.blunder.is_some()) && action == .Cancel && b.game.panel == .Closed {
+    if (b.advice.is_some() || b.hint_search.is_some() || b.retry_feedback.is_some() || b.blunder.is_some()) && action == .Cancel && b.game.panel == .Closed {
         return .Some(.Dismiss)
     }
     if b.guard_prompt && action == .Cancel && b.game.panel == .Closed && b.review.is_none() {
@@ -225,7 +245,10 @@ fn Board.study_key(b: Board, action: Action) -> Option<Tool> {
     if b.game.panel == .Closed && b.review.is_some() && b.game.focus.is_none() && b.game.selected().is_none() {
         let ply = b.game.position.ply
         let end = b.line().position.ply
-        if action == .Cancel { return .Some(.Return) }
+        if action == .Cancel {
+            if !b.marks.is_empty() || b.mark_drag.is_some() { return .None }
+            return .Some(.Return)
+        }
         if action == .Left { return .Some(.Seek { ply: std.num.min(ply.saturating_sub(1), end) }) }
         if action == .Right { return .Some(.Seek { ply: std.num.min(ply + 1, end) }) }
         if action == .UpArrow { return .Some(.Seek { ply: 0 }) }
@@ -252,8 +275,8 @@ fn Board.study_key(b: Board, action: Action) -> Option<Tool> {
         return .Some(match b.shelf {
             .Moves => if i == 0 && b.variation.is_some() { .MainLine } else { .Seek { ply: i } }
             .History => .Open { index: i }
-            .Tools => STUDY_TOOLS[i]
-            .Closed => .Dismiss
+            .Tools => if i < STUDY_TOOLS.len() { STUDY_TOOLS[i] } else { .Shortcuts }
+            .Shortcuts | .Closed => .Dismiss
         })
     }
     if left || right {
@@ -281,6 +304,7 @@ fn Board.study(mut b: Board, tool: Tool) {
         }
         .History => b.show_shelf(.History, 0)
         .Tools => b.show_shelf(.Tools, 0)
+        .Shortcuts => if b.shelf == .Shortcuts { b.dismiss() } else { b.show_shelf(.Shortcuts, 0) }
         .Dismiss => b.dismiss()
         .EnableGuard => {
             b.guard_prompt = false
@@ -297,6 +321,8 @@ fn Board.study(mut b: Board, tool: Tool) {
             if b.game.panel != .Closed { b.dismiss() }
         }
         .Undo => {
+            b.clear_marks()
+            b.clear_premove()
             b.dismiss()
             let finished = b.game.position.outcome != .Playing
             if !b.game.undo() { b.notice = "No move to undo." }
@@ -325,6 +351,9 @@ fn Board.study(mut b: Board, tool: Tool) {
         }
         .Rematch => {
             if b.review.is_none() && b.game.rematch() {
+                b.clear_marks()
+                b.clear_premove()
+                b.bot_tt = .None
                 b.game_id = 0
                 b.rotated = false
                 b.dismiss()
@@ -335,7 +364,10 @@ fn Board.study(mut b: Board, tool: Tool) {
             b.generation += 1
             b.frame_generation += 1
             b.stop_review_pass()
+            b.clear_marks()
+            b.clear_premove()
             b.search = .None
+            b.bot_tt = .None
             b.review = .None
             b.variation = .None
             b.game_id = b.recent[index].id
@@ -348,8 +380,6 @@ fn Board.study(mut b: Board, tool: Tool) {
         }
         .Hint => {
             if b.game.bot_turn() { return }
-            // Pressing Hint a second time while a Stage-1 nudge is showing
-            // reveals the exact move arrow immediately.
             if b.advice.is_some() && !b.analyzing && b.hint_nudged {
                 b.hint_nudged = false
                 return
@@ -441,6 +471,7 @@ fn Board.study(mut b: Board, tool: Tool) {
                 b.advice = .Some(move rm)
             }
             b.retry_feedback = .None
+            b.retry_attempt = .None
             b.retry_hidden = false
             b.hint_nudged = false
         }
@@ -450,7 +481,7 @@ fn Board.study(mut b: Board, tool: Tool) {
     }
 }
 
-priv fn Board.present_advice(mut b: Board, move a: Advice, analyzing: bool) {
+fn Board.present_advice(mut b: Board, move a: Advice, analyzing: bool) {
     if b.game.position.ply != a.ply { return }
     b.stop_preview()
     b.analyzing = analyzing
@@ -473,9 +504,12 @@ fn Board.load_document(mut b: Board, text: str, fen: bool) -> bool {
     let parsed = if fen { Position.from_fen(std.text.trim_view(text)) } else { Position.from_pgn(text) }
     let .Some(position) = move parsed else { return false }
     b.search = .None
+    b.bot_tt = .None
     b.generation += 1
     b.frame_generation += 1
     b.stop_review_pass()
+    b.clear_marks()
+    b.clear_premove()
     b.editor = .None
     b.review = .None
     b.variation = .None

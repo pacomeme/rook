@@ -138,6 +138,12 @@ test "blunder guard intercepts fatal move, supports take back and play anyway, a
     board.update(.Input { action: .Up, point: grid.center(38), grid }, mut cmds, 0)
     assert board.blunder.is_some()
     assert board.game.position.ply == 2
+    // Verify narrow-width blunder strip renders cleanly at MIN_WIDTH without overlapping.
+    let none = ui.ImageId.none()
+    board.images.pieces = Vec.filled(36, (none, none))
+    let narrow_scene = ui.Scene.open<Msg>(CAPACITY, MIN_WIDTH, MIN_HEIGHT + title_height())
+    let narrow_win = ui.Window.headless(.Dark)
+    let _ = narrow_scene.step_outline(board, mut narrow_win, ui.OutlineText {})
 
     // Take back clears warning and keeps turn
     board.update(.Tool { tool: .Dismiss }, mut cmds, 0)

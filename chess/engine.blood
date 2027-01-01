@@ -84,6 +84,7 @@ struct Search {
     priv history_hashes: Vec<u64>
     priv tt: TranspositionTable
     priv personality: Personality
+    priv root_turn: u8 = 0
     priv level: Level = .Normal
     priv adaptive: u64 = ADAPTIVE_DEFAULT
     priv killers: [Option<Move>; 96] = [.None; 96]
@@ -101,12 +102,17 @@ struct Search {
     priv prev_score: i64 = 0
     priv best_score: i64 = 0
     priv best_pv: Vec<Move> = []
+    priv second_pv_moves: Vec<Move> = []
     priv top_first: Option<(Move, i64)> = .None
     priv top_second: Option<(Move, i64)> = .None
     priv choice: Option<Move> = .None
     priv candidate: Option<u64> = .None
     priv variation: Option<u64> = .None
     priv track_second: bool = false
+    priv mpv_pass: u8 = 0
+    priv mpv_first_move: Option<Move> = .None
+    priv mpv_first_score: i64 = 0
+    priv mpv_first_pv: Vec<Move> = []
     priv book_reply: Option<Move> = .None
     priv margin: i64 = 0
     priv root_scores: Vec<i64> = []
@@ -114,8 +120,18 @@ struct Search {
     priv finished: bool = false
 }
 
+priv fn root_move_score(board: FastBoard, m: Move) -> i64 {
+    let p = board.priority(m)
+    if m.promotion.is_some() { return 1_000_000 + p }
+    if board.is_capture(m) {
+        if board.see_ge(m, 0) { return 1_000_000 + p }
+        return -500_000 + p
+    }
+    p
+}
+
 priv fn search_order(board: FastBoard, mut moves: Vec<Move>) {
-    moves.sort_unstable_by { a, b => std.Ord.cmp(board.priority(b), board.priority(a)) }
+    moves.sort_unstable_by { a, b => std.Ord.cmp(root_move_score(board, b), root_move_score(board, a)) }
 }
 
 priv fn pick_best(mut moves: Vec<Move>, mut scores: Vec<i64>, idx: u64) {
@@ -143,11 +159,11 @@ priv fn victim_value(board: FastBoard, m: Move) -> i64 {
         let kind = (tc & 7).to_u64() - 1
         match kind {
             0 => 100
-            1 => 320
-            2 => 335
-            3 => 500
-            4 => 900
-            _ => 1000
+            1 => 340
+            2 => 365
+            3 => 510
+            4 => 1050
+            _ => 1050
         }
     } else if board.is_capture(m) {
         100
@@ -198,14 +214,11 @@ priv fn Level.q_limit(level: Level) -> u64 {
     level.q_limit_for(ADAPTIVE_DEFAULT)
 }
 
-fn Search.start_bounded(p: Position, depth_limit: u64, q_limit: u64,
-    now_ns: u64, duration_ns: u64, personality: Personality, track_second: bool = false) -> Search {
+fn Search.start_bounded_with_tt(p: Position, depth_limit: u64, q_limit: u64,
+    now_ns: u64, duration_ns: u64, personality: Personality, track_second: bool,
+    move tt: TranspositionTable, excluded_root: Option<Move> = .None) -> Search {
     let clamped_depth = std.num.min(std.num.max(depth_limit, 1), MAX_PLY - 2)
     let clamped_q = std.num.min(q_limit, MAX_PLY - clamped_depth)
-    let tt_size: u64 = if clamped_depth <= 3 { 4096 }
-        else if clamped_depth <= 6 { 16384 }
-        else { 65536 }
-    let tt = TranspositionTable.with_entries(tt_size)
     tt.new_search()
     let deadline = std.num.min(now_ns, std.u64.MAX - duration_ns) + duration_ns
 
@@ -231,7 +244,7 @@ fn Search.start_bounded(p: Position, depth_limit: u64, q_limit: u64,
         depth_limit: clamped_depth,
         q_limit: clamped_q,
         track_second,
-        margin: if track_second { 350 } else { 0 }
+        margin: 0
     }
 
     // The root is a committed Position; its adjudication is authoritative.
@@ -242,7 +255,15 @@ fn Search.start_bounded(p: Position, depth_limit: u64, q_limit: u64,
     }
 
     let root_board = FastBoard.from_layout(p.layout)
+    s.root_turn = root_board.turn
     root_board.generate_legal(.All, mut s.stack[0].moves)
+    if excluded_root is .Some(ex) {
+        let kept = Vec.with_capacity<Move>(s.stack[0].moves.len())
+        for m in s.stack[0].moves {
+            if m != ex { kept.push(m) }
+        }
+        s.stack[0].moves = move kept
+    }
     if s.stack[0].moves.is_empty() {
         s.best_score = if root_board.in_check() { -SEARCH_MATE } else { 0 }
         s.finished = true
@@ -250,7 +271,7 @@ fn Search.start_bounded(p: Position, depth_limit: u64, q_limit: u64,
     }
     search_order(root_board, mut s.stack[0].moves)
     s.choice = .Some(s.stack[0].moves[0])
-    s.best_score = root_board.evaluate_search(personality)
+    s.best_score = root_board.evaluate_for(personality, s.root_turn)
     if p.history_hashes.len() == p.history.len() {
         s.history_hashes = p.history_hashes.clone()
     } else {
@@ -281,6 +302,31 @@ fn Search.start_bounded(p: Position, depth_limit: u64, q_limit: u64,
     s.iter_root_scores = Vec.filled(n_moves, -SEARCH_LIMIT)
     s.stack_len = 1
     s
+}
+
+fn Search.start_bounded(p: Position, depth_limit: u64, q_limit: u64,
+    now_ns: u64, duration_ns: u64, personality: Personality, track_second: bool = false) -> Search {
+    let clamped_depth = std.num.min(std.num.max(depth_limit, 1), MAX_PLY - 2)
+    let tt_size: u64 = if clamped_depth <= 3 { 4096 }
+        else if clamped_depth <= 6 { 16384 }
+        else { 65536 }
+    let tt = TranspositionTable.with_entries(tt_size)
+    Search.start_bounded_with_tt(p, depth_limit, q_limit, now_ns, duration_ns, personality, track_second, move tt)
+}
+
+fn Search.take_tt(mut s: Search) -> TranspositionTable {
+    std.mem.replace(mut s.tt, TranspositionTable { entries: [], mask: 0 })
+}
+
+fn Search.reuse_tt(mut s: Search, move tt: TranspositionTable) {
+    if !tt.entries.is_empty() {
+        tt.new_search()
+        s.tt = move tt
+    }
+}
+
+fn Search.enable_multipv(mut s: Search) {
+    s.track_second = true
 }
 
 fn Search.start(p: Position, level: Level, now_ns: u64) -> Search {
@@ -357,6 +403,13 @@ fn Search.pv(s: Search) -> Vec<Move> {
     []
 }
 
+// Principal variation for the second-best move when MultiPV (track_second) is active.
+fn Search.second_pv(s: Search) -> Vec<Move> {
+    if !s.second_pv_moves.is_empty() { return s.second_pv_moves.clone() }
+    if s.top_second is .Some((m, _)) { return [m] }
+    []
+}
+
 // Best and second-best root moves with their search scores.
 fn Search.top_two(s: Search) -> (Option<(Move, i64)>, Option<(Move, i64)>) {
     if s.top_first.is_some() { return (s.top_first, s.top_second) }
@@ -364,40 +417,48 @@ fn Search.top_two(s: Search) -> (Option<(Move, i64)>, Option<(Move, i64)>) {
     (.None, .None)
 }
 
-// Absolute monotonic deadlines; a single visit is the smallest work unit.
+// Absolute monotonic deadlines; clock checks are amortized every 256 visits.
 fn Search.advance(mut s: Search, until_ns: u64, nodes: u64) -> bool {
     if s.finished { return true }
-    for _ in 0..nodes {
+    let check_time = s.deadline < std.u64.MAX || until_ns < std.u64.MAX
+    if check_time {
         let now = std.perf.now_ns()
         if now >= s.deadline {
             s.finished = true
             return true
         }
         if now >= until_ns { return false }
+    }
+    for _ in 0..nodes {
+        if check_time && (s.visits & 255) == 255 {
+            let now = std.perf.now_ns()
+            if now >= s.deadline {
+                s.finished = true
+                return true
+            }
+            if now >= until_ns { return false }
+        }
         s.visits += 1
         s.visit()
         if s.finished { return true }
     }
-    if std.perf.now_ns() >= s.deadline { s.finished = true }
+    if s.deadline < std.u64.MAX && std.perf.now_ns() >= s.deadline { s.finished = true }
     s.finished
 }
 
-priv fn Search.fivefold(s: Search, key: u64, reversible_from: u64) -> bool {
-    let count: u64 = 1
-    // The root key is already in history_hashes. Descendants after an
-    // irreversible move must ignore that history and the preceding frames.
+priv fn Search.is_repetition(s: Search, key: u64, reversible_from: u64) -> bool {
+    // Any repetition strictly inside the search tree (2-fold in tree) scores 0.
+    for i in std.num.max(reversible_from, 1)..s.stack_len {
+        if s.stack[i].key == key { return true }
+    }
+    // Including game history (which already contains the root), 3-fold scores 0.
     if reversible_from == 0 {
+        let count: u64 = 1
         for earlier in s.history_hashes {
             if earlier == key {
                 count += 1
-                if count == 5 { return true }
+                if count >= 3 { return true }
             }
-        }
-    }
-    for i in std.num.max(reversible_from, 1)..s.stack_len {
-        if s.stack[i].key == key {
-            count += 1
-            if count == 5 { return true }
         }
     }
     false
@@ -475,8 +536,8 @@ priv fn Search.enter_node(mut s: Search, ply: u64, board: FastBoard, key: u64,
     alpha: i64, beta: i64, pv_node: bool, allow_null: bool) {
     if ply < MAX_PLY { s.pv_len[ply] = 0 }
 
-    let drawn = quiet >= 150 || board.insufficient() ||
-        (quiet >= 8 && s.fivefold(key, reversible_from))
+    let drawn = quiet >= 100 || board.insufficient() ||
+        (quiet >= 4 && s.is_repetition(key, reversible_from))
     let q_capped = rem_depth <= 0 && q_ply >= s.q_limit
     if drawn || ply >= MAX_PLY - 1 || q_capped {
         // Mate and stalemate take precedence over all draw and static scores.
@@ -484,7 +545,7 @@ priv fn Search.enter_node(mut s: Search, ply: u64, board: FastBoard, key: u64,
             s.accept(-search_terminal(in_check, ply))
             return
         }
-        let value = if drawn { 0 } else { board.evaluate_search(s.personality) }
+        let value = if drawn { 0 } else { board.evaluate_for(s.personality, s.root_turn) }
         s.accept(-value)
         return
     }
@@ -496,10 +557,11 @@ priv fn Search.enter_node(mut s: Search, ply: u64, board: FastBoard, key: u64,
     } else { rem_depth }
 
     let tt_move: Option<Move> = .None
+    let probe_depth = if eff_depth > 0 { eff_depth } else { -(q_ply.to_i64()) }
     if ply > 0 {
         if s.tt.probe(key, ply) is .Some((tt_score, tt_depth, tt_bound, ttm)) {
             tt_move = ttm
-            if !pv_node && tt_depth >= eff_depth {
+            if !pv_node && tt_depth >= probe_depth {
                 if tt_bound == TT_EXACT ||
                     (tt_bound == TT_LOWER && tt_score >= beta) ||
                     (tt_bound == TT_UPPER && tt_score <= alpha) {
@@ -516,7 +578,7 @@ priv fn Search.enter_node(mut s: Search, ply: u64, board: FastBoard, key: u64,
             s.accept(0)
             return
         }
-        let stand_pat = board.evaluate_search(s.personality)
+        let stand_pat = board.evaluate_for(s.personality, s.root_turn)
         if stand_pat >= beta {
             s.accept(-stand_pat)
             return
@@ -528,7 +590,7 @@ priv fn Search.enter_node(mut s: Search, ply: u64, board: FastBoard, key: u64,
         for m in s.q_scratch {
             if m.promotion.is_none() {
                 let vval = victim_value(board, m)
-                if stand_pat + vval + 200 < next_alpha { continue }
+                if stand_pat + vval + 320 < next_alpha { continue }
                 if !board.see_ge(m, 0) { continue }
             }
             s.stack[ply].moves.push(m)
@@ -544,11 +606,11 @@ priv fn Search.enter_node(mut s: Search, ply: u64, board: FastBoard, key: u64,
         return
     }
 
-    let static_eval = if in_check { 0 } else { board.evaluate_search(s.personality) }
+    let static_eval = if in_check { 0 } else { board.evaluate_for(s.personality, s.root_turn) }
     if eff_depth > 0 && !in_check && ply > 0 && !pv_node && beta.abs() < SEARCH_MATE - 100 {
-        // Reverse Futility Pruning (RFP) scaled by whether the side to move is improving.
+        // Reverse Futility Pruning (RFP): tighter margin when improving.
         let improving = ply >= 2 && !s.stack[ply - 2].in_check && static_eval > s.stack[ply - 2].static_eval
-        let rfp_margin: i64 = if improving { 90 } else { 80 }
+        let rfp_margin: i64 = if improving { 70 } else { 95 }
         if eff_depth <= 6 && static_eval - rfp_margin * eff_depth >= beta {
             s.accept(-static_eval)
             return
@@ -653,7 +715,7 @@ priv fn Search.visit(mut s: Search) {
     let next_depth = s.stack[parent].rem_depth - 1
     s.stack[parent].last_depth = next_depth
 
-    if parent == 0 && (s.variation.is_some() || s.track_second) {
+    if parent == 0 && s.variation.is_some() {
         s.stack[0].last_reduced = false
         s.stack[0].last_searched_depth = next_depth
         let child_beta = -std.num.max(-SEARCH_LIMIT, s.stack[0].alpha - s.margin)
@@ -662,7 +724,8 @@ priv fn Search.visit(mut s: Search) {
         return
     }
 
-    if idx == 0 || s.stack[parent].rem_depth <= 1 {
+    let first_in_pass = idx == 0 || (parent == 0 && s.mpv_pass == 1u8 && idx == 1)
+    if first_in_pass || s.stack[parent].rem_depth <= 1 {
         s.stack[parent].last_reduced = false
         s.stack[parent].last_searched_depth = next_depth
         s.enter_node(ply, child_board, child_key, quiet, reversible_from, next_depth, 0,
@@ -783,13 +846,14 @@ priv fn Search.accept(mut s: Search, value: i64) {
             }
         }
 
-        if s.stack[i].quiet < 140 {
+        if s.stack[i].quiet < 90 {
             let bound = if s.stack[i].score >= s.stack[i].beta { TT_LOWER }
                 else if s.stack[i].score <= s.stack[i].orig_alpha { TT_UPPER }
                 else { TT_EXACT }
             // Avoid storing QSearch TT_UPPER when delta pruning may have dropped captures.
             if s.stack[i].rem_depth > 0 || s.stack[i].in_check || bound != TT_UPPER {
-                let store_depth = std.num.max(s.stack[i].rem_depth, 0)
+                let store_depth = if s.stack[i].rem_depth > 0 { s.stack[i].rem_depth }
+                    else { -(s.stack[i].q_ply.to_i64()) }
                 let store_best: Option<Move> = if bound == TT_UPPER { .None } else { s.stack[i].best_move }
                 s.tt.store(s.stack[i].key, s.stack[i].score, store_depth, bound, store_best, i)
             }
@@ -811,8 +875,8 @@ priv fn Search.complete_iteration(mut s: Search) {
     let beta = s.stack[0].beta
     let best_move = s.stack[0].moves[index]
 
-    // Aspiration window re-search on fail-low or fail-high.
-    if s.variation.is_none() && !s.track_second && s.aspiration_delta > 0 && s.aspiration_delta < SEARCH_LIMIT {
+    // Aspiration window re-search on fail-low or fail-high (pass 0 only).
+    if s.variation.is_none() && s.mpv_pass == 0u8 && s.aspiration_delta > 0 && s.aspiration_delta < SEARCH_LIMIT {
         if (root_score <= orig_alpha && orig_alpha > -SEARCH_LIMIT) ||
             (root_score >= beta && beta < SEARCH_LIMIT) {
             let next_delta: i64 = if root_score.abs() >= SEARCH_MATE - 1000 || s.aspiration_delta >= 400 {
@@ -859,6 +923,121 @@ priv fn Search.complete_iteration(mut s: Search) {
     }
 
     let n_moves = s.stack[0].moves.len()
+    // True 2-pass MultiPV: pass 0 finds the #1 move with full PVS/LMR/RFP/NMP,
+    // then pass 1 skips moves[0] to get an exact score and PV for the #2 move.
+    if s.track_second && s.variation.is_none() && n_moves >= 2 {
+        let cur_pv = Vec.with_capacity<Move>(s.pv_len[0])
+        for k in 0..s.pv_len[0] {
+            if unpack_move(s.pv_table[k]) is .Some(pm) { cur_pv.push(pm) }
+        }
+        if cur_pv.is_empty() { cur_pv.push(best_move) }
+
+        if s.mpv_pass == 0u8 {
+            if index > 0 {
+                s.stack[0].moves.copy_within(1, 0, index)
+                s.stack[0].moves[0] = best_move
+            }
+            s.mpv_first_move = .Some(best_move)
+            s.mpv_first_score = root_score
+            s.mpv_first_pv = cur_pv.clone()
+            // Make the latest pass-0 best move available immediately if time/nodes expire in pass 1.
+            s.choice = .Some(best_move)
+            s.best_score = root_score
+            s.best_pv = move cur_pv
+            s.top_first = .Some((best_move, root_score))
+            if s.stack[0].quiet < 90 {
+                s.tt.store(s.stack[0].key, root_score, s.depth.to_i64(), TT_EXACT, .Some(best_move), 0)
+            }
+            s.mpv_pass = 1u8
+            s.aspiration_delta = 0
+            s.candidate = .None
+            s.stack[0].stage = .Moves
+            s.stack[0].rem_depth = s.depth.to_i64()
+            s.stack[0].next = 1
+            s.stack[0].alpha = -SEARCH_LIMIT
+            s.stack[0].orig_alpha = -SEARCH_LIMIT
+            s.stack[0].beta = SEARCH_LIMIT
+            s.stack[0].score = -SEARCH_LIMIT
+            s.stack[0].best_move = .None
+            s.stack[0].last_move = .None
+            s.stack[0].last_reduced = false
+            s.stack[0].last_quiet = false
+            s.pv_len[0] = 0
+            return
+        }
+
+        // Pass 1 completed: combine exact pass-0 and pass-1 results.
+        let m1 = s.mpv_first_move ?? s.stack[0].moves[0]
+        let s1 = s.mpv_first_score
+        let pv1 = s.mpv_first_pv.clone()
+        let m2 = best_move
+        let s2 = root_score
+        let pv2 = move cur_pv
+        if index > 1 {
+            s.stack[0].moves.copy_within(2, 1, index - 1)
+            s.stack[0].moves[1] = m2
+        }
+        if s2 > s1 {
+            // If TT/search instability made the second pass score higher, swap order.
+            s.stack[0].moves[0] = m2
+            s.stack[0].moves[1] = m1
+            s.top_first = .Some((m2, s2))
+            s.top_second = .Some((m1, s1))
+            s.choice = .Some(m2)
+            s.best_score = s2
+            s.prev_score = s2
+            s.best_pv = move pv2
+            s.second_pv_moves = move pv1
+        } else {
+            s.top_first = .Some((m1, s1))
+            s.top_second = .Some((m2, s2))
+            s.choice = .Some(m1)
+            s.best_score = s1
+            s.prev_score = s1
+            s.best_pv = move pv1
+            s.second_pv_moves = move pv2
+        }
+        s.completed_depth = s.depth
+        s.mpv_pass = 0u8
+        let final_score = s.best_score
+        let win_mate = final_score >= SEARCH_MATE - 100 &&
+            s.depth >= (SEARCH_MATE - final_score).to_u64()
+        let lose_mate = final_score <= -(SEARCH_MATE - 100) &&
+            s.depth >= (SEARCH_MATE + final_score).to_u64()
+        if s.depth >= s.depth_limit || win_mate || lose_mate {
+            s.finished = true
+            return
+        }
+        s.depth += 1
+        s.candidate = .None
+        for i in 0..s.iter_root_scores.len() {
+            s.iter_root_scores[i] = -SEARCH_LIMIT
+        }
+        let (next_alpha, next_beta) = if s.depth >= 4 && s.prev_score.abs() < SEARCH_MATE - 1000 {
+            s.aspiration_delta = 25
+            (
+                std.num.max(-SEARCH_LIMIT, s.prev_score - 25),
+                std.num.min(SEARCH_LIMIT, s.prev_score + 25)
+            )
+        } else {
+            s.aspiration_delta = 0
+            (-SEARCH_LIMIT, SEARCH_LIMIT)
+        }
+        s.stack[0].stage = .Moves
+        s.stack[0].rem_depth = s.depth.to_i64()
+        s.stack[0].next = 0
+        s.stack[0].alpha = next_alpha
+        s.stack[0].orig_alpha = next_alpha
+        s.stack[0].beta = next_beta
+        s.stack[0].score = -SEARCH_LIMIT
+        s.stack[0].best_move = .None
+        s.stack[0].last_move = .None
+        s.stack[0].last_reduced = false
+        s.stack[0].last_quiet = false
+        s.pv_len[0] = 0
+        return
+    }
+
     if s.variation.is_some() {
         s.root_scores = s.iter_root_scores.clone()
     }
@@ -876,7 +1055,7 @@ priv fn Search.complete_iteration(mut s: Search) {
     s.top_first = .Some((best_move, root_score))
     s.top_second = if second_idx is .Some(j) { .Some((s.stack[0].moves[j], second_score)) } else { .None }
 
-    if s.variation.is_none() && s.stack[0].quiet < 140 {
+    if s.variation.is_none() && s.stack[0].quiet < 90 {
         s.tt.store(s.stack[0].key, root_score, s.depth.to_i64(), TT_EXACT, .Some(best_move), 0)
     }
 

@@ -113,10 +113,22 @@ export async function createEngine(bytes) {
         maxTextBytes,
       )))
     },
+    hintStart() {
+      return wasm.rook_hint_start(game()) >>> 0
+    },
+    hintStep(nodes = 4096) {
+      return wasm.rook_hint_step(game(), nodes >>> 0) >>> 0
+    },
+    hintResult() {
+      return JSON.parse(decoder.decode(read(wasm.rook_hint_result, maxTextBytes)))
+    },
+    hintCancel() {
+      wasm.rook_hint_cancel(game())
+    },
     reviewStart() {
       return Boolean(wasm.rook_review_start(game()))
     },
-    reviewStep(plies = 2, nodes = 1200) {
+    reviewStep(plies = 1, nodes = 8000) {
       return wasm.rook_review_step(game(), plies >>> 0, nodes >>> 0) >>> 0
     },
     reviewData() {

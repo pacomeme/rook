@@ -6,16 +6,48 @@ const THINK_NS: u64 = 4000000
 // available four milliseconds on search, with a separate upper bound on work.
 const THINK_NODES: u64 = 4096
 
+@derive(Copy, Eq)
+enum MarkColor { Apricot, Coral, Sage, Sky }
+
+fn MarkColor.rgb(c: MarkColor) -> u32 {
+    match c {
+        .Apricot => 0xFFB577
+        .Coral => 0xFF9792
+        .Sage => 0x8CD8A0
+        .Sky => 0x8ECAE6
+    }
+}
+
+fn MarkColor.from_mods(mods: ui.Mods) -> MarkColor {
+    if mods.ctrl || mods.cmd || (mods.shift && mods.opt) { .Sky }
+    else if mods.shift { .Coral }
+    else if mods.opt { .Sage }
+    else { .Apricot }
+}
+
+@derive(Copy, Eq)
+struct BoardMark {
+    origin: Square
+    target: Square
+    color: MarkColor
+}
+
+@derive(Copy, Eq)
+enum MarkAction { Down, Move, Up, Cancel }
+
 @derive(Copy)
 enum Msg {
     Tool { tool: Tool }
     Input { action: Action, point: Point, grid: Grid }
+    Mark { action: MarkAction, point: Point, grid: Grid, color: MarkColor }
+    Wheel { dy: f32, precise: bool }
     Choose { command: Command }
     Settings { control: Setting }
     Update { action: UpdateAction }
     Continue
     Frame { generation: u64, ply: u64 }
     Think { generation: u64, ply: u64 }
+    HintTick { generation: u64, ply: u64 }
     ReviewTick { generation: u64 }
     PreviewStep { generation: u64 }
 }
@@ -39,6 +71,8 @@ struct Board {
     quick: Option<u64> = .None
     advice: Option<Advice> = .None
     hint_nudged: bool = false
+    hint_search: Option<HintSearch> = .None
+    hint_generation: u64 = 0
     blunder: Option<BlunderWarning> = .None
     guard_prompt: bool = false
     insight: Option<Advice> = .None
@@ -47,6 +81,7 @@ struct Board {
     review_generation: u64 = 0
     retry_moment: Option<Advice> = .None
     retry_feedback: Option<RetryOutcome> = .None
+    retry_attempt: Option<Move> = .None
     retry_hidden: bool = false
     story_index: Option<u64> = .None
     story_solved: [bool; 4] = [false; 4]
@@ -67,11 +102,181 @@ struct Board {
     dirty_document: bool = false
     frame_generation: u64 = 0
     search: Option<Search> = .None
+    bot_tt: Option<TranspositionTable> = .None
     generation: u64 = 0
     pending_resume: Option<Game> = .None
     save_slot: Option<SaveSlot> = .None
     saved_bytes: Option<std.bytes.Bytes> = .None
     update: UpdateState = UpdateState {}
+    marks: Vec<BoardMark> = []
+    mark_drag: Option<(Square, Square, MarkColor)> = .None
+    premove: Option<(Square, Square)> = .None
+    premove_selected: Option<Square> = .None
+    premove_start: Option<Point> = .None
+    premove_drag: Option<Point> = .None
+    premove_toggle: bool = false
+    wheel_accum: f64 = 0.0
+    wheel_time_ns: u64 = 0
+}
+
+fn Board.clear_marks(mut b: Board) {
+    b.marks = []
+    b.mark_drag = .None
+}
+
+fn Board.clear_premove(mut b: Board) {
+    b.premove = .None
+    b.premove_selected = .None
+    b.premove_start = .None
+    b.premove_drag = .None
+    b.premove_toggle = false
+}
+
+priv fn Board.handle_mark(mut b: Board, action: MarkAction, point: Point, grid: Grid, color: MarkColor) {
+    if b.game.panel != .Closed || b.editor.is_some() || b.shelf != .Closed {
+        b.mark_drag = .None
+        return
+    }
+    match action {
+        .Down => {
+            if b.premove.is_some() || b.premove_selected.is_some() {
+                b.clear_premove()
+                b.mark_drag = .None
+                return
+            }
+            if grid.hit(point) is .Some(sq) {
+                b.mark_drag = .Some((sq, sq, color))
+            }
+        }
+        .Move => {
+            if b.mark_drag is .Some((origin, _, col)) {
+                let target = grid.hit(point) ?? origin
+                b.mark_drag = .Some((origin, target, col))
+            }
+        }
+        .Up => {
+            let pending = b.mark_drag.take()
+            let .Some((origin, prev_target, col)) = pending else { return }
+            let target = grid.hit(point) ?? prev_target
+            let next: Vec<BoardMark> = []
+            let matched = false
+            for m in b.marks {
+                if m.origin == origin && m.target == target {
+                    matched = true
+                    if m.color != col {
+                        next.push(BoardMark { origin, target, color: col })
+                    }
+                } else {
+                    next.push(m)
+                }
+            }
+            if !matched && next.len() < 32 {
+                next.push(BoardMark { origin, target, color: col })
+            }
+            b.marks = move next
+        }
+        .Cancel => { b.mark_drag = .None }
+    }
+}
+
+priv fn Board.handle_premove_input(mut b: Board, action: Action, point: Point, grid: Grid) {
+    match action {
+        .Down => {
+            b.clear_marks()
+            let .Some(sq) = grid.hit(point) else {
+                b.clear_premove()
+                return
+            }
+            if b.premove_selected is .Some(origin) {
+                if b.game.position.layout.cells[origin] is .Some(piece) {
+                    if premove_target(piece, origin, sq) is .Some(dest) {
+                        b.premove = .Some((origin, dest))
+                        b.premove_selected = .None
+                        b.premove_start = .None
+                        b.premove_drag = .None
+                        b.premove_toggle = false
+                        return
+                    }
+                }
+            }
+            if b.game.position.layout.cells[sq] is .Some(piece) && piece.side == b.game.human {
+                let toggle = b.premove_selected == .Some(sq)
+                b.premove = .None
+                b.premove_selected = .Some(sq)
+                b.premove_start = .Some(point)
+                b.premove_drag = .None
+                b.premove_toggle = toggle
+            } else {
+                b.clear_premove()
+            }
+        }
+        .Drag => {
+            if b.premove_selected.is_some() {
+                if b.premove_drag.is_some() {
+                    b.premove_drag = .Some(point)
+                } else if b.premove_start is .Some(start) {
+                    let dx = point.x - start.x
+                    let dy = point.y - start.y
+                    if dx * dx + dy * dy >= 9.0 {
+                        b.premove_drag = .Some(point)
+                    }
+                }
+            }
+        }
+        .Up => {
+            if b.premove_selected is .Some(origin) {
+                if b.premove_drag.is_some() {
+                    b.premove_drag = .None
+                    b.premove_start = .None
+                    b.premove_toggle = false
+                    if grid.hit(point) is .Some(sq) {
+                        if b.game.position.layout.cells[origin] is .Some(piece) {
+                            if premove_target(piece, origin, sq) is .Some(dest) {
+                                b.premove = .Some((origin, dest))
+                                b.premove_selected = .None
+                            }
+                        }
+                    }
+                } else if b.premove_start.is_some() {
+                    b.premove_start = .None
+                    if b.premove_toggle { b.premove_selected = .None }
+                    b.premove_toggle = false
+                }
+            }
+        }
+        .Cancel => b.clear_premove()
+        .Tab | .Left | .Right | .UpArrow | .DownArrow | .Confirm => {}
+    }
+}
+
+priv fn Board.handle_wheel(mut b: Board, dy: f32, precise: bool, now_ns: u64) {
+    if b.game.panel != .Closed || b.editor.is_some() || b.shelf != .Closed { return }
+    let in_review = b.review.is_some()
+    let finished_live = !in_review && b.game.position.outcome != .Playing && b.game.position.ply > 0
+    if !in_review && !finished_live { return }
+    let delta = dy.to_f64()
+    if delta == 0.0 { return }
+    if now_ns.saturating_sub(b.wheel_time_ns) > 180000000 ||
+        (b.wheel_accum > 0.0 && delta < 0.0) || (b.wheel_accum < 0.0 && delta > 0.0) {
+        b.wheel_accum = 0.0
+    }
+    b.wheel_time_ns = now_ns
+    b.wheel_accum += delta
+    let threshold: f64 = if precise { 36.0 } else { 12.0 }
+    if b.wheel_accum.abs() < threshold { return }
+    let step_forward = b.wheel_accum > 0.0
+    b.wheel_accum = if step_forward {
+        (b.wheel_accum - threshold).clamp(0.0, threshold * 0.5)
+    } else {
+        (b.wheel_accum + threshold).clamp(-threshold * 0.5, 0.0)
+    }
+    let ply = b.game.position.ply
+    let end = b.line().position.ply
+    if step_forward {
+        if in_review && ply < end { b.study(.Seek { ply: ply + 1 }) }
+    } else if ply > 0 {
+        b.study(.Seek { ply: ply - 1 })
+    }
 }
 
 fn Board.can_continue(b: Board) -> bool {
@@ -98,7 +303,7 @@ fn Board.menu_message(b: Board, msg: Msg) -> Msg {
             let choices = b.game.choices()
             if choices[b.game.cursor] == .Continue { .Continue } else { msg }
         }
-        .Tool { .. } | .Input { .. } | .Choose { .. } | .Settings { .. } | .Update { .. } | .Continue | .Frame { .. } | .Think { .. } | .ReviewTick { .. } | .PreviewStep { .. } => msg
+        .Tool { .. } | .Input { .. } | .Mark { .. } | .Wheel { .. } | .Choose { .. } | .Settings { .. } | .Update { .. } | .Continue | .Frame { .. } | .Think { .. } | .HintTick { .. } | .ReviewTick { .. } | .PreviewStep { .. } => msg
     }
 }
 
@@ -124,7 +329,8 @@ priv fn Board.start_review_pass(mut b: Board, mut cmds: ui.Cmds<Msg>) {
     b.review_generation += 1
     b.story_index = .None
     b.story_solved = [false; 4]
-    b.review_pass = .Some(GameReview.start(b.source().position))
+    let focus: Option<Side> = if b.source().mode == .Computer { .Some(b.source().human) } else { .None }
+    b.review_pass = .Some(GameReview.start(b.source().position, focus))
     cmds.after(std.time.millis(16), .ReviewTick { generation: b.review_generation })
 }
 
@@ -176,17 +382,17 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
     let old_human = b.game.human
     let promoting = b.game.panel is .Promotion { .. }
     let pre_retry_game: Option<Game> = if b.retry_moment.is_some() &&
-        !(msg is .Frame { .. } || msg is .Think { .. } || msg is .ReviewTick { .. } || msg is .PreviewStep { .. } || msg is .Tool { .. } || msg is .Update { .. }) {
+        !(msg is .Frame { .. } || msg is .Think { .. } || msg is .HintTick { .. } || msg is .ReviewTick { .. } || msg is .PreviewStep { .. } || msg is .Tool { .. } || msg is .Update { .. } || msg is .Mark { .. } || msg is .Wheel { .. }) {
         .Some(b.game.clone())
     } else { .None }
     let check_guard = b.display.blunder_guard && b.review.is_none() && b.retry_moment.is_none() &&
         was_playing && !b.game.bot_turn() &&
         (msg is .Input { .. } || msg is .Choose { command: .Promote { .. } })
     let pre_guard_game: Option<Game> = if check_guard { .Some(b.game.clone()) } else { .None }
-    if !(msg is .Frame { .. } || msg is .Think { .. } || msg is .ReviewTick { .. } || msg is .PreviewStep { .. } || msg is .Update { .. } || msg is .Input { action: .Up, .. } || msg is .Input { action: .Drag, .. }) {
+    if !(msg is .Frame { .. } || msg is .Think { .. } || msg is .HintTick { .. } || msg is .ReviewTick { .. } || msg is .PreviewStep { .. } || msg is .Update { .. } || msg is .Mark { .. } || msg is .Wheel { .. } || msg is .Input { action: .Up, .. } || msg is .Input { action: .Drag, .. }) {
         b.notice = ""
     }
-    if b.preview_layout.is_some() && !(msg is .PreviewStep { .. } || msg is .Frame { .. } || msg is .ReviewTick { .. } || msg is .Update { .. } || msg is .Tool { tool: .PreviewLine } || msg is .Input { action: .Drag, .. } || msg is .Input { action: .Up, .. }) {
+    if b.preview_layout.is_some() && !(msg is .PreviewStep { .. } || msg is .Frame { .. } || msg is .HintTick { .. } || msg is .ReviewTick { .. } || msg is .Update { .. } || msg is .Mark { .. } || msg is .Tool { tool: .PreviewLine } || msg is .Input { action: .Drag, .. } || msg is .Input { action: .Up, .. }) {
         b.stop_preview()
     }
     match msg {
@@ -265,9 +471,64 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
             cmds.after(std.time.millis(delay), .PreviewStep { generation: b.preview_generation })
             return
         }
+        .Tool { tool: .Hint } => {
+            if b.editor.is_some() || b.game.panel is .Promotion { .. } || b.game.bot_turn() { return }
+            if b.advice.is_some() && !b.analyzing && b.hint_nudged {
+                b.hint_nudged = false
+                return
+            }
+            b.dismiss()
+            let start_now = if now_ns == 0 { std.u64.MAX } else { now_ns }
+            let slice_until = if now_ns == 0 { std.u64.MAX } else { now_ns + THINK_NS }
+            let hs = HintSearch.start(b.game.position, start_now, 200_000_000, 40_000)
+            let done = hs.is_finished() || hs.advance(slice_until, THINK_NODES)
+            if done {
+                if hs.result() is .Some(a) {
+                    b.present_advice(move a, false)
+                    b.hint_nudged = true
+                } else {
+                    b.notice = "Step back to a playable position."
+                }
+            } else {
+                b.hint_generation += 1
+                b.hint_search = .Some(move hs)
+                cmds.after(std.time.millis(1), .HintTick { generation: b.hint_generation, ply: b.game.position.ply })
+            }
+            return
+        }
+        .HintTick { generation, ply } => {
+            if generation != b.hint_generation || ply != previous_ply || b.hint_search.is_none() || b.game.panel != .Closed {
+                return
+            }
+            let pending = b.hint_search.take()
+            let .Some(hs) = move pending else { return }
+            let slice_until = if now_ns == 0 { std.u64.MAX } else { now_ns + THINK_NS }
+            if hs.advance(slice_until, THINK_NODES) {
+                if hs.result() is .Some(a) {
+                    b.present_advice(move a, false)
+                    b.hint_nudged = true
+                } else {
+                    b.notice = "Step back to a playable position."
+                }
+            } else {
+                b.hint_search = .Some(move hs)
+                cmds.after(std.time.millis(1), .HintTick { generation: b.hint_generation, ply: b.game.position.ply })
+            }
+            return
+        }
         .Tool { tool } => b.study(tool)
         .Update { .. } => return
+        .Mark { action, point, grid, color } => {
+            b.handle_mark(action, point, grid, color)
+            return
+        }
+        .Wheel { dy, precise } => {
+            b.handle_wheel(dy, precise, now_ns)
+            return
+        }
         .Settings { control } => {
+            b.clear_marks()
+            b.clear_premove()
             b.close_shelf()
             b.edit(control)
         }
@@ -275,13 +536,29 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
             if b.editor.is_some() { b.editor_input(action, grid, point) }
             else if b.shelf != .Closed || b.quick.is_some() {
                 if action == .Down || action == .Cancel { b.dismiss() }
+            } else if b.game.panel == .Closed && b.review.is_none() && b.game.bot_turn() {
+                if action == .Cancel && (!b.marks.is_empty() || b.mark_drag.is_some()) {
+                    b.clear_marks()
+                } else {
+                    b.handle_premove_input(action, point, grid)
+                }
+            } else {
+                if b.game.panel == .Closed && action == .Down { b.clear_marks() }
+                if b.game.panel == .Closed && action == .Cancel && (!b.marks.is_empty() || b.mark_drag.is_some()) {
+                    b.clear_marks()
+                    return
+                }
+                b.game.input(action, grid, point, now, random_side)
             }
-            else { b.game.input(action, grid, point, now, random_side) }
         }
         .Choose { command } => {
             if b.editor.is_some() { b.edit(.Cancel) }
             // A promotion choice completes the retry that opened the panel.
-            if !promoting { b.close_shelf() }
+            if !promoting {
+                b.clear_marks()
+                b.clear_premove()
+                b.close_shelf()
+            }
             if b.review.is_some() && command == .New {
                 // The displayed position may be ply zero or a finished trial.
                 // Leave both lines intact until the player confirms.
@@ -316,10 +593,49 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
                 let .Some(search) = move pending else { return }
                 if advance(mut search, now_ns) {
                     let best = search.best()
+                    b.bot_tt = .Some(search.take_tt())
                     assert best.is_some()
                     let .Some(reply) = best else { return }
                     let played = b.game.bot_move(reply, now)
                     assert played
+                    if b.review.is_none() && b.game.position.outcome == .Playing {
+                        let after_bot = b.game.position.layout.clone()
+                        if b.premove.take() is .Some((origin, raw_target)) {
+                            b.premove_selected = .None
+                            b.premove_start = .None
+                            b.premove_drag = .None
+                            b.premove_toggle = false
+                            if b.game.position.owns(origin) {
+                                let target: Square = if b.game.position.castle_target(origin, raw_target) is .Some(dest) { dest } else { raw_target }
+                                if b.game.position.allows(origin, target) {
+                                    let guard_caught = false
+                                    if b.display.blunder_guard && !b.game.position.layout.promotes(origin, target) {
+                                        if b.game.position.check_blunder(Move { origin, target }) is .Some(warn) {
+                                            b.blunder = .Some(move warn)
+                                            b.advice = .None
+                                            b.hint_nudged = false
+                                            guard_caught = true
+                                        }
+                                    }
+                                    if !guard_caught {
+                                        b.game.place(origin, target, .Some(now))
+                                        if b.game.position.ply == previous_ply + 2 {
+                                            b.prior = .Some(move after_bot)
+                                        }
+                                    }
+                                }
+                            }
+                        } else if b.premove_selected.take() is .Some(sq) {
+                            b.premove_start = .None
+                            b.premove_drag = .None
+                            b.premove_toggle = false
+                            if b.game.position.owns(sq) {
+                                b.game.gesture = .Selected { square: sq }
+                            }
+                        }
+                    } else {
+                        b.clear_premove()
+                    }
                 } else {
                     b.search = .Some(move search)
                     b.schedule_think(mut cmds)
@@ -330,7 +646,7 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
             if generation != b.review_generation { return }
             let pending = b.review_pass.take()
             let .Some(rp) = move pending else { return }
-            let _ = rp.advance(2, 1200)
+            let _ = rp.advance(1, 8000)
             let done = rp.is_finished()
             let (done_n, total_n) = rp.progress()
             b.review_pass = .Some(move rp)
@@ -353,6 +669,7 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
                 b.solved_line = move line
                 if b.story_index is .Some(idx) && idx < 4 { b.story_solved[idx] = true }
                 b.retry_feedback = .Some(move outcome)
+                b.retry_attempt = .None
                 b.retry_moment = .None
                 b.advice = .None
                 b.hint_nudged = false
@@ -362,6 +679,7 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
                 b.game.open_panel(.Closed)
                 b.game.glide = .None
                 b.retry_feedback = .Some(move outcome)
+                b.retry_attempt = .Some(played_move)
                 b.retry_hidden = true
             }
         }
@@ -384,11 +702,16 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
         !(msg is .Tool { tool: .Analyze }) && !(msg is .Tool { tool: .JumpMoment { .. } }) &&
         !(msg is .Tool { tool: .PrevMoment }) && !(msg is .Tool { tool: .NextMoment }) &&
         !(msg is .Tool { tool: .RevealIdea }) {
+        b.clear_marks()
+        if !(msg is .Think { .. }) { b.clear_premove() }
         b.advice = .None
         b.hint_nudged = false
-        b.blunder = .None
+        b.hint_search = .None
+        b.hint_generation += 1
+        if !(msg is .Think { .. }) { b.blunder = .None }
         b.retry_moment = .None
         b.retry_feedback = .None
+        b.retry_attempt = .None
         b.retry_hidden = false
         b.story_index = .None
         b.solved_base = .None
@@ -450,11 +773,16 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
     }
     if b.can_think() {
         if b.search.is_none() {
-            b.search = .Some(Search.start_styled(b.game.position, b.game.level, b.game.style, b.display.adaptive, now_ns, now_ns))
+            let s = Search.start_styled(b.game.position, b.game.level, b.game.style, b.display.adaptive, now_ns, now_ns)
+            if b.bot_tt.take() is .Some(tt) { s.reuse_tt(move tt) }
+            b.search = .Some(move s)
             b.schedule_think(mut cmds)
         }
     } else if b.search.is_some() {
         b.generation += 1
         b.search = .None
+    }
+    if b.game.position.ply == 0 && previous_ply > 0 && b.review.is_none() {
+        b.bot_tt = .None
     }
 }

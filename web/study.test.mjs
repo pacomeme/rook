@@ -66,6 +66,40 @@ test('retry distinguishes promotion choices without committing them', async t =>
   assert.equal(game.record(), record);
 });
 
+test('async hints, blunder guard line, and promotion refutation serialize cleanly via Wasm', async t => {
+  const { game } = await tab(t);
+  // Book hint finishes synchronously in hintStart.
+  assert.equal(game.hintStart(), 2);
+  const bookHint = game.hintResult();
+  assert.equal(bookHint.title, 'Opening book');
+  assert.ok(game.state().legal.some(([a, b]) => a === bookHint.from && b === bookHint.to));
+
+  // Non-book middlegame steps across multiple frames via hintStep.
+  assert.ok(game.importFen('r1bq1rk1/ppp2ppp/2np1n2/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQ1RK1 w - - 0 7'));
+  let status = game.hintStart();
+  let steps = 0;
+  while (status === 1 && steps < 32) {
+    status = game.hintStep(4096);
+    steps++;
+  }
+  assert.equal(status, 2);
+  assert.ok(steps >= 1);
+  const deepHint = game.hintResult();
+  assert.ok(deepHint && game.state().legal.some(([a, b]) => a === deepHint.from && b === deepHint.to));
+  game.hintCancel();
+  assert.equal(game.hintResult(), null);
+
+  // Blunder guard includes verified PV line and promotion refutation when opponent promotes.
+  assert.ok(game.importFen('4k3/8/8/8/8/8/R6p/4K3 w - - 0 1'));
+  // Ra3?? allows h1=Q+ (55 -> 63, promotion: 'Q') instead of Rxa2/Rh2.
+  const warn = game.checkBlunder(48, 40);
+  assert.ok(warn);
+  assert.ok(Array.isArray(warn.line) && warn.line.length >= 2);
+  assert.equal(warn.refutation?.from, 55);
+  assert.equal(warn.refutation?.to, 63);
+  assert.equal(warn.refutation?.promotion, 'Q');
+});
+
 async function tab(t) {
   const game = await createEngine(bytes);
   t.after(() => game.dispose());

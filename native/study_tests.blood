@@ -452,3 +452,42 @@ test "guided story navigates across multiple moments and previews tactical lines
     b.update(.Tool { tool: .Return }, mut cmds, 0)
     assert b.game.record() == original && b.review.is_none()
 }
+
+test "async HintTick completes multi-slice hint search and cancels cleanly on dismiss" {
+    let b = bot_board(true)
+    let none = ui.ImageId.none()
+    b.images.pieces = Vec.filled(36, (none, none))
+    let fen = "r1bq1rk1/ppp2ppp/2np1n2/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQ1RK1 w - - 0 7"
+    assert b.load_document(fen, true)
+    let cmds = ui.Cmds.new<Msg>()
+    b.update(.Tool { tool: .Hint }, mut cmds, 0)
+    assert b.hint_search.is_some() && b.advice.is_none()
+    // Render while hint search is in flight (Finding a hint… strip).
+    let scene = ui.Scene.open<Msg>(CAPACITY, MIN_WIDTH, MIN_HEIGHT + title_height())
+    let window = ui.Window.headless(.Dark)
+    let _ = scene.step_outline(b, mut window, ui.OutlineText {})
+
+    let ticks: u64 = 0
+    for _ in 0..32 {
+        let next_tick: Option<Msg> = .None
+        while cmds.pop() is .Some(eff) {
+            if eff is .After { msg: .HintTick { .. }, .. } {
+                let .After { msg, .. } = eff else { assert false; return }
+                next_tick = .Some(msg)
+            }
+        }
+        let .Some(tick) = next_tick else { break }
+        ticks += 1
+        b.update(tick, mut cmds, 0)
+    }
+    assert ticks > 0
+    assert b.hint_search.is_none()
+    assert b.advice.is_some() && b.hint_nudged
+    // Render Stage-1 nudge and Stage-2 hint at MIN_WIDTH.
+    scene.invalidate()
+    let _ = scene.step_outline(b, mut window, ui.OutlineText {})
+    b.update(.Tool { tool: .RevealHint }, mut cmds, 0)
+    assert !b.hint_nudged
+    scene.invalidate()
+    let _ = scene.step_outline(b, mut window, ui.OutlineText {})
+}

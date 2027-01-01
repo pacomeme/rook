@@ -7,24 +7,46 @@ fn coaching_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
     let previewing = b.preview_layout.is_some()
     let can_preview = previewing || b.preview_source_moves().len() >= 2
     if b.blunder is .Some(bw) {
-        let play_w: f64 = if w >= 420.0 { 94.0 } else { 80.0 }
-        let back_w: f64 = if w >= 420.0 { 84.0 } else { 74.0 }
+        let play_w: f64 = if w >= 420.0 { 92.0 } else { 76.0 }
+        let back_w: f64 = if w >= 420.0 { 78.0 } else { 66.0 }
         let right_x = w - 10.0
         right_x -= play_w
         study_button(mut v, "play-anyway", right_x, 8.0, play_w, "Play anyway", .PlayAnyway, 0, false, "Play move anyway")
         right_x -= back_w + 4.0
-        study_button(mut v, "takeback", right_x, 8.0, back_w, "Take back", .Dismiss, 0, true, "Take back move")
+        study_button(mut v, "takeback", right_x, 8.0, back_w, "Try again", .Dismiss, 0, true, "Choose another move")
         if can_preview {
-            let prev_w: f64 = if w >= 440.0 { 66.0 } else { 54.0 }
+            let prev_w: f64 = if w >= 440.0 { 64.0 } else { 52.0 }
             right_x -= prev_w + 4.0
             let prev_cap = if previewing { "Stop" } else { "Preview" }
             study_button(mut v, "preview", right_x, 8.0, prev_w, prev_cap, .PreviewLine, 0, false,
                 if previewing { "Stop preview" } else { "Preview tactical line" })
         }
-        label(mut v, "idea", 16.0, 14.0, bw.title, text_style(mut v, 15.0, ui.FACE_SEMIBOLD, 0xFF9792), true)
+        let title_w = std.num.max(64.0, right_x - 22.0)
+        v.stack("idea", at(16.0, 12.0)) { mut v =>
+            v.text_box("label", bw.title, .Fixed { pt: title_w.to_f32() }, .Hug,
+                text_style(mut v, 14.5, ui.FACE_SEMIBOLD, 0xFF9792))
+            v.describe_live_polite()
+        }
         let body = if previewing && !b.preview_label.is_empty() { b.preview_label.clone() } else { bw.detail.clone() }
-        v.stack("explanation", at(16.0, 42.0)) { mut v =>
+        let body_y: f64 = if bw.title.len().to_f64() * 8.2 > title_w { 52.0 } else { 42.0 }
+        v.stack("explanation", at(16.0, body_y)) { mut v =>
             v.text_box("message", body, .Fixed { pt: (w - 32.0).to_f32() }, .Hug,
+                text_style(mut v, 13.0, ui.FACE_MEDIUM, LABEL))
+            v.describe_live_polite()
+        }
+        return
+    }
+    if b.hint_search.is_some() {
+        let right_x = w - 42.0
+        study_button(mut v, "dismiss", right_x, 8.0, 32.0, "×", .Dismiss, 0, false, "Cancel hint")
+        let title_w = std.num.max(64.0, right_x - 22.0)
+        v.stack("idea", at(16.0, 12.0)) { mut v =>
+            v.text_box("label", "Finding a hint…", .Fixed { pt: title_w.to_f32() }, .Hug,
+                text_style(mut v, 14.5, ui.FACE_SEMIBOLD, ACCENT))
+            v.describe_live_polite()
+        }
+        v.stack("explanation", at(16.0, 42.0)) { mut v =>
+            v.text_box("message", "Checking tactical lines.", .Fixed { pt: (w - 32.0).to_f32() }, .Hug,
                 text_style(mut v, 13.0, ui.FACE_MEDIUM, LABEL))
             v.describe_live_polite()
         }
@@ -60,6 +82,12 @@ fn coaching_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
         let idea_w: f64 = if wide { 84.0 } else { 72.0 }
         right_x -= idea_w + 4.0
         study_button(mut v, "reveal", right_x, 8.0, idea_w, "Show idea", .RevealIdea, 0, true, "Show idea")
+        if can_preview {
+            let prev_w: f64 = if wide { 68.0 } else { 54.0 }
+            right_x -= prev_w + 4.0
+            study_button(mut v, "preview", right_x, 8.0, prev_w, if previewing { "Stop" } else { "Preview" },
+                .PreviewLine, 0, false, if previewing { "Stop preview" } else { "Preview refutation" })
+        }
         if has_story {
             if has_next {
                 right_x -= 28.0 + 4.0
@@ -148,13 +176,14 @@ fn coaching_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
         return
     }
     let title_w = std.num.max(64.0, right_x - 22.0)
-    v.stack("idea", at(16.0, 14.0)) { mut v =>
+    v.stack("idea", at(16.0, 12.0)) { mut v =>
         v.text_box("label", title, .Fixed { pt: title_w.to_f32() }, .Hug,
             text_style(mut v, 14.5, ui.FACE_SEMIBOLD, title_color))
         v.describe_live_polite()
     }
     let body = if previewing && !b.preview_label.is_empty() { b.preview_label.clone() } else { detail }
-    v.stack("explanation", at(16.0, 42.0)) { mut v =>
+    let body_y: f64 = if title.len().to_f64() * 8.2 > title_w { 52.0 } else { 42.0 }
+    v.stack("explanation", at(16.0, body_y)) { mut v =>
         v.text_box("message", body, .Fixed { pt: (w - 32.0).to_f32() }, .Hug,
             text_style(mut v, 13.0, ui.FACE_MEDIUM, LABEL))
         v.describe_live_polite()
@@ -285,5 +314,45 @@ fn coaching_arrow(mut v: ui.View<Msg>, grid: Grid, m: Move, color: u32 = ACCENT,
             }
         }
         v.decorative()
+    }
+}
+
+priv fn mark_circle(mut v: ui.View<Msg>, grid: Grid, square: u64, color: u32, alpha: f32, key: str) {
+    let cell = grid.side / 8.0
+    let c = grid.center(square)
+    let r = cell * 0.45
+    let ring_w = (cell * 0.068).max(2.5)
+    let casing = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(color, alpha * 0.14)),
+        border: .Some(ui.Color.from_rgb(INK, alpha * 0.42)),
+        border_w: (ring_w + 2.5).to_f32(),
+        radius: r.to_f32(),
+    })
+    let inner = v.style(ui.Style {
+        border: .Some(ui.Color.from_rgb(color, alpha)),
+        border_w: ring_w.to_f32(),
+        radius: (r - 1.0).to_f32(),
+    })
+    block(mut v, "${key}c", c.x - r, c.y - r, 2.0 * r, 2.0 * r, casing)
+    block(mut v, "${key}r", c.x - (r - 1.0), c.y - (r - 1.0), 2.0 * (r - 1.0), 2.0 * (r - 1.0), inner)
+}
+
+fn user_marks(mut v: ui.View<Msg>, b: Board, grid: Grid) {
+    for i in 0..b.marks.len() {
+        let m = b.marks[i]
+        let rgb = m.color.rgb()
+        if m.origin == m.target {
+            mark_circle(mut v, grid, m.origin, rgb, 0.88, "umark$i")
+        } else {
+            coaching_arrow(mut v, grid, Move { origin: m.origin, target: m.target }, rgb, 0.84, "umark$i")
+        }
+    }
+    if b.mark_drag is .Some((origin, target, color)) {
+        let rgb = color.rgb()
+        if origin == target {
+            mark_circle(mut v, grid, origin, rgb, 0.56, "umark-drag")
+        } else {
+            coaching_arrow(mut v, grid, Move { origin, target }, rgb, 0.56, "umark-drag")
+        }
     }
 }

@@ -113,6 +113,24 @@ fn army(mut v: ui.View<Msg>, b: Board, grid: Grid) {
                 block(mut v, "drop", c.x - side / 2.0, c.y - side / 2.0, side, side, cue)
             }
         }
+    } else if b.premove_selected is .Some(square) && b.premove_drag is .Some(point) {
+        lifted = .Some(square)
+        center = point
+        if !b.reduced && b.display.animate { lift = 1.0 }
+        drop = grid.hit(point)
+        if b.display.hints && drop is .Some(raw_target) {
+            if b.game.position.layout.cells[square] is .Some(piece) {
+                if premove_target(piece, square, raw_target) is .Some(target) {
+                    let c = grid.center(target)
+                    let side = grid.side / 8.0
+                    let cue = v.style(ui.Style {
+                        bg: .Some(ui.Color.from_rgb(0x8ECAE6, 0.24)), border: .Some(ui.Color.from_rgb(INK, 0.9)),
+                        border_w: (grid.side / 192.0).max(2.0).to_f32()
+                    })
+                    block(mut v, "drop", c.x - side / 2.0, c.y - side / 2.0, side, side, cue)
+                }
+            }
+        }
     } else if b.game.position.last is .Some(m) {
         if t < 1.0 && !b.reduced && b.display.animate {
             lifted = .Some(m.target)
@@ -158,6 +176,9 @@ fn army(mut v: ui.View<Msg>, b: Board, grid: Grid) {
     }
     let .Some(square) = lifted else { return }
     let .Some(piece) = b.game.position.layout.cells[square] else { return }
+    if b.game.gesture is .Dragging { .. } || b.premove_drag.is_some() {
+        moving_piece(mut v, "ghost", piece_center(grid, square), size, b.images.image(piece, size, set), 0.28)
+    }
     if lift > 0.0 {
         let shadow = v.style(ui.Style {
             bg: .Some(ui.Color.from_rgb(INK, (0.075 * lift).to_f32())), radius: (size * 0.07).to_f32(),
@@ -166,7 +187,7 @@ fn army(mut v: ui.View<Msg>, b: Board, grid: Grid) {
         block(mut v, "cast", center.x - size * 0.32, center.y + size * 0.32, size * 0.64, size * 0.13, shadow)
     }
     center.y -= size * (0.08 * lift - 0.01 * contact)
-    if drop is .Some(target) && lift > 0.0 {
+    if b.premove_drag.is_none() && drop is .Some(target) && lift > 0.0 {
         drop_piece(mut v, b.game.position.ply + 1, grid.orient(target), center, size, b.images.image(piece, size, set), true)
         return
     }
@@ -228,6 +249,49 @@ fn marks(mut v: ui.View<Msg>, game: Game, grid: Grid, hints: bool) {
         }
     }
     if game.focus is .Some(square) { focus_ring(mut v, grid, square) }
+}
+
+priv fn premove_marks(mut v: ui.View<Msg>, b: Board, grid: Grid, hints: bool) {
+    let s = grid.side / 576.0
+    let side = 72.0 * s
+    let sky = ui.Color.from_rgb(0x8ECAE6, 1.0)
+    if b.premove is .Some((origin, target)) {
+        let wash = v.style(ui.Style {
+            bg: .Some(ui.Color.from_rgb(0x8ECAE6, 0.24)),
+            border: .Some(sky),
+            border_w: 2.0,
+        })
+        let a = grid.center(origin)
+        let z = grid.center(target)
+        block(mut v, "premove-from", a.x - side / 2.0 + 1.0, a.y - side / 2.0 + 1.0, side - 2.0, side - 2.0, wash)
+        block(mut v, "premove-to", z.x - side / 2.0 + 1.0, z.y - side / 2.0 + 1.0, side - 2.0, side - 2.0, wash)
+    }
+    if b.premove_selected is .Some(origin) {
+        let a = grid.center(origin)
+        let border = v.style(ui.Style {
+            bg: .Some(ui.Color.from_rgb(0x8ECAE6, 0.16)),
+            border: .Some(sky),
+            border_w: 2.0,
+        })
+        block(mut v, "premove-sel", a.x - side / 2.0 + 1.0, a.y - side / 2.0 + 1.0, side - 2.0, side - 2.0, border)
+        if hints {
+            if b.game.position.layout.cells[origin] is .Some(piece) {
+                for i in 0..64 {
+                    if premove_target(piece, origin, i) is .Some(dest) && dest == i {
+                        let c = grid.center(i)
+                        let radius = 5.5 * s
+                        let dot = v.style(ui.Style {
+                            radius: radius.to_f32(),
+                            border: .Some(ui.Color.from_rgb(INK, 0.65)),
+                            border_w: 1.5,
+                            bg: .Some(ui.Color.from_rgb(0x8ECAE6, 0.7)),
+                        })
+                        block(mut v, "pretarget$i", c.x - radius, c.y - radius, 2.0 * radius, 2.0 * radius, dot)
+                    }
+                }
+            }
+        }
+    }
 }
 
 priv fn checked_king(p: Position, square: u64) -> bool {
@@ -409,7 +473,7 @@ priv fn paint(mut v: ui.View<Msg>, b: Board, grid: Grid) {
         }
     }
     v.stack("status", at(grid.x, grid.y + grid.side)) { mut v =>
-        if (b.advice.is_some() || b.retry_feedback.is_some() || b.blunder.is_some()) && b.game.panel == .Closed {
+        if (b.advice.is_some() || b.hint_search.is_some() || b.retry_feedback.is_some() || b.blunder.is_some()) && b.game.panel == .Closed {
             coaching_strip(mut v, b, grid.side)
         } else { strip(mut v, b, grid.side) }
     }
@@ -417,7 +481,16 @@ priv fn paint(mut v: ui.View<Msg>, b: Board, grid: Grid) {
     if show_advice_marks {
         if b.advice is .Some(a) {
             coaching_source(mut v, grid, a.suggestion.origin)
-            coaching_focal(mut v, grid, a.focal)
+            if !b.hint_nudged || b.analyzing {
+                coaching_focal(mut v, grid, a.focal)
+            } else {
+                // Stage-1 nudge must never highlight the destination square.
+                let safe_focal: [Option<Square>; 2] = [
+                    if a.focal[0] == .Some(a.suggestion.target) { .None } else { a.focal[0] },
+                    if a.focal[1] == .Some(a.suggestion.target) { .None } else { a.focal[1] }
+                ]
+                coaching_focal(mut v, grid, safe_focal)
+            }
         }
     }
     if previewing {
@@ -429,9 +502,13 @@ priv fn paint(mut v: ui.View<Msg>, b: Board, grid: Grid) {
         }
     } else {
         marks(mut v, b.game, grid, prefs.hints)
+        if b.game.panel == .Closed && b.review.is_none() {
+            premove_marks(mut v, b, grid, prefs.hints)
+        }
     }
     army(mut v, b, grid)
-    if !previewing && b.game.panel == .Closed && !(b.game.gesture is .Dragging { .. }) {
+    if !previewing && b.game.panel == .Closed && !(b.game.gesture is .Dragging { .. }) && b.premove_drag.is_none() {
+        user_marks(mut v, b, grid)
         if b.blunder is .Some(bw) {
             coaching_arrow(mut v, grid, bw.move_played, ACCENT, 0.55, "blunder-try")
             if bw.refutation is .Some(ref_m) {
@@ -442,12 +519,7 @@ priv fn paint(mut v: ui.View<Msg>, b: Board, grid: Grid) {
                 if !b.hint_nudged || b.analyzing {
                     coaching_arrow(mut v, grid, a.suggestion)
                 }
-                if a.refutation is .Some(ref_m) {
-                    coaching_arrow(mut v, grid, ref_m, 0xFF9792, 0.85, "refutation-tip")
-                }
             }
-        } else if b.retry_feedback is .Some(rf) && rf.refutation is .Some(ref_m) {
-            coaching_arrow(mut v, grid, ref_m, 0xFF9792, 0.85, "refutation-tip")
         }
     }
     if check_corner is .Some(corner) { check_badge(mut v, corner, grid.side / 8.0) }
@@ -489,6 +561,9 @@ priv fn keys(mut v: ui.View<Msg>, grid: Grid) {
     v.key(.Char { ch: 'p' }, ui.Mods { shift: true }, .Tool { tool: .Practice })
     v.key(.Char { ch: 'r' }, ui.Mods {}, .Tool { tool: .Moves })
     v.key(.Char { ch: 'g' }, ui.Mods {}, .Tool { tool: .History })
+    v.key(.Char { ch: '?' }, ui.Mods {}, .Tool { tool: .Shortcuts })
+    v.key(.Char { ch: '?' }, ui.Mods { shift: true }, .Tool { tool: .Shortcuts })
+    v.key(.Char { ch: '/' }, ui.Mods { shift: true }, .Tool { tool: .Shortcuts })
     let bindings: [(ui.KeyIn, Action); 8] = [
         (.Escape, .Cancel), (.Tab, .Tab), (.Left, .Left), (.Right, .Right),
         (.Up, .UpArrow), (.Down, .DownArrow), (.Space, .Confirm), (.Enter, .Confirm)
@@ -519,15 +594,24 @@ impl ui.App<Msg> for Board {
             }
             paint(mut v, b, grid)
         }
-        let held = b.game.gesture is .Pressed { .. } || b.game.gesture is .Dragging { .. }
+        let held = b.game.gesture is .Pressed { .. } || b.game.gesture is .Dragging { .. } ||
+            b.premove_start.is_some() || b.premove_drag.is_some()
+        let marking = b.mark_drag.is_some()
+        let can_wheel = b.game.panel == .Closed && b.editor.is_none() && b.shelf == .Closed &&
+            (b.review.is_some() || (b.game.position.outcome != .Playing && b.game.position.ply > 0))
         v.on_input { move e =>
             let point = Point { x: e.x.to_f64(), y: e.y.to_f64() }
             match e.kind {
                 .Down { button: .Left, .. } => .Send(.Input { action: .Down, point, grid })
+                .Down { button: .Right, .. } => .Send(.Mark { action: .Down, point, grid, color: MarkColor.from_mods(e.mods) })
+                .Move if marking => .Send(.Mark { action: .Move, point, grid, color: MarkColor.from_mods(e.mods) })
                 .Move if held => .Send(.Input { action: .Drag, point, grid })
                 .Up { button: .Left } => .Send(.Input { action: .Up, point, grid })
+                .Up { button: .Right } if marking => .Send(.Mark { action: .Up, point, grid, color: MarkColor.from_mods(e.mods) })
+                .Wheel { dy, precise, .. } if can_wheel && grid.hit(point).is_some() => .Send(.Wheel { dy, precise })
                 // Moving focus into a promotion button blurs the board before
                 // the click is delivered. Only interrupt a live gesture here.
+                .Cancel | .Blur if marking => .Send(.Mark { action: .Cancel, point, grid, color: .Apricot })
                 .Cancel | .Blur if held => .Send(.Input { action: .Cancel, point, grid })
                 _ => .Pass
             }

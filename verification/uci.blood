@@ -197,7 +197,8 @@ priv fn ms_to_deadline(started: u64, ms: u64) -> u64 {
     std.num.min(started, std.u64.MAX - budget_ns) + budget_ns
 }
 
-priv fn handle_go(words: Vec<str>, position: rook.Position, level: rook.Level, seed: u64, multipv: u64)
+priv fn handle_go(words: Vec<str>, position: rook.Position, level: rook.Level, seed: u64, multipv: u64,
+    mut tt: rook.TranspositionTable)
     needs { std.sys.Stdio }
     fails { std.sys.IoError } {
     let depth_cap: Option<u64> = .None
@@ -253,7 +254,11 @@ priv fn handle_go(words: Vec<str>, position: rook.Position, level: rook.Level, s
     let search = if seed > 0 {
         rook.Search.start_varied(position, level, start_now, seed)
     } else {
-        rook.Search.start(position, level, start_now)
+        let s = rook.Search.start(position, level, start_now)
+        let held = std.mem.replace(mut tt, rook.TranspositionTable { entries: [], mask: 0 })
+        s.reuse_tt(move held)
+        if multipv > 1 { s.enable_multipv() }
+        s
     }
     let time_deadline: Option<u64> = if movetime_ms is .Some(ms) {
         .Some(ms_to_deadline(started, ms))
@@ -297,14 +302,23 @@ priv fn handle_go(words: Vec<str>, position: rook.Position, level: rook.Level, s
             let (_, second) = search.top_two()
             if second is .Some((m2, s2)) {
                 let s2_str = format_uci_score(s2)
-                let uci2 = move_to_uci(m2)
-                std.sys.Stdio.write_out("info depth $completed_depth multipv 2 score $s2_str nodes $visits time $elapsed_ms nps $nps pv $uci2\n")?
+                let pv2_moves = search.second_pv()
+                let pv2_str = ""
+                for i in 0..pv2_moves.len() {
+                    if i > 0 { pv2_str.push(" ") }
+                    pv2_str.push(move_to_uci(pv2_moves[i]))
+                }
+                if pv2_str.is_empty() { pv2_str = move_to_uci(m2) }
+                std.sys.Stdio.write_out("info depth $completed_depth multipv 2 score $s2_str nodes $visits time $elapsed_ms nps $nps pv $pv2_str\n")?
             }
         }
         std.sys.Stdio.write_out("bestmove $uci\n")?
     } else {
         std.sys.Stdio.write_out("info depth $completed_depth score $score_str nodes $visits time $elapsed_ms nps $nps\n")?
         std.sys.Stdio.write_out("bestmove 0000\n")?
+    }
+    if seed == 0 {
+        tt = search.take_tt()
     }
 }
 
@@ -317,7 +331,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
         let level: rook.Level = .Hard
         let seed: u64 = 0
         let multipv: u64 = 1
-        let tt = rook.TranspositionTable.with_entries(1024)
+        let tt = rook.TranspositionTable.with_entries(65536)
 
         loop {
             let .Some(line) = next_line(mut buf, mut chunk, mut eof)? else { break }
@@ -343,7 +357,7 @@ pub fn main() -> u8 fails { std.sys.IoError } {
                     handle_position(words, mut position)
                 }
                 "go" => {
-                    handle_go(words, position, level, seed, multipv)?
+                    handle_go(words, position, level, seed, multipv, mut tt)?
                 }
                 "eval" => {
                     let bd = position.layout.eval_breakdown()

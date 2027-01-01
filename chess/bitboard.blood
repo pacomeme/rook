@@ -18,7 +18,7 @@ priv const FILE_MAGIC: u64 = 0x0002040810204000u64
 const LIGHT_SQUARES: u64 = 0xAA55AA55AA55AA55u64
 priv const DARK_SQUARES: u64 = 0x55AA55AA55AA55AAu64
 priv const BACK_RANKS: u64 = 0xFF000000000000FFu64
-priv const SEE_VALUES: [i64; 6] = [100, 320, 330, 500, 900, 20000]
+priv const SEE_VALUES: [i64; 6] = [100, 320, 320, 500, 900, 20000]
 
 priv fn make_first_rank_attacks() -> [[u8; 8]; 64] {
     let table: [[u8; 8]; 64] = [[0; 8]; 64]
@@ -925,8 +925,11 @@ fn FastBoard.see(b: FastBoard, m: Move) -> i64 {
         }
         attackers &= occ
         if att_k == BB_KING && (attackers & b.colors[side ^ 1]) != 0 { break }
-        gain[d] = next_victim - gain[d - 1]
-        next_victim = SEE_VALUES[att_k]
+        let promo_gain: i64 = if att_k == BB_PAWN && (t < 8 || t >= 56) {
+            SEE_VALUES[BB_QUEEN] - SEE_VALUES[BB_PAWN]
+        } else { 0 }
+        gain[d] = next_victim + promo_gain - gain[d - 1]
+        next_victim = if promo_gain > 0 { SEE_VALUES[BB_QUEEN] } else { SEE_VALUES[att_k] }
         side ^= 1
         d += 1
     }

@@ -34,7 +34,7 @@ function buildGrid(root) {
 function setPiece(cell, piece, pieces, changedSet) {
   if (!changedSet && cell.dataset.piece === piece) return
   cell.dataset.piece = piece
-  const previous = cell.querySelector('img')
+  const previous = cell.querySelector('img:not(.ghost)')
   if (!piece) {
     previous?.remove()
     return
@@ -134,17 +134,146 @@ export function createBoard(root, play) {
   const contact = contacts()
   const motion = window.matchMedia('(prefers-reduced-motion: reduce)')
   let state, flipped, hints, position, ply
+  let studyMode = false
+  let currentTip = null
   let cursor = 52
   let selected = null
+  let preselect = null
+  let queuedPremove = null
   let held = null
   let dropOffset = null
   let glide = null
+  let userMarks = []
+  let markDrag = null
 
   // A half-turn is its own inverse. DOM order always follows the visible rows.
   const orient = i => flipped ? 63 - i : i
+  const guideMarks = guide.querySelector('#guide-marks')
   const guideFocal = guide.querySelector('#guide-focal')
   const guideSuggestion = guide.querySelector('#guide-suggestion')
   const guideRefutation = guide.querySelector('#guide-refutation')
+
+  function markColor(event) {
+    if (event.ctrlKey || event.metaKey || (event.shiftKey && event.altKey)) return '#8ecae6'
+    if (event.shiftKey) return '#ff9792'
+    if (event.altKey) return '#8cd8a0'
+    return '#ffb577'
+  }
+
+  function premoveTarget(piece, origin, target) {
+    if (!piece || origin < 0 || origin >= 64 || target < 0 || target >= 64 || origin === target) return null
+    const ox = file(origin), oy = row(origin), tx = file(target), ty = row(target)
+    const dx = Math.abs(tx - ox), dy = Math.abs(ty - oy)
+    const white = color(piece) === 'white'
+    switch (piece.toUpperCase()) {
+      case 'P': {
+        const forward = white ? -1 : 1
+        const step = ty - oy
+        if (step === forward && dx <= 1) return target
+        if (oy === (white ? 6 : 1) && step === forward * 2 && dx === 0) return target
+        return null
+      }
+      case 'N': return dx * dy === 2 ? target : null
+      case 'B': return dx === dy ? target : null
+      case 'R': return dx === 0 || dy === 0 ? target : null
+      case 'Q': return dx === dy || dx === 0 || dy === 0 ? target : null
+      case 'K': {
+        if (dx <= 1 && dy <= 1) return target
+        const home = white ? 7 : 0
+        if (oy === home && ty === home && ox === 4) {
+          if (tx === 6 || tx === 7) return home * 8 + 6
+          if (tx === 2 || tx === 0) return home * 8 + 2
+        }
+        return null
+      }
+      default: return null
+    }
+  }
+
+  function syncGuideVisibility() {
+    guide.toggleAttribute('hidden', !currentTip && userMarks.length === 0 && !markDrag)
+  }
+
+  function renderMarks() {
+    guideMarks.replaceChildren()
+    const ns = guide.namespaceURI
+    const items = markDrag
+      ? [...userMarks.map(m => ({ ...m, opacity: 0.84 })), { from: markDrag.from, to: markDrag.to, color: markDrag.color, opacity: 0.56 }]
+      : userMarks.map(m => ({ ...m, opacity: 0.84 }))
+    for (const m of items) {
+      const g = document.createElementNS(ns, 'g')
+      g.setAttribute('opacity', String(m.opacity))
+      if (m.from === m.to) {
+        const s = orient(m.from)
+        const cx = String(100 * file(s) + 50)
+        const cy = String(100 * row(s) + 50)
+        const casing = document.createElementNS(ns, 'circle')
+        casing.setAttribute('cx', cx)
+        casing.setAttribute('cy', cy)
+        casing.setAttribute('r', '44')
+        casing.setAttribute('fill', m.color)
+        casing.setAttribute('fill-opacity', '0.14')
+        casing.setAttribute('stroke', '#101316')
+        casing.setAttribute('stroke-width', '10')
+        casing.setAttribute('stroke-opacity', '0.42')
+        const ring = document.createElementNS(ns, 'circle')
+        ring.setAttribute('cx', cx)
+        ring.setAttribute('cy', cy)
+        ring.setAttribute('r', '43')
+        ring.setAttribute('fill', 'none')
+        ring.setAttribute('stroke', m.color)
+        ring.setAttribute('stroke-width', '6.5')
+        g.append(casing, ring)
+      } else {
+        const { shaft, head } = arrowGeometry(orient(m.from), orient(m.to))
+        const casing = document.createElementNS(ns, 'path')
+        casing.setAttribute('d', shaft)
+        casing.setAttribute('fill', 'none')
+        casing.setAttribute('stroke', '#101316')
+        casing.setAttribute('stroke-width', '12')
+        casing.setAttribute('stroke-linecap', 'round')
+        casing.setAttribute('stroke-linejoin', 'round')
+        const line = document.createElementNS(ns, 'path')
+        line.setAttribute('d', shaft)
+        line.setAttribute('fill', 'none')
+        line.setAttribute('stroke', m.color)
+        line.setAttribute('stroke-width', '7.5')
+        line.setAttribute('stroke-linecap', 'round')
+        line.setAttribute('stroke-linejoin', 'round')
+        const tipHead = document.createElementNS(ns, 'path')
+        tipHead.setAttribute('d', head)
+        tipHead.setAttribute('fill', m.color)
+        tipHead.setAttribute('stroke', '#101316')
+        tipHead.setAttribute('stroke-width', '2.5')
+        tipHead.setAttribute('stroke-linejoin', 'round')
+        g.append(casing, line, tipHead)
+      }
+      guideMarks.append(g)
+    }
+    syncGuideVisibility()
+  }
+
+  function clearMarks() {
+    if (!userMarks.length && !markDrag) return
+    userMarks = []
+    markDrag = null
+    renderMarks()
+  }
+
+  function clearPremove() {
+    if (!queuedPremove && preselect === null) return
+    queuedPremove = null
+    preselect = null
+    if (state) markSelection()
+  }
+
+  function takePremove() {
+    const next = queuedPremove
+    queuedPremove = null
+    preselect = null
+    if (state) markSelection()
+    return next
+  }
 
   function arrowGeometry(a, z) {
     const x1 = 100 * file(a) + 50
@@ -190,7 +319,11 @@ export function createBoard(root, play) {
   }
 
   function pointOut(move) {
-    guide.toggleAttribute('hidden', !move)
+    currentTip = move || null
+    guideSuggestion.toggleAttribute('hidden', true)
+    guideRefutation.toggleAttribute('hidden', true)
+    guideFocal.replaceChildren()
+    syncGuideVisibility()
     if (!move) return
     const hasSuggestion = Number.isInteger(move.from) && move.from >= 0 && move.from < 64 &&
       Number.isInteger(move.to) && move.to >= 0 && move.to < 64 && move.from !== move.to
@@ -200,6 +333,8 @@ export function createBoard(root, play) {
       const source = guideSuggestion.querySelector('rect')
       source.setAttribute('x', 100 * file(a) + 3)
       source.setAttribute('y', 100 * row(a) + 3)
+      source.toggleAttribute('hidden', Boolean(move.blunder))
+      guideSuggestion.setAttribute('opacity', move.blunder ? '.55' : '.84')
       const showArrow = !move.nudgeOnly
       for (const part of guideSuggestion.querySelectorAll('.casing, .shaft, .head')) {
         part.toggleAttribute('hidden', !showArrow)
@@ -210,6 +345,8 @@ export function createBoard(root, play) {
     guideFocal.replaceChildren()
     for (const sq of move.focal ?? []) {
       if (!Number.isInteger(sq) || sq < 0 || sq >= 64) continue
+      // Stage-1 nudge must never highlight the destination square.
+      if (move.nudgeOnly && sq === move.to) continue
       const s = orient(sq)
       const ring = document.createElementNS(guide.namespaceURI, 'circle')
       ring.setAttribute('cx', 100 * file(s) + 50)
@@ -223,15 +360,20 @@ export function createBoard(root, play) {
       guideFocal.append(ring)
     }
 
-    const ref = move.refutation
+    // Only draw the red refutation arrow alongside a blunder warning's attempted move;
+    // never draw a ply+1 refutation on a pre-blunder Advice or rewound Retry board.
+    const ref = move.blunder ? move.refutation : null
     const hasRefutation = ref && Number.isInteger(ref.from) && ref.from >= 0 && ref.from < 64 &&
       Number.isInteger(ref.to) && ref.to >= 0 && ref.to < 64 && ref.from !== ref.to
+    guideRefutation.setAttribute('opacity', '.88')
     guideRefutation.toggleAttribute('hidden', !hasRefutation)
     if (hasRefutation) setArrow(guideRefutation, ref.from, ref.to)
   }
   const cellAt = i => cells[orient(i)]
   const playable = () => state && !state.bot && !state.over && state.panel === 'Closed'
+  const canPremove = () => Boolean(state && state.bot && !state.over && state.panel === 'Closed' && !studyMode)
   const owns = i => state.cells[i] !== '' && color(state.cells[i]) === state.turn
+  const ownsHuman = i => state.cells[i] !== '' && color(state.cells[i]) === state.human
   const legal = i => selected !== null && state.legal.some(([a, b]) => a === selected && b === i)
   function castleTarget(from, to) {
     if (from === null || to === null || from === to || row(from) !== row(to)) return null
@@ -261,6 +403,7 @@ export function createBoard(root, play) {
   }
 
   function markSelection() {
+    const prePiece = preselect !== null ? state.cells[preselect] : ''
     for (const [slot, cell] of cells.entries()) {
       const i = orient(slot)
       const target = legal(i)
@@ -277,6 +420,11 @@ export function createBoard(root, play) {
       cell.setAttribute('aria-selected', String(i === selected))
       cell.classList.toggle('dot', hints && target && !capture)
       cell.classList.toggle('ring', hints && capture)
+      cell.classList.toggle('premove-from', queuedPremove?.from === i)
+      cell.classList.toggle('premove-to', queuedPremove?.to === i)
+      cell.classList.toggle('premove-selected', preselect === i)
+      const preDest = hints && preselect !== null && premoveTarget(prePiece, preselect, i) === i
+      cell.classList.toggle('pretarget', preDest)
     }
   }
 
@@ -364,15 +512,30 @@ export function createBoard(root, play) {
     const changed = key !== position || ply !== next.moves.length
     const advanced = ply !== undefined && next.moves.length === ply + 1
     const focused = root.contains(document.activeElement)
+    const wasBot = Boolean(before?.bot)
     if (changed || flipped !== options.flipped || next.panel !== 'Closed' || !options.animate) settle()
-    if (changed || flipped !== options.flipped || next.panel !== 'Closed' || next.over || next.bot) endHold()
+    if (changed || flipped !== options.flipped || next.panel !== 'Closed' || next.over || (next.bot && !wasBot)) endHold()
     state = next
+    if (options.study !== undefined) studyMode = Boolean(options.study)
+    const flipChanged = flipped !== options.flipped
     flipped = options.flipped
+    if (changed || next.panel !== 'Closed') {
+      userMarks = []
+      markDrag = null
+    }
     pointOut(options.tip)
+    if (changed || flipChanged || next.panel !== 'Closed') renderMarks()
     hints = options.hints
     position = key
     ply = next.moves.length
     if (changed || state.over || state.bot) selected = null
+    if (state.over || state.panel !== 'Closed' || studyMode) {
+      preselect = null
+      queuedPremove = null
+    } else if (wasBot && !state.bot && !queuedPremove && preselect !== null) {
+      if (owns(preselect)) selected = preselect
+      preselect = null
+    }
     if (changed) cursor = state.turn === 'white' ? 52 : 12
     root.setAttribute('aria-disabled', String(!playable()))
     root.classList.toggle('coordinates', options.coordinates)
@@ -388,6 +551,7 @@ export function createBoard(root, play) {
       if (row(slot) === 7) cell.dataset.file = name[0]
       cell.tabIndex = i === cursor ? 0 : -1
       cell.classList.toggle('own', playable() && owns(i))
+      cell.classList.toggle('premove-own', canPremove() && ownsHuman(i))
       cell.classList.toggle('check', state.check && state.cells[i] === king)
       cell.classList.toggle('origin', state.last?.from === i)
       cell.classList.toggle('destination', state.last?.to === i)
@@ -430,9 +594,10 @@ export function createBoard(root, play) {
 
   function endHold() {
     if (!held) return
-    const { id, img, drop } = held
+    const { id, img, ghost, drop } = held
     held = null
     window.removeEventListener('blur', cancel)
+    ghost?.remove()
     if (img) {
       drop?.classList.remove('drop')
       img.style.removeProperty('transform')
@@ -444,6 +609,11 @@ export function createBoard(root, play) {
   function cancel() {
     settle()
     endHold()
+    if (markDrag) {
+      if (root.hasPointerCapture(markDrag.id)) root.releasePointerCapture(markDrag.id)
+      markDrag = null
+      renderMarks()
+    }
     if (selected !== null) {
       selected = null
       markSelection()
@@ -462,11 +632,58 @@ export function createBoard(root, play) {
     if (i !== null && i !== cursor) aim(i)
   })
 
+  root.addEventListener('contextmenu', event => {
+    event.preventDefault()
+  })
+
   root.addEventListener('pointerdown', event => {
-    if (!event.isPrimary || event.button !== 0 || held) return
+    if (!event.isPrimary) return
+    if (event.button === 2) {
+      if (!state || state.panel !== 'Closed') return
+      event.preventDefault()
+      if (queuedPremove || preselect !== null) {
+        clearPremove()
+        return
+      }
+      const i = hit(event.target)
+      if (i === null) return
+      markDrag = { id: event.pointerId, from: i, to: i, color: markColor(event) }
+      root.setPointerCapture(markDrag.id)
+      renderMarks()
+      return
+    }
+    if (event.button !== 0 || held) return
     const i = hit(event.target)
     if (i === null) return
     event.preventDefault()
+    if (userMarks.length) clearMarks()
+    if (canPremove()) {
+      aim(i)
+      if (preselect !== null) {
+        const dest = premoveTarget(state.cells[preselect], preselect, i)
+        if (dest !== null) {
+          queuedPremove = { from: preselect, to: dest }
+          preselect = null
+          markSelection()
+          return
+        }
+      }
+      if (ownsHuman(i)) {
+        const toggle = preselect === i
+        queuedPremove = null
+        preselect = i
+        markSelection()
+        held = {
+          id: event.pointerId, i, toggle, x: event.clientX, y: event.clientY,
+          img: null, ghost: null, touch: event.pointerType === 'touch', premove: true,
+        }
+        root.setPointerCapture(held.id)
+        window.addEventListener('blur', cancel)
+      } else {
+        clearPremove()
+      }
+      return
+    }
     if (!playable()) return
     aim(i)
     const toggle = selected === i
@@ -479,28 +696,48 @@ export function createBoard(root, play) {
     } else if (!legal(i)) return
     held = {
       id: event.pointerId, i, toggle, x: event.clientX, y: event.clientY,
-      img: null, touch: event.pointerType === 'touch',
+      img: null, ghost: null, touch: event.pointerType === 'touch', premove: false,
     }
     root.setPointerCapture(held.id)
     window.addEventListener('blur', cancel)
   })
 
   root.addEventListener('pointermove', event => {
-    if (!held || event.pointerId !== held.id || held.i !== selected) return
+    if (markDrag && event.pointerId === markDrag.id) {
+      const target = hit(document.elementFromPoint(event.clientX, event.clientY))
+      const next = target ?? markDrag.from
+      if (next !== markDrag.to) {
+        markDrag.to = next
+        renderMarks()
+      }
+      return
+    }
+    const activeSq = held?.premove ? preselect : selected
+    if (!held || event.pointerId !== held.id || held.i !== activeSq) return
     const { clientX: x, clientY: y } = event
     if (!held.img) {
       const threshold = held.touch ? 6 : 3
       if (Math.hypot(x - held.x, y - held.y) < threshold) return
-      held.img = cellAt(selected).querySelector('img')
+      const cell = cellAt(activeSq)
+      held.img = cell.querySelector('img:not(.ghost)')
+      if (held.img) {
+        const ghost = held.img.cloneNode()
+        ghost.className = 'ghost'
+        ghost.setAttribute('aria-hidden', 'true')
+        cell.append(ghost)
+        held.ghost = ghost
+      }
       root.classList.add('dragging')
       root.classList.toggle('lifted', !!document.querySelector('#strip.animate'))
     }
-    const box = cellAt(selected).getBoundingClientRect()
+    const box = cellAt(activeSq).getBoundingClientRect()
     const liftY = held.touch ? box.height * 0.75 : 0
     const dx = x - box.left - box.width / 2
-    const dy = y - liftY - box.top - box.height / 2 + (row(orient(selected)) === 7 ? box.height / 24 : 0)
+    const dy = y - liftY - box.top - box.height / 2 + (row(orient(activeSq)) === 7 ? box.height / 24 : 0)
     const target = hints ? hit(document.elementFromPoint(x, y - liftY)) : null
-    const resolved = target !== null ? resolveTarget(target) : null
+    const resolved = target === null ? null
+      : held.premove ? premoveTarget(state.cells[activeSq], activeSq, target)
+      : resolveTarget(target)
     const drop = resolved !== null ? cellAt(resolved) : null
     if (held.drop !== drop) {
       held.drop?.classList.remove('drop')
@@ -526,13 +763,46 @@ export function createBoard(root, play) {
   }
 
   root.addEventListener('pointerup', event => {
+    if (markDrag && event.pointerId === markDrag.id) {
+      const { from, to: prevTo, color: col, id } = markDrag
+      markDrag = null
+      if (root.hasPointerCapture(id)) root.releasePointerCapture(id)
+      const released = hit(document.elementFromPoint(event.clientX, event.clientY))
+      const to = released ?? prevTo
+      const existing = userMarks.findIndex(m => m.from === from && m.to === to)
+      if (existing >= 0) {
+        if (userMarks[existing].color === col) userMarks.splice(existing, 1)
+        else userMarks[existing] = { from, to, color: col }
+      } else if (userMarks.length < 32) {
+        userMarks.push({ from, to, color: col })
+      }
+      renderMarks()
+      return
+    }
     if (!held || event.pointerId !== held.id) return
-    const { i, toggle, img, touch } = held
+    const { i, toggle, img, touch, premove } = held
     const lifted = root.classList.contains('lifted')
-    const liftY = img && touch && selected !== null ? cellAt(selected).getBoundingClientRect().height * 0.75 : 0
+    const activeSq = premove ? preselect : selected
+    const liftY = img && touch && activeSq !== null ? cellAt(activeSq).getBoundingClientRect().height * 0.75 : 0
     // Native hit testing shares the grid's pixel-rounded edges, even in capture.
     const rawTo = hit(document.elementFromPoint(event.clientX, event.clientY - liftY))
     endHold()
+    if (premove) {
+      if (!img) {
+        if (toggle && i === rawTo) {
+          preselect = null
+          markSelection()
+        }
+        return
+      }
+      const dest = rawTo !== null && activeSq !== null ? premoveTarget(state.cells[activeSq], activeSq, rawTo) : null
+      if (dest !== null) {
+        queuedPremove = { from: activeSq, to: dest }
+        preselect = null
+        markSelection()
+      }
+      return
+    }
     if (!img && i !== rawTo) return
     if (!img && toggle) return cancel()
     const to = resolveTarget(rawTo)
@@ -553,6 +823,10 @@ export function createBoard(root, play) {
 
   for (const type of ['pointercancel', 'lostpointercapture']) {
     root.addEventListener(type, event => {
+      if (markDrag && event.pointerId === markDrag.id) {
+        markDrag = null
+        renderMarks()
+      }
       if (event.pointerId === held?.id) cancel()
     })
   }
@@ -598,5 +872,9 @@ export function createBoard(root, play) {
     if (held && !root.contains(event.relatedTarget)) cancel()
   })
 
-  return { render, cancel, focus }
+  return {
+    render, cancel, focus, clearMarks, clearPremove, takePremove,
+    hasMarks: () => userMarks.length > 0 || markDrag !== null,
+    hasPremove: () => queuedPremove !== null || preselect !== null,
+  }
 }

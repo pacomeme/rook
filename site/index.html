@@ -38,6 +38,7 @@
     <div id="game">
       <div id="board">
         <svg id="guide" aria-hidden="true" viewBox="0 0 800 800" hidden>
+          <g id="guide-marks"></g>
           <g id="guide-focal"></g>
           <g id="guide-suggestion" opacity=".84">
             <rect width="94" height="94" rx="5" fill="#ffb577" fill-opacity=".18" stroke="#101316" stroke-width="3"/>
@@ -99,7 +100,7 @@
         <button class="tool primary" id="play-hint" data-action="play-hint" hidden>Play move</button>
         <button class="tool primary" id="show-idea" data-action="reveal" hidden>Show idea</button>
         <button class="tool" id="next-moment" data-action="next-moment" hidden>Next ›</button>
-        <button class="tool primary" id="take-back" data-action="dismiss" hidden>Take back</button>
+        <button class="tool primary" id="take-back" data-action="dismiss" hidden>Try again</button>
         <button class="tool" id="play-anyway" data-action="play-anyway" hidden>Play anyway</button>
         <button class="tool" data-action="return" aria-label="Return to game">Return</button>
         <button class="tool" data-action="dismiss" aria-label="Dismiss tip">×</button>
@@ -112,12 +113,18 @@
       <noscript>Enable JavaScript to play chess.</noscript>
     </div>
     <footer>
-      <button class="tool" id="help" aria-haspopup="dialog" disabled>
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <circle cx="12" cy="12" r="9"/><path d="M9.35 9a2.7 2.7 0 1 1 4 2.35c-.9.5-1.35.8-1.35 2.1M12 16.7v.1"/>
-        </svg>
-        How to play
-      </button>
+      <div class="footer-left">
+        <button class="tool" id="help" aria-haspopup="dialog" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"/><path d="M9.35 9a2.7 2.7 0 1 1 4 2.35c-.9.5-1.35.8-1.35 2.1M12 16.7v.1"/>
+          </svg>
+          How to play
+        </button>
+        <button class="tool" id="shortcuts-btn" aria-haspopup="dialog" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts" disabled>
+          <kbd>?</kbd>
+          <span>Shortcuts</span>
+        </button>
+      </div>
       <button class="tool" id="download" aria-haspopup="dialog" hidden>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
         Download Rook
@@ -136,19 +143,46 @@
     <p>Open <strong>Play options</strong> (shown as Rook · Adaptive at the start) to choose a side, style or <strong>Two players</strong>. While playing Rook, you can change difficulty or style at any time without losing your position. Use <strong>Hint</strong> to see a suggested move on the board. You can still play any legal move.</p>
     <p>Select the last move to open the timeline. Drag the slider, step through with ← and →, try a different move or play against Rook. <strong>Return to game</strong> restores the original position.</p>
     <p>The chart estimates White’s chances. Select a marker to revisit a key moment. When <strong>Explore</strong> appears after a game, try a move yourself or choose <strong>Show idea</strong> for the answer.</p>
+    <p>Right-click a square to mark it or right-click and drag to draw an arrow (hold <strong>Shift</strong>, <strong>Alt</strong> or <strong>Ctrl</strong> for coral, sage or sky). While Rook thinks, click or drag your next piece to queue a premove. Press <kbd>?</kbd> anytime for all shortcuts.</p>
     <h3>Keyboard</h3>
     <dl>
       <dt>Focus the board</dt><dd><kbd>Tab</kbd></dd>
       <dt>Move between squares</dt><dd>Arrow keys</dd>
-      <dt>Review from the board</dt><dd><kbd>Shift</kbd> + <kbd>←</kbd> / <kbd>→</kbd></dd>
+      <dt>Review from the board</dt><dd><kbd>Shift</kbd> + <kbd>←</kbd> / <kbd>→</kbd> or scroll</dd>
       <dt>Select or move</dt><dd><kbd>Space</kbd> or <kbd>Enter</kbd></dd>
-      <dt>Cancel</dt><dd><kbd>Esc</kbd></dd>
-      <dt>Play options</dt><dd><kbd>P</kbd></dd>
-      <dt>Settings</dt><dd><kbd>,</kbd></dd>
-      <dt>More</dt><dd><kbd>M</kbd></dd>
+      <dt>Clear marks / Cancel</dt><dd><kbd>Esc</kbd></dd>
+      <dt>Play options · More</dt><dd><kbd>P</kbd> · <kbd>M</kbd></dd>
+      <dt>Hint · Flip · Settings</dt><dd><kbd>H</kbd> · <kbd>F</kbd> · <kbd>,</kbd></dd>
+      <dt>All shortcuts</dt><dd><kbd>?</kbd></dd>
     </dl>
     <p>Games stay in this browser when storage is available. Rook resumes the latest unfinished game. Open <strong>Games</strong> to revisit another one. Use More to save a portable <code>.rook</code> file, export PGN or copy a position as FEN.</p>
     <a href="https://blood-lang.org/" target="_blank" rel="noopener noreferrer">Written in Blood ↗</a>
+  </dialog>
+  <dialog id="shortcuts" aria-labelledby="shortcuts-title">
+    <form method="dialog">
+      <button class="tool" aria-label="Close" autofocus>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+      </button>
+    </form>
+    <h2 id="shortcuts-title">Shortcuts</h2>
+    <h3>Board &amp; thinking marks</h3>
+    <dl>
+      <dt>Mark square or arrow</dt><dd>Right-click / drag</dd>
+      <dt>Coral · Sage · Sky mark</dt><dd><kbd>Shift</kbd> · <kbd>Alt</kbd> · <kbd>Ctrl</kbd></dd>
+      <dt>Queue premove</dt><dd>Move on Rook’s turn</dd>
+      <dt>Cancel premove or marks</dt><dd>Right-click · <kbd>Esc</kbd></dd>
+      <dt>Keyboard move</dt><dd>Arrows · <kbd>Space</kbd></dd>
+    </dl>
+    <h3>Review &amp; tools</h3>
+    <dl>
+      <dt>Step moves</dt><dd><kbd>←</kbd> / <kbd>→</kbd> · Scroll</dd>
+      <dt>Start / End of line</dt><dd><kbd>↑</kbd> / <kbd>↓</kbd> · <kbd>Home</kbd> / <kbd>End</kbd></dd>
+      <dt>Hint · Explore</dt><dd><kbd>H</kbd> · <kbd>A</kbd></dd>
+      <dt>Flip · Undo</dt><dd><kbd>F</kbd> · <kbd>⌘Z</kbd> / <kbd>Ctrl+Z</kbd></dd>
+      <dt>Play options · More</dt><dd><kbd>P</kbd> · <kbd>M</kbd></dd>
+      <dt>Moves · Games · Settings</dt><dd><kbd>R</kbd> · <kbd>G</kbd> · <kbd>,</kbd></dd>
+      <dt>Shortcuts</dt><dd><kbd>?</kbd></dd>
+    </dl>
   </dialog>
   <dialog id="open-game" aria-labelledby="open-game-title" aria-describedby="open-game-note">
     <form method="dialog">

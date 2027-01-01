@@ -278,6 +278,17 @@ test "FastBoard.see evaluates undefended, equal, losing, X-ray, EP, and promotio
 
     let king_xray = diagram("8/8/4k3/3p4/8/8/3Q4/3RK3", .White)
     assert king_xray.see(Move { origin: 51, target: 27 }) == 100
+
+    // Defended BxN is an equal trade (SEE == 0), never pruned by see_ge(m, 0).
+    let bxn = diagram("4k3/3p4/2n5/1B6/8/8/8/4K3", .White)
+    let bxc6 = Move { origin: 25, target: 18 }
+    assert bxn.see(bxc6) == 0
+    assert bxn.fast().see_ge(bxc6, 0)
+
+    // Pawn recapturing onto the back rank includes promotion value in the SEE loop.
+    let recap_promo = diagram("r2r1k2/2P1P3/8/8/8/8/8/4K3", .White)
+    let exd8 = Move { origin: 12, target: 3, promotion: .Some(.Queen) }
+    assert recap_promo.see(exd8) == 1300
 }
 
 test "TranspositionTable packs moves, normalizes mate plies, and enforces replacement" {
@@ -312,6 +323,11 @@ test "TranspositionTable packs moves, normalizes mate plies, and enforces replac
     // Same key with None best_move preserves existing best_move.
     tt.store(k1, 60, 5, TT_LOWER, .None, 1)
     assert tt.probe(k1, 0) == .Some((60, 5, TT_LOWER, .Some(m1)))
+
+    // Shallow QSearch entry on same key must NOT clobber deeper TT_EXACT.
+    tt.store(k1, 45, 5, TT_EXACT, .Some(m1), 0)
+    tt.store(k1, -20, 0, TT_EXACT, .None, 0)
+    assert tt.probe(k1, 0) == .Some((45, 5, TT_EXACT, .Some(m1)))
 
     // Depth >= existing.depth - 2 replaces different key even in same age.
     tt.store(k1_collide, -12, 3, TT_UPPER, .None, 0)

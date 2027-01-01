@@ -744,14 +744,20 @@ fn FastBoard.evaluate(b: FastBoard) -> i64 {
     b.eval_breakdown().total
 }
 
-// Search evaluation adds tapered tempo (+14 MG / +8 EG) and personality contempt.
+// Search evaluation adds tapered tempo (+14 MG / +8 EG) and root-relative contempt.
 @budget(max_heap_allocs: 0)
-fn FastBoard.evaluate_search(b: FastBoard, personality: Personality) -> i64 {
+fn FastBoard.evaluate_for(b: FastBoard, personality: Personality, root_turn: u8) -> i64 {
     let bd = eval_core(b, personality)
     let mg_w = bd.phase
     let eg_w = FULL_PHASE - mg_w
     let tempo = (mg_w * 14 + eg_w * 8) / FULL_PHASE
-    bd.total + tempo + personality.contempt
+    let contempt = if b.turn == root_turn { personality.contempt } else { -personality.contempt }
+    bd.total + tempo + contempt
+}
+
+@budget(max_heap_allocs: 0)
+fn FastBoard.evaluate_search(b: FastBoard, personality: Personality) -> i64 {
+    b.evaluate_for(personality, b.turn)
 }
 
 @budget(max_heap_allocs: 0)

@@ -41,13 +41,13 @@ test "coach finds an unattacked capture but not a defended one" {
     assert defended.layout.after(other.suggestion).is_some()
 }
 
-test "coach suggests development without marking a quiet game as tactical" {
+test "coach suggests opening book or development without marking a quiet game as tactical" {
     let p = Position.opening()
     let .Some(advice) = p.hint() else {
         assert false
         return
     }
-    assert advice.title == "Develop a piece" || advice.title == "Take the center"
+    assert advice.title == "Opening book" || advice.title == "Develop a piece" || advice.title == "Take the center"
     assert !advice.detail.is_empty()
     assert p.commit(advice.suggestion)
     assert p.turning_point().is_none()
@@ -479,4 +479,191 @@ test "hint provides a spoiler-free nudge and a validated preview line" {
         let .Some(next) = cur.after(m) else { assert false; return }
         cur = next
     }
+}
+
+test "Position.check_blunder fixes false positives on checks, sacrifices, pins, and book moves" {
+    // 1. Checking move Qb3+ while Rook on d4 is eyed by Black's Bishop on g7:
+    // Bxd4 is ILLEGAL because Black is in check! Must not emit an illegal refutation.
+    let .Some(check_pos) = Position.from_fen("6k1/6b1/8/8/3R4/8/2Q5/4K3 w - - 0 1") else { assert false; return }
+    let qb3_check = Move { origin: 50, target: 41 }
+    if check_pos.check_blunder(qb3_check) is .Some(w) {
+        let .Some(after_l) = check_pos.layout.after(qb3_check) else { assert false; return }
+        if w.refutation is .Some(rm) {
+            assert after_l.after(rm).is_some()
+        }
+    }
+
+    // 2. Sound back-rank deflection sacrifice Qxf8+! (leads to Rd8#).
+    let .Some(sac_pos) = Position.from_fen("5rk1/5ppp/8/8/8/8/5Q2/3R2K1 w - - 0 1") else { assert false; return }
+    let qxf8 = Move { origin: 53, target: 5 }
+    assert sac_pos.check_blunder(qxf8).is_none()
+
+    // 3. Sound smothered mate sacrifice Qg8+! (Rxg8 Nf7#).
+    let .Some(smother_sac) = Position.from_fen("5r1k/6pp/8/5N2/8/8/6Q1/6K1 w - - 0 1") else { assert false; return }
+    let qg8 = Move { origin: 54, target: 6 }
+    assert smother_sac.check_blunder(qg8).is_none()
+
+    // 4. Safe move into a square attacked ONLY by a pinned enemy piece must not trigger a warning.
+    let .Some(pin_pos) = Position.from_fen("4k3/4r3/8/8/3N4/8/8/4R1K1 w - - 0 1") else { assert false; return }
+    // Ne6 is attacked only by Re7 which is pinned to Ke8 by Re1.
+    let ne6 = Move { origin: 35, target: 20 }
+    assert pin_pos.check_blunder(ne6).is_none()
+
+    // 5. Opening book moves and forced single legal move are exempt.
+    let open = Position.opening()
+    assert open.check_blunder(Move { origin: 52, target: 36 }).is_none()
+    let .Some(single) = Position.from_fen("6k1/8/8/8/8/8/6r1/7K w - - 0 1") else { assert false; return }
+    let only_moves = single.layout.moves()
+    assert only_moves.len() == 1
+    assert single.check_blunder(only_moves[0]).is_none()
+}
+
+test "Position.check_blunder catches hanging N/B to pawns, exchanges, already-attacked queens, and 2-ply tactics" {
+    // 1. Hanging Knight to a pawn on a defended square (-220 cp) from an equal position.
+    let .Some(n_to_p) = Position.from_fen("4k3/pp3ppp/2p2n2/8/4P3/2N5/PP3PPP/4K3 w - - 0 1") else { assert false; return }
+    // Nd5?? into cxd5 exd5 loses Knight for pawn.
+    let nd5 = Move { origin: 42, target: 27 }
+    let warn_n = n_to_p.check_blunder(nd5)
+    assert warn_n.is_some()
+    if warn_n is .Some(w) {
+        assert w.refutation == .Some(Move { origin: 18, target: 27 })
+        assert w.line.len() >= 2
+    }
+
+    // 2. Hanging the exchange (Rook to Bishop, -180 cp) from an equal position.
+    let .Some(exch) = Position.from_fen("3rk3/pp3ppp/2b5/8/8/2BR4/PP3PPP/4K3 w - - 0 1") else { assert false; return }
+    // Rf3?? into Bxf3 gxf3 loses the exchange (Rook for Bishop).
+    let rf3 = Move { origin: 43, target: 45 }
+    let warn_ex = exch.check_blunder(rf3)
+    assert warn_ex.is_some()
+    if warn_ex is .Some(w) {
+        assert w.refutation == .Some(Move { origin: 18, target: 45 })
+    }
+
+    // 3. Failing to rescue an ALREADY-attacked Queen.
+    let .Some(already_q) = Position.from_fen("4k3/8/8/3r4/8/8/P2Q4/4K3 w - - 0 1") else { assert false; return }
+    // Playing a3 ignores Rd5 attacking Qd2!
+    let a3 = Move { origin: 48, target: 40 }
+    let warn_aq = already_q.check_blunder(a3)
+    assert warn_aq.is_some()
+    if warn_aq is .Some(w) {
+        assert w.refutation == .Some(Move { origin: 27, target: 51 })
+    }
+
+    // 4. Promoting onto an attacked empty square (e8=Q?? Rxe8).
+    let .Some(bad_promo) = Position.from_fen("3r2k1/4P3/8/8/8/8/5K2/8 w - - 0 1") else { assert false; return }
+    let e8q = Move { origin: 12, target: 4, promotion: .Some(.Queen) }
+    let warn_p = bad_promo.check_blunder(e8q)
+    assert warn_p.is_some()
+    if warn_p is .Some(w) {
+        assert w.refutation == .Some(Move { origin: 3, target: 4 })
+    }
+}
+
+test "classify_move rejects false forks, skewers, pins, traps and detects defensive motifs" {
+    // 1. Attacking two undefended pawns is NOT a Fork.
+    let two_pawns = diagram("4k3/p1p5/8/8/3N4/8/8/4K3", .White)
+    let nb5 = Move { origin: 35, target: 25 }
+    let (t_fork, _, _) = classify_move(two_pawns, nb5, [nb5], 50)
+    assert t_fork != "Fork"
+
+    // 2. Queen lining up on a defended Rook in front of a Knight is NOT a Skewer.
+    let fake_sk = diagram("4k3/2n1p3/3r4/8/8/6Q1/8/4K3", .White)
+    let qg3_f4 = Move { origin: 46, target: 37 }
+    let (t_sk, _, _) = classify_move(fake_sk, qg3_f4, [qg3_f4], 0)
+    assert t_sk != "Skewer"
+
+    // 3. Rook eyeing a pawn in front of the enemy king is NOT a Pin.
+    let pawn_pin2 = diagram("4k3/4p3/8/8/8/8/8/3R2K1", .White)
+    let re1_2 = Move { origin: 59, target: 60 }
+    let (t_pin, _, _) = classify_move(pawn_pin2, re1_2, [re1_2], 0)
+    assert t_pin != "Pin"
+
+    // 4. Trapped piece false positive: opponent can capture the attacking pawn safely.
+    let not_trapped = diagram("4k3/8/2p5/b7/8/2P5/1P6/4K3", .White)
+    let b4 = Move { origin: 49, target: 33 }
+    let (t_trap, _, _) = classify_move(not_trapped, b4, [b4], 0)
+    assert t_trap != "Trapped piece"
+
+    // 5. Null-move defensive motifs: Stop mate threat, Save piece, Defend piece.
+    let stop_mate = diagram("4r1k1/5ppp/8/8/8/8/5PPP/6K1", .White)
+    let h3 = Move { origin: 55, target: 47 }
+    let (t_sm, d_sm, _) = classify_move(stop_mate, h3, [h3], 0)
+    assert t_sm == "Stop mate threat" && d_sm.contains("Re1#")
+
+    let save_b = diagram("4k3/8/8/3r4/8/8/3N4/6K1", .White)
+    let nf3 = Move { origin: 51, target: 45 }
+    let (t_save, _, _) = classify_move(save_b, nf3, [nf3], 0)
+    assert t_save == "Save piece"
+
+    let defend_b = diagram("4k3/8/8/3r4/8/8/3N4/R5K1", .White)
+    let rd1 = Move { origin: 56, target: 59 }
+    let (t_def, d_def, _) = classify_move(defend_b, rd1, [rd1], 0)
+    assert t_def == "Defend piece" && d_def.contains("d2")
+
+    // 6. Promotion text uses full piece name, and quiet fallback never leaks SAN in title.
+    let promo_b = diagram("7k/P7/8/8/8/8/8/4K3", .White)
+    let a8q = Move { origin: 8, target: 0, promotion: .Some(.Queen) }
+    let (t_pr, d_pr, _) = classify_move(promo_b, a8q, [a8q], 900)
+    assert t_pr == "Promotion" && d_pr.contains("queen") && !d_pr.contains("to Q.")
+
+    let attacked_quiet = diagram("4k3/8/8/4r3/8/8/5P2/4RK2", .White)
+    let re3 = Move { origin: 60, target: 44 }
+    let (t_q, d_q, _) = classify_move(attacked_quiet, re3, [re3], 0)
+    assert !t_q.contains("Re3") && !d_q.contains("so check their captures")
+}
+
+test "turning_point ignores routine trades and GameReview attributes mate to the blunder before it" {
+    // 1. Opening pawn trade 1. e4 d5 2. exd5 Qxd5 must not be flagged as Loose piece.
+    let .Some(scandi) = Position.from_pgn("1. e4 d5 2. exd5 Qxd5 *") else { assert false; return }
+    assert scandi.turning_point().is_none()
+
+    // 2. Routine Queen trade Qxd8+ Kxd8 must not be flagged as Loose piece.
+    let .Some(qtrade) = Position.from_fen("3qk3/8/8/8/8/8/8/3QK3 w - - 0 1") else { assert false; return }
+    assert qtrade.play(59, 3)
+    assert qtrade.play(4, 3)
+    assert qtrade.turning_point().is_none()
+
+    // 3. GameReview on Fool's Mate attributes the turning point to ply 2 (2. g4??), not ply 3 (Qh4#).
+    let .Some(fools) = Position.from_pgn("1. f3 e5 2. g4 Qh4# 0-1") else { assert false; return }
+    let rev = GameReview.start(fools, .Some(.White))
+    let _ = rev.advance(10, 4000)
+    assert rev.is_finished()
+    let moments = rev.moments()
+    assert !moments.is_empty()
+    assert moments[0].ply == 2
+    assert moments[0].title == "Allowed mate"
+
+    // 4. check_retry rejects missing a forced mate even in an overwhelmingly winning (+800 cp) position.
+    let .Some(win_mate) = Position.from_fen("6k1/5ppp/bn6/8/8/2Q5/P4PPP/3R2K1 w - - 0 1") else { assert false; return }
+    let rd8_mate = Move { origin: 59, target: 3 }
+    let a3_slow = Move { origin: 48, target: 40 }
+    let retry = win_mate.check_retry(a3_slow, rd8_mate)
+    assert !retry.accepted
+    assert retry.detail.contains("checkmate")
+}
+
+test "HintSearch steps asynchronously on non-book positions and hits opening book on move 1" {
+    let open = Position.opening()
+    let book_hs = HintSearch.start(open)
+    assert book_hs.is_finished()
+    let .Some(book_adv) = book_hs.result() else { assert false; return }
+    assert book_adv.title == "Opening book"
+    assert book_adv.focal == [.None, .None]
+
+    let .Some(mid) = Position.from_fen("r1bq1rk1/ppp2ppp/2np1n2/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQ1RK1 w - - 0 7") else {
+        assert false
+        return
+    }
+    let hs = HintSearch.start(mid, std.u64.MAX, std.u64.MAX, 8000)
+    assert !hs.is_finished()
+    let ticks: u64 = 0
+    while !hs.is_finished() {
+        let _ = hs.advance(std.u64.MAX, 2000)
+        ticks += 1
+        assert ticks <= 16
+    }
+    assert ticks >= 2
+    let .Some(adv) = hs.result() else { assert false; return }
+    assert mid.layout.after(adv.suggestion).is_some()
 }

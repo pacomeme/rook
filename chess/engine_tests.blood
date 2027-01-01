@@ -54,15 +54,24 @@ test "engine on Easy defends against Scholar's mate" {
     }
 }
 
-test "engine quiescence sees a rook recapture beyond one full ply" {
+test "engine root ordering demotes losing captures and quiescence sees recaptures beyond one ply" {
     let p = Position.start(diagram("3r2k1/8/8/3p4/3Q4/8/8/6K1", .White))
     let bait = Move { origin: 35, target: 27 }
     let s = Search.start(p, .Easy, std.u64.MAX)
-    assert s.best() == .Some(bait)
+    // SEE-aware root ordering demotes QxP into a defended pawn even before depth 1.
+    assert s.best().is_some()
+    assert s.best() != .Some(bait)
     s.depth_limit = 1
     engine_finish(mut s, 128)
     assert s.best().is_some()
     assert s.best() != .Some(bait)
+
+    // Even when QxP is forced as the only root move, depth-1 + QSearch sees Rxd5.
+    let q = Search.start(p, .Easy, std.u64.MAX)
+    q.depth_limit = 1
+    q.stack[0].moves = [bait]
+    engine_finish(mut q, 128)
+    assert q.score() < -500
 }
 
 test "engine underpromotes to a rook when a queen would stalemate" {
@@ -115,20 +124,23 @@ test "engine retains a legal fallback on total timeout" {
     assert s.advance(std.u64.MAX, 0)
 }
 
-test "engine honors automatic 75-move draws and checkmate precedence" {
+test "engine scores 50-move draws in search and preserves checkmate precedence" {
     let p = Position.start(diagram("4k3/8/8/8/8/8/8/R3K3", .White))
+    p.quiet = 98
+    let active = Search.start(p, .Easy, std.u64.MAX)
+    active.depth_limit = 1
+    engine_finish(mut active, 128)
+    assert active.stack[0].score > 0
+
+    // At quiet == 99, a non-capture reaches quiet == 100 (50-move claimable draw).
+    p.quiet = 99
+    let fifty = Search.start(p, .Easy, std.u64.MAX)
+    fifty.depth_limit = 1
+    engine_finish(mut fifty, 128)
+    assert fifty.stack[0].score == 0
+
     p.quiet = 100
     assert p.claimable(.None) == .Some(.Fifty)
-    let claimable = Search.start(p, .Easy, std.u64.MAX)
-    claimable.depth_limit = 1
-    engine_finish(mut claimable, 128)
-    assert claimable.stack[0].score > 0
-
-    p.quiet = 149
-    let automatic = Search.start(p, .Easy, std.u64.MAX)
-    automatic.depth_limit = 1
-    engine_finish(mut automatic, 128)
-    assert automatic.stack[0].score == 0
 
     let mate = Position.start(diagram("7k/8/5KQ1/8/8/8/8/8", .White))
     mate.quiet = 149
@@ -142,33 +154,35 @@ test "engine honors automatic 75-move draws and checkmate precedence" {
     assert terminal.best().is_none()
 }
 
-test "engine scores fivefold in the tree without treating threefold as automatic" {
+test "engine scores threefold and in-tree twofold repetitions as draw without altering fivefold adjudication" {
     let p = Position.start(diagram("4k3/8/8/8/8/8/8/R3K3", .White))
     let repeat = Move { origin: 56, target: 48 }
-    for cycle in 1..=3 {
+    // First cycle: position occurs twice in history (not yet threefold).
+    assert p.commit(repeat)
+    assert p.play(4, 12)
+    assert p.play(48, 56)
+    assert p.play(12, 4)
+    // Second cycle leads to a third occurrence of Ra2 position: search scores it 0.
+    assert p.commit(repeat)
+    assert p.play(4, 12)
+    assert p.play(48, 56)
+    let s3 = Search.start(p, .Easy, std.u64.MAX)
+    s3.depth_limit = 1
+    s3.stack[0].moves = [Move { origin: 12, target: 4 }]
+    engine_finish(mut s3, 1)
+    assert s3.stack[0].score == 0
+    // Playing it is claimable threefold, not yet automatic fivefold.
+    assert p.play(12, 4)
+    assert p.outcome == .Playing
+    assert p.claimable(.None) == .Some(.Threefold)
+
+    // Complete to fivefold to confirm adjudication still ends automatically at fivefold.
+    for _ in 0..2 {
         assert p.commit(repeat)
         assert p.play(4, 12)
         assert p.play(48, 56)
         assert p.play(12, 4)
-        if cycle >= 2 {
-            let s = Search.start(p, .Easy, std.u64.MAX)
-            assert s.best().is_some()
-            s.depth_limit = 1
-            // Search just the repeated move so its value is observable.
-            s.stack[0].moves = [repeat]
-            engine_finish(mut s, 1)
-            assert s.stack[0].score > 0
-        }
     }
-    assert p.commit(repeat)
-    assert p.play(4, 12)
-    assert p.play(48, 56)
-    let s = Search.start(p, .Easy, std.u64.MAX)
-    s.depth_limit = 1
-    s.stack[0].moves = [Move { origin: 12, target: 4 }]
-    engine_finish(mut s, 1)
-    assert s.stack[0].score == 0
-    assert p.play(12, 4)
     assert p.outcome == .Drawn { reason: .Fivefold }
     let terminal = Search.start(p, .Easy, std.u64.MAX)
     assert terminal.best().is_none()
@@ -396,13 +410,34 @@ test "engine solves mate in 3 with full PV and Search.start_bounded personality"
     assert line.outcome == .Won { side: .White, reason: .Mate }
 
     let open = Position.opening()
-    let tac = Search.start_bounded(open, 2, 4, std.u64.MAX, 1_000_000_000, Personality.tactician())
-    let bal = Search.start_bounded(open, 2, 4, std.u64.MAX, 1_000_000_000, Personality.balanced())
-    engine_finish(mut tac, 256)
-    engine_finish(mut bal, 256)
-    assert tac.metrics().1 == 2
-    assert bal.metrics().1 == 2
-    assert tac.score() > bal.score()
+    for d in [2u64, 3u64] {
+        let tac = Search.start_bounded(open, d, 4, std.u64.MAX, 1_000_000_000, Personality.tactician())
+        let bal = Search.start_bounded(open, d, 4, std.u64.MAX, 1_000_000_000, Personality.balanced())
+        engine_finish(mut tac, 256)
+        engine_finish(mut bal, 256)
+        assert tac.metrics().1 == d
+        assert bal.metrics().1 == d
+        // Root-relative contempt keeps Tactician above Balanced at both even and odd depths.
+        assert tac.score() > bal.score()
+    }
+}
+
+test "engine true 2-pass MultiPV returns exact second-best score even when #1 is mate" {
+    let p = Position.opening()
+    assert p.play(53, 45)
+    assert p.play(12, 28)
+    assert p.play(54, 38)
+    // Black has Qh4# (+99999) while all other moves are normal non-mating scores (< 2000).
+    let s = Search.start_bounded(p, 3, 4, std.u64.MAX, std.u64.MAX, Personality.balanced(), true)
+    engine_finish(mut s, 256)
+    let (top1, top2) = s.top_two()
+    let .Some((m1, s1)) = top1 else { assert false; return }
+    let .Some((m2, s2)) = top2 else { assert false; return }
+    assert m1 == Move { origin: 3, target: 39 }
+    assert s1 == SEARCH_MATE - 1
+    assert m2 != m1
+    assert s2.abs() < 2000
+    assert !s.second_pv().is_empty() && s.second_pv()[0] == m2
 }
 
 test "engine Beginner, Adaptive, and start_styled produce legal replies and adaptive_next updates bounds" {

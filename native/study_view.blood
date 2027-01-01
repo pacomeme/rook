@@ -120,23 +120,51 @@ priv fn move_rows(mut v: ui.View<Msg>, b: Board, start: u64, top: f64) {
     }
 }
 
+priv fn shortcut_rows(mut v: ui.View<Msg>) {
+    let mod_key = if std.os.target() is .MacOs { "⌘" } else { "Ctrl+" }
+    let rows: [(str, str); 11] = [
+        ("Right-click", "Mark square or arrow"),
+        ("Shift / Alt / Ctrl", "Coral / Sage / Sky mark"),
+        ("Click on Rook’s turn", "Queue premove"),
+        ("Scroll on board", "Step review moves"),
+        ("← / →  ·  ↑ / ↓", "Step · Start / End"),
+        ("H  ·  A", "Hint · Explore"),
+        ("F  ·  ${mod_key}Z", "Flip · Undo"),
+        ("P  ·  M", "Play options · More"),
+        ("R  ·  G", "Moves · Games"),
+        ("${mod_key},  ·  ${mod_key}N", "Settings · New game"),
+        ("Esc  ·  ?", "Clear / Close · Shortcuts"),
+    ]
+    let rule = study_rule(mut v)
+    let key_style = text_style(mut v, 11.5, ui.FACE_MONO, ACCENT)
+    let desc_style = text_style(mut v, 12.0, ui.FACE_MEDIUM, LABEL)
+    for i in 0..rows.len() {
+        let y = 52.0 + i.to_f64() * 24.0
+        if i > 0 { block(mut v, "srule$i", 16.0, y - 3.0, 288.0, 1.0, rule) }
+        label(mut v, "skey$i", 16.0, y + 3.0, rows[i].0, key_style)
+        label(mut v, "sdesc$i", 156.0, y + 3.0, rows[i].1, desc_style)
+    }
+}
+
 fn study_panel(mut v: ui.View<Msg>, b: Board, grid: Grid) {
     let title = match b.shelf {
         .Moves => "Scoresheet"
         .Tools => "Board tools"
         .History => if b.partial_history { "Some games unreadable" } else { "Recent games" }
+        .Shortcuts => "Shortcuts"
         .Closed => return
     }
     let eco: Option<OpeningInfo> = if b.shelf == .Moves { b.line().position.opening_info() } else { .None }
     let eco_h: f64 = if eco.is_some() { 18.0 } else { 0.0 }
     let height: f64 = match b.shelf {
-        .Tools => 224.0
+        .Tools => 266.0
         .History => if b.recent.is_empty() { 106.0 } else { 58.0 + std.num.min(3, b.recent.len()).to_f64() * 86.0 }
         .Moves => {
             let p = b.line().position
             let rows = std.num.min(6, (p.ply + p.sheet_indent() + 1) / 2)
             (if rows == 0 { 140.0 } else { 102.0 + rows.to_f64() * 37.0 }) + eco_h
         }
+        .Shortcuts => 324.0
         .Closed => return
     }
     let x = grid.x + (grid.side - 320.0) * 0.5
@@ -168,11 +196,17 @@ fn study_panel(mut v: ui.View<Msg>, b: Board, grid: Grid) {
         match b.shelf {
             .Moves => move_rows(mut v, b, start, 52.0 + eco_h)
             .History => history_rows(mut v, b, b.images, start, 3)
-            .Tools => for i in 0..STUDY_TOOLS.len() {
-                let tool = STUDY_TOOLS[i]
-                study_button(mut v, "tool$i", 12.0 + (i % 2).to_f64() * 152.0, 54.0 + (i / 2).to_f64() * 41.0,
-                    144.0, tool.caption(), tool, b.study_focus(i))
+            .Tools => {
+                for i in 0..STUDY_TOOLS.len() {
+                    let tool = STUDY_TOOLS[i]
+                    study_button(mut v, "tool$i", 12.0 + (i % 2).to_f64() * 152.0, 54.0 + (i / 2).to_f64() * 41.0,
+                        144.0, tool.caption(), tool, b.study_focus(i))
+                }
+                let s_idx = STUDY_TOOLS.len()
+                study_button(mut v, "tool$s_idx", 12.0, 54.0 + 4.0 * 41.0, 296.0, "Keyboard shortcuts  (?)",
+                    .Shortcuts, b.study_focus(s_idx), false, "Keyboard shortcuts")
             }
+            .Shortcuts => shortcut_rows(mut v)
             .Closed => {}
         }
     }
