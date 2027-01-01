@@ -1,4 +1,4 @@
-// Suggest a desktop package only when the browser identifies a supported OS.
+// Browser OS detection can guide readers to requirements, not verify package compatibility.
 export function desktopPlatform({ userAgentData, userAgent, maxTouchPoints }) {
   if (userAgentData?.mobile || /Android|Mobile|iPhone|iPad|\bCrOS\b/i.test(userAgent)) return;
   const os = userAgentData?.platform || userAgent;

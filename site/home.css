@@ -57,9 +57,7 @@ nav .brand { color: #fffcf4; margin-right: auto; font-size: 1.75rem; font-weight
 .intro p { color: #cec9c5; font-size: clamp(1.32rem, 1.55vw, 1.6rem); max-width: 22em; margin: 1.1em 0 1.6em; }
 .actions { gap: 12px; flex-wrap: wrap; }
 .download-info { margin-top: 14px; color: var(--muted); line-height: 1.6; font-size: 1.1rem; }
-.download-info span::after { content: ' · '; }
-.download-info:has([hidden]) span::after { content: none; }
-.download-info a, #desktop a { text-decoration: underline; text-underline-offset: 4px; text-decoration-color: #ffffff55; }
+#desktop a { text-decoration: underline; text-underline-offset: 4px; text-decoration-color: #ffffff55; }
 .actions a {
   justify-content: center;
   border-radius: 8px;
@@ -190,6 +188,7 @@ aside h2, #desktop h2 { margin: 0; font-size: 2.6rem; font-weight: 570; line-hei
 #desktop dl { margin: 32px 0 24px; border-top: 1px solid var(--rule); }
 #desktop dl div { display: grid; grid-template-columns: 17% 1fr auto; align-items: center; gap: 8px; padding: 20px 0; border-bottom: 1px solid var(--rule); }
 #desktop dt { font-weight: 600; font-size: 1.45rem; }
+#desktop dl div:target dt { color: var(--accent); }
 #desktop dd { margin: 0; color: var(--muted); }
 #desktop dd:last-child { grid-column: 1 / -1; font-size: 1.1rem; line-height: 1.6; }
 #desktop dd:nth-child(3), .resources { display: flex; flex-wrap: wrap; gap: 10px; }
@@ -257,8 +256,6 @@ aside h2, #desktop h2 { margin: 0; font-size: 2.6rem; font-weight: 570; line-hei
   #sets .set { grid-template-columns: 1fr 42%; padding: 12px 16px; }
   #sets .pair { grid-area: 1 / 2 / 3; margin: 0; }
   .download-info { text-align: center; font-size: 1rem; margin-top: 10px; }
-  .download-info span { display: block; }
-  .download-info span::after { content: none; }
 }
 @media (max-width: 360px) {
   .actions svg { display: none; }
