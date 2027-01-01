@@ -2,10 +2,10 @@ import wasm from './rook.wasm.gz';
 import { createEngine, threatPreviewFen, unpackEngine } from './engine.mjs';
 import { createBoard } from './board.mjs';
 import { createStrip, scoreMoves, setPicker } from './strip.mjs';
-import { createHistory, createStudy, createDrills } from './study.mjs';
+import { createHistory, createStudy, createDrills, recordDrillAttempt } from './study.mjs';
 import { sets } from './pieces.mjs';
 import { downloads } from './downloads.mjs';
-import { desktopPlatform } from './platform.mjs';
+import { desktopPlatform, storedAdaptiveRating } from './platform.mjs';
 
 const help = document.querySelector('#instructions');
 const shortcutsDialog = document.querySelector('#shortcuts');
@@ -105,10 +105,7 @@ function loadPreferences() {
         if (typeof saved?.set === 'string' && Object.hasOwn(sets, saved.set)) preferences.set = saved.set;
       } else if (typeof saved?.[key] === 'boolean') preferences[key] = saved[key];
     }
-    const rawAdaptive = Number(localStorage.getItem('rook.adaptive'));
-    if (Number.isFinite(rawAdaptive) && rawAdaptive >= 0 && rawAdaptive <= 1000) {
-      adaptiveRating = Math.round(rawAdaptive);
-    }
+    adaptiveRating = storedAdaptiveRating(localStorage.getItem('rook.adaptive'), adaptiveRating);
     blunderPrompted = preferences.blunderGuard || localStorage.getItem('rook.blunderPrompted') === '1';
   } catch {
     // Local files and private tabs can disallow storage. Play still works.
@@ -606,15 +603,9 @@ function start(engine) {
   function handleRetryOutcome(outcome, priorFen = null, activeMoment = null, attempt = null) {
     if (drillSession) {
       const hasNextDrill = drillSession.index + 1 < drillSession.queue.length;
+      const result = outcome.accepted ? 'solved' : 'missed';
+      if (recordDrillAttempt(drills, drillSession, activeMoment.id, result)) updateDrillsBadge();
       if (outcome.accepted) {
-        const clean = !drillSession.hadMiss;
-        const res = drills.record(activeMoment.id, clean);
-        updateDrillsBadge();
-        drillSession.completed = true;
-        if (clean) drillSession.cleanCount++;
-        drillSession.lastInterval = res?.mastered
-          ? 'Mastered'
-          : clean && res ? `Next in ${res.interval}` : 'Due again soon';
         solvedBaseFen = priorFen;
         solvedLine = activeMoment?.line ?? null;
         retryMoment = null;
@@ -631,11 +622,6 @@ function start(engine) {
           donePrimary: !hasNextDrill,
         });
       } else {
-        if (!drillSession.hadMiss) {
-          drillSession.hadMiss = true;
-          drills.record(activeMoment.id, false);
-          updateDrillsBadge();
-        }
         retryRefutationLine = attempt && outcome.refutation ? [attempt, outcome.refutation] : null;
         tip = null;
         board.render(state, { ...preferences, flipped, animate: false, moved: false, tip });
@@ -1453,12 +1439,7 @@ function start(engine) {
         if (drillSession && retryMoment) {
           stopPreview(false);
           const active = retryMoment;
-          if (!drillSession.hadMiss) {
-            drillSession.hadMiss = true;
-            drills.record(active.id, false);
-            updateDrillsBadge();
-          }
-          drillSession.completed = true;
+          if (recordDrillAttempt(drills, drillSession, active.id, 'revealed')) updateDrillsBadge();
           retryMoment = null;
           retryRefutationLine = null;
           tip = { ...active, nudgeOnly: false };

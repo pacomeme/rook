@@ -39,6 +39,31 @@ test "drill notebook persists atomically and tolerates corrupt lines" {
     }
 }
 
+test "drill miss then solve records only the first attempt" {
+    let board = bot_board(true)
+    board.clock_sec = 10_000
+    let .Some(pos) = Position.from_fen("6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1") else { assert false; return }
+    let adv = Advice {
+        ply: 0, title: "Back-rank mate", detail: "Rd8# delivers mate.",
+        suggestion: Move { origin: Square(59), target: Square(3) }, kind: .MissedChance,
+        nudge: "Find mate.", line: [Move { origin: Square(59), target: Square(3) }],
+    }
+    let .Some(drill) = drill_from_moment(pos, Move { origin: Square(53), target: Square(45) }, adv, 9000) else { assert false; return }
+    let id = drill.id
+    assert upsert_drill(mut board.drills, move drill, 9000)
+    board.drill_session = .Some(DrillSession { queue: [id] })
+
+    board.record_active_drill(.Missed)
+    assert board.drills[0].attempts == 1 && board.drills[0].solved == 0
+    let due = board.drills[0].due
+    board.clock_sec = 11_000
+    board.record_active_drill(.Missed)
+    board.record_active_drill(.Solved)
+    assert board.drills[0].attempts == 1 && board.drills[0].solved == 0
+    assert board.drills[0].box == 0 && board.drills[0].due == due
+    assert board.drill_session is .Some(ds) && ds.completed && ds.last_interval == "Due again soon"
+}
+
 test "native drill session practices mistakes, updates schedule, and restores live game intact" {
     let board = bot_board(true)
     let none = ui.ImageId.none()
