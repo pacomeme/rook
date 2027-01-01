@@ -3,7 +3,21 @@ const commands = ['More', 'Options', 'New', 'Cancel']
 const decoder = new TextDecoder('utf-8', { fatal: true })
 const encoder = new TextEncoder()
 const maxTextBytes = 1048576
-const searchBatchesPerFrame = 128 // 8192 nodes at 64 nodes per Wasm call.
+const maxNodesPerFrame = 32768
+const hintBatch = 512
+
+// Wasm has no clock. Check between batches, including on slow devices, and
+// keep an independent work limit for browsers with coarse timers.
+function searchFrame(batchSize, advance) {
+  let now = performance.now()
+  const until = now + 4
+  for (let nodes = 0; nodes < maxNodesPerFrame && now < until; nodes += batchSize) {
+    const result = advance(now)
+    if (result !== 1) return result
+    now = performance.now()
+  }
+  return 1
+}
 
 function isSquare(value) {
   return Number.isInteger(value) && value >= 0 && value < 64
@@ -140,6 +154,9 @@ function createGame(wasm) {
     hintStep(nodes = 4096) {
       return wasm.rook_hint_step(game(), nodes >>> 0) >>> 0
     },
+    hintFrame() {
+      return searchFrame(hintBatch, () => wasm.rook_hint_step(game(), hintBatch))
+    },
     hintResult() {
       return JSON.parse(decoder.decode(read(wasm.rook_hint_result, maxTextBytes)))
     },
@@ -213,16 +230,7 @@ function createGame(wasm) {
     },
 
     step() {
-      // Match up to 4 ms / 8192 nodes per frame. This target has no clock,
-      // so sample performance.now() between Blood's 64-node batches.
-      let now = performance.now()
-      const until = now + 4
-      for (let batch = 0; batch < searchBatchesPerFrame && now < until; batch++) {
-        const result = wasm.rook_step(game(), now)
-        if (result !== 1) return result === 2
-        now = performance.now()
-      }
-      return false
+      return searchFrame(64, now => wasm.rook_step(game(), now)) === 2
     },
 
     suspend() {

@@ -66,6 +66,50 @@ priv fn sample(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: 
     std.sys.Stdio.eprintln("sample,${level.label()},${fixture.name},${index},${committed - human},${settled - human}")
 }
 
+// Include the initial search slice, the presented result and the return to idle.
+priv fn coaching(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: rook.Board,
+    name: str, index: u64, review: bool) needs { ui.WindowHost, std.sys.Stdio } {
+    scene.invalidate()
+    let initial = scene.step_host(board, mut window)
+    rook.present_window(mut window, mut scene, initial)
+    let empty = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
+    let events: [ui.engine.HostEvent; 32] = [empty; 32]
+    let start = std.perf.now_ns()
+    if review {
+        let y = 600.0 + rook.title_height()
+        scene.input(mut board, .Down { x: 288.0, y })
+        scene.input(mut board, .Up { x: 288.0, y })
+        assert board.review_pass.is_some()
+    } else {
+        scene.input(mut board, .Key { key: .Char { ch: 'h' } })
+    }
+    let shown: Option<u64> = .None
+    for _ in 0..120 {
+        let frame = scene.step_host(board, mut window)
+        rook.present_window(mut window, mut scene, frame)
+        let ready = if review {
+            board.review_pass is .Some(pass) && pass.is_finished()
+        } else { board.hint_nudged && board.advice.is_some() }
+        if ready {
+            if shown.is_none() { shown = .Some(std.perf.now_ns()) }
+            if !scene.wants_frame() { break }
+        }
+        assert window.poll_inputs(50, mut events, mut scene, mut board, ui.OutlineText {})
+    }
+    let settled = std.perf.now_ns()
+    let kind = if review { "review" } else { "hint" }
+    let label = if review { "Review" } else { "Hint" }
+    let .Some(visible) = shown else {
+        std.sys.Stdio.eprintln("No $kind presented for $name, sample $index")
+        assert false
+        return
+    }
+    assert board.hint_search.is_none() && !scene.wants_frame()
+    std.sys.Stdio.eprintln("$kind,$label,$name,$index,${visible - start},${settled - start}")
+    if review { board.leave_review() }
+    board.dismiss()
+}
+
 pub fn main() -> u8 {
     provide { ui.WindowHost, std.sys.SystemStdio, rook.Platform, rook.Feedback, rook.Updater, std.sys.SystemEnv, std.sys.MemFs, std.sys.Clock.Live } {
         let window = rook.open_window()
@@ -81,7 +125,16 @@ pub fn main() -> u8 {
             Fixture { name: "rook-endgame", fen: "6k1/8/5p2/8/4P3/8/R7/6K1 w - - 0 1", origin: 36, target: 28 },
             Fixture { name: "pawn-endgame", fen: "6k1/5pp1/4p2p/3pP3/3P1P2/4K1P1/7P/8 w - - 0 1", origin: 44, target: 43 }
         ]
-        std.sys.Stdio.eprintln("kind,level,fixture,sample,human_to_bot_ns,human_to_settled_ns")
+        std.sys.Stdio.eprintln("kind,level,fixture,sample,human_to_result_ns,human_to_settled_ns")
+        for i in 0..4 {
+            assert board.load_document("1. e4 e5 2. Qh5 a6 3. a3 d6 4. Nc3 Nf6 5. Qh4 Be7 6. d3 O-O 7. Qh5 Nxh5 *", false)
+            coaching(mut window, mut scene, mut board, "14-ply", i + 1, true)
+            for fixture in fixtures {
+                if fixture.fen.is_empty() { continue }
+                assert board.load_document(fixture.fen, true)
+                coaching(mut window, mut scene, mut board, fixture.name, i + 1, false)
+            }
+        }
         for level in [rook.Level.Easy, .Normal, .Hard] {
             for i in 0..4 {
                 for fixture in fixtures {

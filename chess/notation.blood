@@ -328,18 +328,7 @@ fn spoken_san(entry: str) -> str {
 }
 
 fn Position.spoken_last(p: Position, style: SpeechStyle) -> str {
-    if p.played.is_empty() || p.scoresheet.is_empty() { return "" }
-    let last_move = p.played[p.played.len() - 1]
-    if p.root_fen is .Some(fen) {
-        if Position.from_fen(fen) is .Some(root) {
-            let cur = root.layout
-            let ok = for i in 0..(p.played.len() - 1) {
-                let .Some(next) = cur.after(p.played[i]) else { break false }
-                cur = next
-            } else { true }
-            if ok { return cur.spoken_move(last_move, style) }
-        }
-    }
-    let note = p.notation()
-    spoken_san(note)
+    let .Some(m) = p.last else { return "" }
+    let .Some(before) = p.previous_layout else { return spoken_san(p.notation()) }
+    before.spoken_move(m, style)
 }

@@ -27,6 +27,8 @@ test "generated games preserve kings, rights, counters and rejected state" (seed
                 p.quiet != (if zero { 0 } else { previous + 1 }) || p.ply != ply + 1 ||
                 p.last != .Some(m) || p.history.len() > p.quiet + 1 ||
                 p.scoresheet.len() != p.ply { return false }
+            if p.spoken_last(.Concise) != old.spoken_move(m, .Concise) ||
+                p.spoken_last(.Verbose) != old.spoken_move(m, .Verbose) { return false }
             for i in 0..4 {
                 if !old.rights[i] && p.layout.rights[i] { return false }
             }
@@ -38,7 +40,8 @@ test "generated games preserve kings, rights, counters and rejected state" (seed
                 if kings != 1 { return false }
             }
         }
-        true
+        let .Some(replay) = Position.from_pgn(p.pgn()) else { return false }
+        replay.played == p.played && replay.fen() == p.fen()
     }
 }
 

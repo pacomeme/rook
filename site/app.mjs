@@ -1036,7 +1036,7 @@ function start(engine) {
         engine.hintCancel();
         return;
       }
-      const next = engine.hintStep(4096);
+      const next = engine.hintFrame();
       if (next === 2) return finishHint(engine.hintResult());
       if (next === 1) hintFrame = requestAnimationFrame(stepHint);
       else finishHint(null);

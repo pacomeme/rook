@@ -226,6 +226,8 @@ test "frame-sliced review pass advances via ReviewTick and stops cleanly" {
     let b = bot_board(true)
     let cmds = ui.Cmds.new<Msg>()
     assert b.load_document("1. f3 e5 2. g4 Qh4# 0-1", false)
+    let reference = GameReview.start(b.game.position)
+    assert reference.advance(5, 8000)
     b.update(.Tool { tool: .Review }, mut cmds, 0)
     assert b.review.is_some()
     assert b.review_pass.is_some()
@@ -243,11 +245,19 @@ test "frame-sliced review pass advances via ReviewTick and stops cleanly" {
         ticks += 1
         b.update(tick, mut cmds, 0)
     }
-    assert ticks > 0
+    // With the clock disabled, three positions per tick and five in total.
+    assert ticks == 2
     assert cmds.is_empty()
     if b.review_pass is .Some(rp) {
         assert rp.is_finished()
-        assert rp.win_series().len() == 5
+        assert rp.win_series() == reference.win_series()
+        let expected = reference.moments()
+        let actual = rp.moments()
+        assert !actual.is_empty() && actual.len() == expected.len()
+        for i in 0..actual.len() {
+            assert actual[i].ply == expected[i].ply && actual[i].suggestion == expected[i].suggestion
+            assert actual[i].line == expected[i].line
+        }
     } else {
         assert false
     }
@@ -480,7 +490,8 @@ test "async HintTick completes multi-slice hint search and cancels cleanly on di
         ticks += 1
         b.update(tick, mut cmds, 0)
     }
-    assert ticks > 0
+    // The clock-free replay should consume the full hint budget within three slices.
+    assert ticks > 0 && ticks <= 2
     assert b.hint_search.is_none()
     assert b.advice.is_some() && b.hint_nudged
     // Render Stage-1 nudge and Stage-2 hint at MIN_WIDTH.

@@ -91,6 +91,21 @@ test('async hints, blunder guard line, and promotion refutation serialize cleanl
   game.hintCancel();
   assert.equal(game.hintResult(), null);
 
+  // The same search must yield to a slow frame and finish with identical
+  // advice when the remaining work fits in the next frame.
+  assert.equal(game.hintStart(), 1);
+  let now = 0;
+  const clock = t.mock.method(performance, 'now', () => (now += 4));
+  assert.equal(game.hintFrame(), 1);
+  assert.equal(clock.mock.callCount(), 2);
+  assert.equal(game.hintResult(), null);
+  clock.mock.mockImplementation(() => now);
+  assert.equal(game.hintFrame(), 2);
+  assert.deepEqual(game.hintResult(), deepHint);
+  clock.mock.restore();
+  game.hintCancel();
+  assert.equal(game.hintFrame(), 0);
+
   // Blunder guard includes verified PV line and promotion refutation when opponent promotes.
   assert.ok(game.importFen('4k3/8/8/8/8/8/R6p/4K3 w - - 0 1'));
   // Ra3?? allows h1=Q+ (55 -> 63, promotion: 'Q') instead of Rxa2/Rh2.

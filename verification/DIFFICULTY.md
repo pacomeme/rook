@@ -38,7 +38,8 @@ Score is wins plus half of draws, divided by games. Require a lower 95% interval
 
 ## Reply latency
 
-- **Native:** `make latency` runs 20 replies per level through the native event loop, spanning openings, a middlegame and endgames. The CSV timestamps are observed at host poll boundaries and separate bot commit from settled animation.
+- **Native:** Run `make latency` with the window visible and leave it undisturbed. It measures 4 reviews of a 14-ply game, 12 hints and 20 replies per level through the native event loop. The CSV separates the presented review, hint or bot commit from the return to idle.
+- **Wasm:** After `make web`, run `node verification/performance.mjs` or pass two Wasm paths to alternate builds. It checks a seeded 100-ply PGN and compares the game state and tactical advice. Times exclude rendering and display waits. Hint frames count calls to the current JS scheduler, independent of the Wasm build.
 - **Browser:** Build the hosted page and standalone HTML with `make web`. Use a disposable fresh browser profile and run `browser-latency.mjs` in DevTools on each build. It times DOM updates and board animation/paint opportunities and checks that an open dialog pauses play. Keep the page visible. Use a fresh origin or profile for each run.
 
 Use older supported devices as well as a reference desktop, and repeat at 60 Hz and 120 Hz where available. Record browser, build, hardware and refresh rate. Start with p95 human-commit-to-bot-commit targets of **350 ms Easy, 700 ms Normal, 1,300 ms Hard**; trace search slice durations separately if the budget is missed. These targets are proposed, and the opening probes are smoke checks rather than whole-game performance measurements.

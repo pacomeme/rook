@@ -206,6 +206,34 @@ fn Position.pgn(p: Position) -> str {
 
 priv fn pgn_space(c: u8) -> bool { c == 32 || c == 9 || c == 10 || c == 13 }
 
+// Only format moves to the written square. Castling has no square in SAN;
+// the full comparison still verifies disambiguation, promotion and check.
+priv fn Layout.parse_san(layout: Layout, san: str, mut moves: Vec<Move>) -> Option<Move> {
+    let castle = san.starts_with("O-O")
+    let end = san.len()
+    if san.ends_with("+") || san.ends_with("#") { end -= 1 }
+    if end >= 2 && san.byte(end - 2) == 61 { end -= 2 }
+    if end < 2 { return .None }
+    let file = san.byte(end - 2).to_u64()
+    let rank = san.byte(end - 1).to_u64()
+    layout.collect_moves(.All, mut moves)
+    let chosen: Option<Move> = .None
+    for m in moves {
+        if !castle && (97 + m.target % 8 != file || 56 - m.target / 8 != rank) { continue }
+        let .Some(piece) = layout.cells[m.origin] else { return .None }
+        if castle && piece.kind != .King { continue }
+        let candidate = layout.algebraic(m, piece)
+        if !san.starts_with(candidate) { continue }
+        let .Some(next) = layout.after(m) else { return .None }
+        if next.checked(next.turn) { candidate.push(if next.has_move() { "+" } else { "#" }) }
+        if candidate == san {
+            if chosen.is_some() { return .None }
+            chosen = .Some(m)
+        }
+    }
+    chosen
+}
+
 // Tags and movetext share one scanner; variations are skipped without recursion.
 fn Position.from_pgn(text: str) -> Option<Position> {
     if text.len() > INTERCHANGE_MAX { return .None }
@@ -282,6 +310,7 @@ fn Position.from_pgn(text: str) -> Option<Position> {
     } else { Position.opening() }
     let depth: u64 = 0
     let result: Option<str> = .None
+    let moves = Vec.with_capacity<Move>(48)
     for _ in 0..text.len() {
         if at >= text.len() { break }
         let c = text.byte(at)
@@ -346,18 +375,7 @@ fn Position.from_pgn(text: str) -> Option<Position> {
             }
             let san = token[pos..end]
             if p.played.len() >= INTERCHANGE_PLIES { return .None }
-            let chosen: Option<Move> = .None
-            for m in p.layout.moves() {
-                let .Some(piece) = p.layout.cells[m.origin] else { return .None }
-                let candidate = p.layout.algebraic(m, piece)
-                let .Some(next) = p.layout.after(m) else { return .None }
-                if next.checked(next.turn) { candidate.push(if next.has_move() { "+" } else { "#" }) }
-                if candidate == san {
-                    if chosen.is_some() { return .None }
-                    chosen = .Some(m)
-                }
-            }
-            let .Some(m) = chosen else { return .None }
+            let .Some(m) = p.layout.parse_san(san, mut moves) else { return .None }
             if !p.commit(m) { return .None }
         }
     }
