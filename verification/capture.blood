@@ -318,6 +318,25 @@ priv fn study(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: r
     assert !board.hint_nudged && board.advice.is_some()
     snapshot(mut window, mut scene, board, "build/hint-revealed.png")
     scene.input(mut board, .Key { key: .Escape })
+    let saved_for_threat = board.game.clone()
+    assert board.load_document("1. e4 e5 2. Qh5 Nc6 3. Bc4 *", false)
+    scene.invalidate()
+    let _ = scene.step_host(board, mut window)
+    scene.input(mut board, .Key { key: .Char { ch: 't' } })
+    assert board.threat is .Found { .. }
+    snapshot(mut window, mut scene, board, "build/threat-lens.png")
+    resize(mut window, mut scene, mut board, rook.MIN_WIDTH, rook.MIN_HEIGHT)
+    snapshot(mut window, mut scene, board, "build/threat-lens-minimum.png")
+    let before_preview = board.game.record()
+    click(mut scene, mut board, 271.0, 375.0)
+    assert board.preview_layout.is_some()
+    assert board.game.record() == before_preview
+    scene.input(mut board, .Key { key: .Escape })
+    assert !board.threat.is_active() && board.preview_layout.is_none()
+    board.game = move saved_for_threat
+    resize(mut window, mut scene, mut board, rook.WIDTH, rook.HEIGHT)
+    scene.invalidate()
+    let _ = scene.step_host(board, mut window)
     for i in 0..4 {
         let g = board.game.clone()
         assert g.seek(3 - i)
@@ -425,6 +444,15 @@ priv fn rules(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: r
     snapshot(mut window, mut scene, board, "build/variation-mate.png")
     scene.input(mut board, .Key { key: .Escape })
     assert board.review.is_none() && board.game.position.ply == 4
+    let rev = rook.GameReview.start(board.game.position)
+    assert rev.advance(5, 8000)
+    assert !rev.arc().is_empty()
+    board.review_pass = .Some(move rev)
+    scene.invalidate()
+    snapshot(mut window, mut scene, board, "build/game-arc.png")
+    resize(mut window, mut scene, mut board, rook.MIN_WIDTH, rook.MIN_HEIGHT)
+    snapshot(mut window, mut scene, board, "build/game-arc-minimum.png")
+    resize(mut window, mut scene, mut board, rook.WIDTH, rook.HEIGHT)
     let _ = scene.step_host(board, mut window)
     click(mut scene, mut board, 410.0, 648.0)
     assert board.game.position.ply == 0

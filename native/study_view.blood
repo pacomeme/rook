@@ -194,7 +194,7 @@ priv fn shortcut_rows(mut v: ui.View<Msg>) {
         ("Scroll on board", "Step review moves"),
         ("← / →  ·  ↑ / ↓", "Step · Start / End"),
         ("H  ·  A", "Hint · Explore"),
-        ("D", "Mistake notebook"),
+        ("T  ·  D", "Show threat · Notebook"),
         ("F  ·  ${mod_key}Z", "Flip · Undo"),
         ("P  ·  M", "Play options · More"),
         ("R  ·  G", "Moves · Games"),
@@ -271,19 +271,19 @@ fn study_panel(mut v: ui.View<Msg>, b: Board, grid: Grid) {
             .History => history_rows(mut v, b, b.images, start, 3)
             .Drills => drill_rows(mut v, b, start, 3)
             .Tools => {
-                for i in 0..STUDY_TOOLS.len() {
+                for i in 0..8 {
                     let tool = STUDY_TOOLS[i]
                     study_button(mut v, "tool$i", 12.0 + (i % 2).to_f64() * 152.0, 54.0 + (i / 2).to_f64() * 41.0,
                         144.0, tool.caption(), tool, b.study_focus(i))
                 }
-                let d_idx = STUDY_TOOLS.len()
                 let (_, due, _) = drill_counts(b.drills, b.clock_sec)
                 let drill_cap = if due > 0 { "Mistake notebook  ·  $due due" } else { "Mistake notebook  (D)" }
-                study_button(mut v, "tool$d_idx", 12.0, 54.0 + 4.0 * 41.0, 296.0, drill_cap,
-                    .Drills, b.study_focus(d_idx), due > 0, "Mistake notebook")
-                let s_idx = d_idx + 1
-                study_button(mut v, "tool$s_idx", 12.0, 54.0 + 5.0 * 41.0, 296.0, "Keyboard shortcuts  (?)",
-                    .Shortcuts, b.study_focus(s_idx), false, "Keyboard shortcuts")
+                study_button(mut v, "tool8", 12.0, 218.0, 296.0, drill_cap,
+                    .Drills, b.study_focus(8), due > 0, "Mistake notebook")
+                study_button(mut v, "tool9", 12.0, 259.0, 296.0, "Keyboard shortcuts  (?)",
+                    .Shortcuts, b.study_focus(9), false, "Keyboard shortcuts")
+                study_button(mut v, "tool10", 166.0, 9.0, 102.0, "Show threat",
+                    .Threat, b.study_focus(10))
             }
             .Shortcuts => shortcut_rows(mut v)
             .Closed => {}

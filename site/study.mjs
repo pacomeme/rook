@@ -175,7 +175,8 @@ export function createStudy(engine) {
   }
 }
 
-const DRILL_STORAGE_KEY = 'rook.drills.v1'
+const DRILL_STORAGE_PREFIX = 'rook.drills.v1.'
+const DRILL_PREVIEW_KEY = 'rook.drills.v1'
 const DRILL_LIMIT = 120
 const DRILL_MAX_BOX = 5
 const DRILL_HARVEST_PER_GAME = 3
@@ -236,39 +237,97 @@ function sanitizeDrill(raw) {
 }
 
 export function createDrills(engine) {
-  let memory = []
+  let durable = new Map()
+  const pending = new Map()
   let message = ''
-  let loaded = false
   const warning = 'Mistake notebook may only be kept in this tab.'
 
-  function load() {
-    if (loaded) return memory
-    loaded = true
+  // Preserve any notebooks created in the preview before the per-drill layout.
+  // Do not overwrite newer entries or discard the source until copying succeeds.
+  function migratePreview(store) {
+    const raw = store.getItem(DRILL_PREVIEW_KEY)
+    const entries = new Map()
+    if (raw === null) return entries
+    let parsed
     try {
-      const raw = localStorage.getItem(DRILL_STORAGE_KEY)
-      if (!raw) return memory
-      const parsed = JSON.parse(raw)
-      if (Array.isArray(parsed)) {
-        const seen = new Set()
-        const clean = []
-        for (const item of parsed) {
-          if (clean.length >= DRILL_LIMIT) break
-          const entry = sanitizeDrill(item)
-          if (!entry || seen.has(entry.id)) continue
-          seen.add(entry.id)
-          clean.push(entry)
-        }
-        memory = clean
+      parsed = JSON.parse(raw)
+    } catch {}
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        if (entries.size >= DRILL_LIMIT) break
+        const entry = sanitizeDrill(item)
+        if (entry && !entries.has(entry.id)) entries.set(entry.id, entry)
       }
+    }
+    try {
+      for (const [id, entry] of entries) {
+        if (store.getItem(DRILL_PREVIEW_KEY) === null) break
+        const key = DRILL_STORAGE_PREFIX + id
+        if (store.getItem(key) === null) store.setItem(key, JSON.stringify(entry))
+      }
+      store.removeItem(DRILL_PREVIEW_KEY)
+      return new Map()
+    } catch {
+      message = warning
+      return entries
+    }
+  }
+
+  // A key per drill prevents a stale tab from replacing unrelated progress,
+  // even when two writes interleave. Only the changed entries are persisted.
+  function load() {
+    try {
+      const store = localStorage
+      const latest = migratePreview(store)
+      for (let i = store.length - 1; i >= 0; i--) {
+        const key = store.key(i)
+        if (!key?.startsWith(DRILL_STORAGE_PREFIX)) continue
+        const raw = store.getItem(key)
+        let entry
+        try {
+          entry = sanitizeDrill(JSON.parse(raw))
+        } catch {
+          continue
+        }
+        if (entry && key === DRILL_STORAGE_PREFIX + entry.id) latest.set(entry.id, entry)
+      }
+      durable = latest
     } catch {
       message = warning
     }
-    return memory
+    const list = new Map(durable)
+    for (const [id, entry] of pending) {
+      if (entry) list.set(id, entry)
+      else list.delete(id)
+    }
+    return [...list.values()].sort((a, b) => b.created - a.created)
+  }
+
+  function stage(id, entry) {
+    if (!entry && !durable.has(id)) pending.delete(id)
+    else pending.set(id, entry)
   }
 
   function persist() {
     try {
-      localStorage.setItem(DRILL_STORAGE_KEY, JSON.stringify(memory))
+      // Keep local edits pending until preview migration is durable, so a
+      // failed migration cannot resurrect a drill removed in this tab.
+      if (localStorage.getItem(DRILL_PREVIEW_KEY) !== null) {
+        message = warning
+        return
+      }
+      // Retry only this tab's unsaved changes, never a stale snapshot.
+      for (const [id, entry] of pending) {
+        const key = DRILL_STORAGE_PREFIX + id
+        if (entry) {
+          localStorage.setItem(key, JSON.stringify(entry))
+          durable.set(id, entry)
+        } else {
+          localStorage.removeItem(key)
+          durable.delete(id)
+        }
+        pending.delete(id)
+      }
       message = ''
     } catch {
       message = warning
@@ -293,19 +352,38 @@ export function createDrills(engine) {
     const idx = list.findIndex(d => d.id === entry.id)
     if (idx >= 0) {
       const cur = list[idx]
-      list[idx] = {
+      stage(entry.id, {
         ...entry,
         created: cur.created,
         due: nowSec,
         box: Math.max(0, cur.box - 1),
         attempts: cur.attempts,
         solved: cur.solved,
-      }
+      })
     } else {
-      if (list.length >= DRILL_LIMIT) list.splice(evictIndex(list), 1)
-      list.unshift(entry)
+      stage(entry.id, entry)
+      while (list.length >= DRILL_LIMIT) {
+        const [evicted] = list.splice(evictIndex(list), 1)
+        stage(evicted.id, null)
+      }
     }
     persist()
+    // Two concurrent additions may evict the same predecessor. Recheck the
+    // combined deck so the last writer also enforces the notebook's cap.
+    const latest = load()
+    if (latest.length > DRILL_LIMIT) {
+      // Prefer evicting from the deck that existed before this addition,
+      // rather than immediately discarding another tab's new drill.
+      const oldIds = new Set(list.map(d => d.id))
+      while (latest.length > DRILL_LIMIT) {
+        const candidates = latest.filter(d => oldIds.has(d.id))
+        const pool = candidates.length ? candidates : latest
+        const evicted = pool[evictIndex(pool)]
+        latest.splice(latest.findIndex(d => d.id === evicted.id), 1)
+        stage(evicted.id, null)
+      }
+      persist()
+    }
     return true
   }
 
@@ -426,7 +504,7 @@ export function createDrills(engine) {
       attempts: cur.attempts + 1,
       solved: cur.solved + (cleanSolve ? 1 : 0),
     }
-    list[idx] = updated
+    stage(id, updated)
     persist()
     return {
       drill: updated,
@@ -440,7 +518,7 @@ export function createDrills(engine) {
     const list = load()
     const idx = list.findIndex(d => d.id === id)
     if (idx < 0) return false
-    list.splice(idx, 1)
+    stage(id, null)
     persist()
     return true
   }

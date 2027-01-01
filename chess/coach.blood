@@ -33,6 +33,14 @@ struct BlunderWarning {
     line: Vec<Move> = []
 }
 
+struct ThreatInfo {
+    threat: Move
+    title: str
+    detail: str
+    focal: [Option<Square>; 2] = [.None, .None]
+    line: Vec<Move> = []
+}
+
 // Frame-sliced post-game review storing White-perspective evaluations across the
 // full game without any ply cap.
 struct GameReview {
@@ -49,7 +57,9 @@ struct GameReview {
     priv pvs: Vec<Vec<Move>>
     priv next_ply: u64 = 0
     priv finished: bool = false
+    priv final_outcome: Outcome = .Playing
     priv moments: Vec<Advice> = []
+    priv arc: str = ""
 }
 
 // Frame-sliced, book-aware hint search using true 2-pass MultiPV.
@@ -153,7 +163,7 @@ priv fn preview_line(before: Layout, first: Move, pv: Vec<Move>) -> Vec<Move> {
     out
 }
 
-priv const NUDGE_TAILS: [(str, str); 29] = [
+priv const NUDGE_TAILS: [(str, str); 33] = [
     ("Mate in one", "can deliver checkmate in one."),
     ("Back-rank mate", "can deliver checkmate in one."),
     ("Smothered mate", "can deliver checkmate in one."),
@@ -177,6 +187,10 @@ priv const NUDGE_TAILS: [(str, str); 29] = [
     ("Escape check", "has the safest answer to check."),
     ("Castling", "can castle to safety."),
     ("Give check", "has a forcing check."),
+    ("Bishop pair", "can preserve or win the bishop pair."),
+    ("Rook to the 7th", "can invade the seventh rank."),
+    ("Pawn structure", "can improve the pawn structure."),
+    ("Activate piece", "can move to a more active square."),
     ("Knight outpost", "has a protected outpost."),
     ("Passed pawn", "can push as a passed pawn."),
     ("Open file", "can claim an active file."),
@@ -655,6 +669,130 @@ priv fn detect_defense(before: Layout, after: Layout, fb: FastBoard, after_fb: F
     .None
 }
 
+priv fn walk_pv_board(after: Layout, after_fb: FastBoard, first: Move, pv: Vec<Move>, max_plies: u64) -> FastBoard {
+    let cur_layout = after.clone()
+    let cur_fb = after_fb.clone()
+    if !pv.is_empty() && pv[0] == first {
+        let limit = std.num.min(pv.len(), max_plies)
+        for i in 1..limit {
+            let next_m = pv[i]
+            let .Some(next_l) = cur_layout.after(next_m) else { break }
+            cur_fb = cur_fb.make_move(next_m)
+            cur_layout = next_l
+        }
+    }
+    cur_fb
+}
+
+priv fn bishop_pair_on(b: FastBoard, side: u64) -> bool {
+    let bishops = b.pieces[BB_BISHOP] & b.colors[side]
+    (bishops & LIGHT_SQUARES) != 0 && (bishops & (LIGHT_SQUARES ^ ALL_SQUARES)) != 0
+}
+
+priv fn connected_pawns(b: FastBoard, side: u64) -> u64 {
+    let pawns = b.pieces[BB_PAWN] & b.colors[side]
+    let neighbours = ((pawns & (ALL_SQUARES ^ FILE_H)) << 1) | ((pawns & (ALL_SQUARES ^ FILE_A)) >> 1)
+    pawns & (neighbours | pawn_attacks_bulk(side, pawns))
+}
+
+priv fn shelter_pawns(b: FastBoard, side: u64) -> u64 {
+    let king = b.kings[side].to_u64()
+    if king >= 64 { return 0 }
+    let rank = king / 8
+    if (side == WHITE_IDX && rank == 0) || (side == BLACK_IDX && rank == 7) { return 0 }
+    let front = RANK_MASKS[if side == WHITE_IDX { rank - 1 } else { rank + 1 }]
+    // Count adjacent friendly pawns in front of the king, on the next rank.
+    (king_attacks_bb(king) & front & b.pieces[BB_PAWN] & b.colors[side]).popcount()
+}
+
+priv fn reach(b: FastBoard, side: u64, kind: u64, square: Square) -> u64 {
+    let pawns = b.pieces[BB_PAWN] & b.colors[side ^ 1]
+    (piece_attacks_bb(kind, side, square, b.occ()) &
+        (ALL_SQUARES ^ (b.colors[side] | pawn_attacks_bulk(side ^ 1, pawns)))).popcount()
+}
+
+priv fn is_positional_title(title: str) -> bool {
+    match title {
+        "Bishop pair" | "Rook to the 7th" | "Open file" | "Pawn structure" |
+        "Activate piece" | "Knight outpost" | "Passed pawn" | "Develop a piece" |
+        "Take the center" | "King safety" | "Find a safe square" | "Improve position" => true
+        _ => false
+    }
+}
+
+priv fn positional_gap(fb: FastBoard, played_fb: FastBoard, best_fb: FastBoard, best_title: str) -> (i64, u64) {
+    let ps: i64 = if played_fb.turn == fb.turn { 1 } else { -1 }
+    let bs: i64 = if best_fb.turn == fb.turn { 1 } else { -1 }
+    let p_bd = played_fb.eval_breakdown()
+    let b_bd = best_fb.eval_breakdown()
+    if (bs * b_bd.material - ps * p_bd.material).abs() >= 150 { return (0, 0) }
+
+    let us = fb.turn.to_u64()
+    let played_shelter = shelter_pawns(played_fb, us)
+    let best_shelter = shelter_pawns(best_fb, us)
+    let shelter = played_shelter < shelter_pawns(fb, us) && best_shelter > played_shelter
+    let pair = bishop_pair_on(fb, us) && bishop_pair_on(best_fb, us) && !bishop_pair_on(played_fb, us)
+    let connected = connected_pawns(best_fb, us).popcount() > connected_pawns(played_fb, us).popcount()
+    let gaps: [i64; 6] = [
+        if shelter { bs * b_bd.king_safety - ps * p_bd.king_safety } else { 0 },
+        if connected { bs * b_bd.pawn_structure - ps * p_bd.pawn_structure } else { 0 },
+        if pair { bs * b_bd.bishop_pair - ps * p_bd.bishop_pair } else { 0 },
+        if best_title == "Passed pawn" { bs * b_bd.passed_pawns - ps * p_bd.passed_pawns } else { 0 },
+        if best_title == "Open file" || best_title == "Rook to the 7th" { bs * b_bd.rooks - ps * p_bd.rooks } else { 0 },
+        if best_title == "Activate piece" || best_title == "Develop a piece" { bs * b_bd.mobility - ps * p_bd.mobility } else { 0 },
+    ]
+    // Say which shield changed when we can point to the pawns around the
+    // king. Whole-board mobility is less specific even at a higher score.
+    if gaps[0] >= 25 { return (gaps[0], 0) }
+    let best_idx: u64 = 0
+    let best_gap = gaps[0]
+    for i in 1..6 {
+        if gaps[i] > best_gap {
+            best_gap = gaps[i]
+            best_idx = i
+        }
+    }
+    (best_gap, best_idx)
+}
+
+priv fn comparative_detail(before: Layout, played: Move, best: Move, pv: Vec<Move>,
+    ref_opt: Option<Move>, best_title: str) -> Option<str> {
+    if !is_positional_title(best_title) { return .None }
+    let .Some(after_played) = before.after(played) else { return .None }
+    let .Some(after_best) = before.after(best) else { return .None }
+    let fb = FastBoard.from_layout(before)
+    let played_fb = fb.make_move(played)
+    let best_fb = fb.make_move(best)
+    let (gap, term) = positional_gap(fb, played_fb, best_fb, best_title)
+    // Prefer the stronger verified comparison. Include a balanced recapture
+    // even when the best move's line ends early, so an exchange is complete.
+    if ref_opt is .Some(reply) && after_played.after(reply).is_some() {
+        let recap = reply.target == played.target && after_played.capture(reply.origin, reply.target)
+        let exchanged = if recap { captured_piece_val(before, played) } else { 0 }
+        if played_fb.see(reply) - exchanged >= 150 { return .None }
+        let best_reply = pv.len() >= 2 && pv[0] == best && after_best.after(pv[1]).is_some()
+        if (gap < 25 || term != 0) && (best_reply || exchanged > 0) {
+            let reply_fb = if best_reply { best_fb.make_move(pv[1]) } else { best_fb }
+            let (line_gap, line_term) = positional_gap(fb, played_fb.make_move(reply), reply_fb, best_title)
+            if line_gap > gap {
+                gap = line_gap
+                term = line_term
+            }
+        }
+    }
+    if gap < 25 { return .None }
+    let actual = format_san(before, played)
+    let better = format_san(before, best)
+    .Some(match term {
+        0 => "$actual weakens king shelter; $better keeps more pawns in front of the king."
+        1 => "$better leaves more connected pawns than $actual in the lines."
+        2 => "$actual gives up the bishop pair in the line; $better keeps it."
+        3 => "$better makes more progress with a passed pawn than $actual."
+        4 => "$better gives the rooks more scope than $actual."
+        _ => "$better leaves the pieces with more room than $actual."
+    })
+}
+
 // Verify tactical and positional motifs directly on FastBoard before naming them.
 fn classify_move(before: Layout, m: Move, pv: Vec<Move>, eval_cp: i64) -> (str, str, [Option<Square>; 2]) {
     let .Some(piece) = before.cells[m.origin] else { return ("Move", "", [.None, .None]) }
@@ -781,23 +919,64 @@ fn classify_move(before: Layout, m: Move, pv: Vec<Move>, eval_cp: i64) -> (str, 
         return ("Tactical sacrifice", "$san sacrifices on ${sq_name(m.target)} for active play.", [.Some(m.target), .None])
     }
 
-    // 17. Concept-bottleneck positional diffs and calm neutral fallbacks.
+    // 17. Concept-bottleneck positional diffs (1-ply & PV-end) and calm neutral fallbacks.
     let origin = sq_name(m.origin)
     let target = sq_name(m.target)
     let before_bd = fb.eval_breakdown()
     let after_bd = after_fb.eval_breakdown()
+    let pv_end_fb = walk_pv_board(after, after_fb, m, pv, 4)
+    let pv_bd = pv_end_fb.eval_breakdown()
+    let pvs: i64 = if pv_end_fb.turn == fb.turn { 1 } else { -1 }
+
     if piece.kind == .Knight && is_outpost_square(after_fb, us, m.target) &&
-        -after_bd.outposts > before_bd.outposts + 10 {
+        std.num.max(-after_bd.outposts, pvs * pv_bd.outposts) > before_bd.outposts + 10 {
         return ("Knight outpost", "$san plants the knight on a protected outpost at $target.", [.Some(m.target), .None])
     }
     if piece.kind == .Pawn && is_passed_pawn_square(after_fb, us, m.target) &&
-        -after_bd.passed_pawns > before_bd.passed_pawns + 15 {
+        std.num.max(-after_bd.passed_pawns, pvs * pv_bd.passed_pawns) > before_bd.passed_pawns + 15 {
         return ("Passed pawn", "$san advances or creates a passed pawn on $target.", [.Some(m.target), .None])
     }
-    let file_mask = 0x0101010101010101u64 << (m.target % 8)
-    if piece.kind == .Rook && (after_fb.pieces[BB_PAWN] & after_fb.colors[us] & file_mask) == 0 &&
-        -after_bd.rooks > before_bd.rooks + 8 {
-        return ("Open file", "$san places the rook on an active file at $target.", [.Some(m.target), .None])
+    if pvs * pv_bd.bishop_pair >= before_bd.bishop_pair + 25 &&
+        bishop_pair_on(pv_end_fb, us) && bishop_pair_on(fb, them) && !bishop_pair_on(pv_end_fb, them) {
+        return ("Bishop pair", "In the line after $san, only your side keeps the bishop pair.", [.Some(m.target), .None])
+    }
+    if piece.kind == .Bishop && bishop_pair_on(after_fb, us) && bishop_pair_on(pv_end_fb, us) && !target_attacked &&
+        (fb.attackers(m.origin, them) & (fb.pieces[BB_KNIGHT] | fb.pieces[BB_BISHOP])) != 0 {
+        return ("Bishop pair", "$san preserves the bishop pair.", [.Some(m.target), .None])
+    }
+    let d_rooks = std.num.max(-after_bd.rooks, pvs * pv_bd.rooks) - before_bd.rooks
+    if piece.kind == .Rook {
+        let target_r = m.target / 8
+        let target_hr: u64 = if us == WHITE_IDX { 7 - target_r } else { target_r }
+        let ek_on_back = enemy_king_u64 < 64 && enemy_king_u64 / 8 == (if them == BLACK_IDX { 0 } else { 7 })
+        let epawns_on_rank = (after_fb.pieces[BB_PAWN] & after_fb.colors[them] & (0xffu64 << (target_r * 8))) != 0
+        if target_hr == 6 && (ek_on_back || epawns_on_rank) && d_rooks >= 18 {
+            let rw = if us == WHITE_IDX { "seventh" } else { "second" }
+            return ("Rook to the 7th", "$san plants the rook on the $rw rank.", [.Some(m.target), .None])
+        }
+        let file_mask = 0x0101010101010101u64 << (m.target % 8)
+        if (after_fb.pieces[BB_PAWN] & after_fb.colors[us] & file_mask) == 0 && d_rooks >= 8 {
+            let verb = if m.origin % 8 != m.target % 8 &&
+                (after_fb.pieces[BB_ROOK] & after_fb.colors[us] & file_mask).popcount() >= 2 {
+                "doubles rooks"
+            } else { "places the rook" }
+            let file_type = if (after_fb.pieces[BB_PAWN] & after_fb.colors[them] & file_mask) == 0 { "an open" } else { "a half-open" }
+            return ("Open file", "$san $verb on $file_type file.", [.Some(m.target), .None])
+        }
+    }
+    let connections = connected_pawns(fb, us).popcount()
+    if piece.kind == .Pawn && -after_bd.pawn_structure >= before_bd.pawn_structure + 18 &&
+        connected_pawns(after_fb, us).popcount() > connections {
+        return ("Pawn structure", "$san connects pawns across neighbouring files.", [.Some(m.target), .None])
+    }
+    if pvs * pv_bd.pawn_structure >= before_bd.pawn_structure + 18 &&
+        connected_pawns(pv_end_fb, us).popcount() > connections {
+        return ("Pawn structure", "The line after $san leaves more of your pawns connected.", [.Some(m.target), .None])
+    }
+    if pvs * pv_bd.pawn_structure >= before_bd.pawn_structure + 18 &&
+        (pv_end_fb.pieces[BB_PAWN] & pv_end_fb.colors[them]).popcount() == (fb.pieces[BB_PAWN] & fb.colors[them]).popcount() &&
+        connected_pawns(pv_end_fb, them).popcount() < connected_pawns(fb, them).popcount() {
+        return ("Pawn structure", "The line after $san breaks up the opposing pawns.", [.Some(m.target), .None])
     }
     let home: u64 = if piece.side == .White { 7 } else { 0 }
     if (piece.kind == .Knight || piece.kind == .Bishop) &&
@@ -805,11 +984,16 @@ fn classify_move(before: Layout, m: Move, pv: Vec<Move>, eval_cp: i64) -> (str, 
         let name = if piece.kind == .Knight { "knight" } else { "bishop" }
         return ("Develop a piece", "$san brings the $name from $origin off the back rank.", [.None, .None])
     }
+    if piece.kind != .Pawn && piece.kind != .King && reach(after_fb, us, moved_kind, m.target) > reach(fb, us, moved_kind, m.origin) &&
+        std.num.max(-after_bd.mobility, pvs * pv_bd.mobility) >= before_bd.mobility + 22 {
+        return ("Activate piece", "$san gives the ${piece_kind_name(piece.kind)} on $target access to more squares.", [.Some(m.target), .None])
+    }
     if m.target == 27 || m.target == 28 || m.target == 35 || m.target == 36 {
         return ("Take the center", "$san occupies $target, one of the four central squares.", [.None, .None])
     }
-    if -after_bd.king_safety > before_bd.king_safety + 15 {
-        return ("King safety", "$san strengthens your king safety.", [.None, .None])
+    if std.num.max(-after_bd.king_safety, pvs * pv_bd.king_safety) >= before_bd.king_safety + 18 &&
+        shelter_pawns(after_fb, us) > shelter_pawns(fb, us) {
+        return ("King safety", "$san places more pawns in front of your king.", [.None, .None])
     }
     if !target_attacked {
         return ("Find a safe square", "$san moves from $origin to $target, outside enemy attacks.", [.None, .None])
@@ -999,6 +1183,7 @@ fn GameReview.start(p: Position, focus_side: Option<Side> = .None) -> GameReview
         cur: p.root(),
         tt: TranspositionTable.with_entries(16384),
         focus_side,
+        final_outcome: p.outcome,
         layouts: Vec.with_capacity<Layout>(n + 1),
         played: p.played.clone(),
         scoresheet: p.scoresheet.clone(),
@@ -1230,11 +1415,16 @@ fn GameReview.finalize_moments(mut r: GameReview) {
             if ply > 0 && prev_drop >= 12 && drop >= 12 {
                 let best_san = format_san(before, best_m)
                 let (motif_title, _, focal) = classify_move(before, best_m, r.pvs[ply], mover_best_cp)
+                let detail = if comparative_detail(before, played, best_m, r.pvs[ply], ref_opt, motif_title) is .Some(comp) {
+                    comp
+                } else {
+                    "$who had $best_san available to seize the initiative."
+                }
                 let mult: u64 = if crosses_threshold(w_before, w_after) { drop * 3 / 2 } else { drop }
                 cands.push(Advice {
                     ply,
                     title: "Missed chance",
-                    detail: "$who had $best_san available to seize the initiative.",
+                    detail,
                     suggestion: best_m,
                     kind: .MissedChance,
                     focal,
@@ -1250,7 +1440,12 @@ fn GameReview.finalize_moments(mut r: GameReview) {
             }
 
             if drop >= 10 {
-                let (title, detail, focal) = classify_move(before, best_m, r.pvs[ply], mover_best_cp)
+                let (title, raw_detail, focal) = classify_move(before, best_m, r.pvs[ply], mover_best_cp)
+                let detail = if comparative_detail(before, played, best_m, r.pvs[ply], ref_opt, title) is .Some(comp) {
+                    comp
+                } else {
+                    raw_detail
+                }
                 let prio = if crosses_threshold(w_before, w_after) { drop * 3 / 2 } else { drop }
                 cands.push(Advice {
                     ply,
@@ -1275,6 +1470,7 @@ fn GameReview.finalize_moments(mut r: GameReview) {
         if fallback_mate is .Some(fm) {
             r.moments.push(move fm)
         }
+        r.arc = build_game_arc(r)
         return
     }
     let order = Vec.with_capacity<u64>(cands.len())
@@ -1322,6 +1518,139 @@ fn GameReview.finalize_moments(mut r: GameReview) {
     for idx in picked {
         r.moments.push(cands[idx].clone())
     }
+    r.arc = build_game_arc(r)
+}
+
+priv fn side_wp_val(white_wp: u64, side: Side) -> u64 {
+    if side == .White { white_wp } else { 100 - white_wp }
+}
+
+priv fn side_label(focus: Option<Side>, side: Side) -> str {
+    if focus is .Some(human) {
+        return if side == human { "You" } else { "Rook" }
+    }
+    side.name()
+}
+
+priv fn arc_move(r: GameReview, ply: u64) -> str {
+    let entry = r.scoresheet[ply]
+    entry[0..(entry.find(".") ?? entry.len())]
+}
+
+priv fn build_game_arc(r: GameReview) -> str {
+    let n = r.played.len()
+    if n == 0 || r.win_pct.len() <= n { return "" }
+    // The terminal point on the chart describes the result, not the opening
+    // balance or the advantage a player held before the game ended.
+    let last = if r.cur.outcome == .Playing { n } else { n - 1 }
+    let early = r.win_pct[std.num.min(6, last)]
+    let unnamed = if early >= 65 || early <= 35 { "One side led early." } else { "Close game early on." }
+    let s1 = if r.cur.opening_info() is .Some(info) {
+        let colon = info.name.find(":") ?? info.name.len()
+        let open_name = if colon > 40 { "ECO ${info.eco}" } else { info.name[0..colon] }
+        let open_ply = std.num.min(info.ply + 4, last)
+        let balance = r.win_pct[open_ply]
+        if balance >= 62 || balance <= 38 {
+            let side: Side = if balance >= 62 { .White } else { .Black }
+            "${side_label(r.focus_side, side)} came out ahead in $open_name."
+        } else {
+            let sharp = for i in 1..=open_ply {
+                if (r.win_pct[i].to_i64() - r.win_pct[i - 1].to_i64()).abs() >= 14 { break true }
+            } else { false }
+            if sharp { "Sharp start in $open_name." } else { "Balanced out of $open_name." }
+        }
+    } else { unnamed }
+
+    let top_idx: Option<u64> = .None
+    let top_sw: u64 = 0
+    let save_idx: Option<u64> = .None
+    for i in 0..r.moments.len() {
+        let m = r.moments[i]
+        if m.kind == .ResourcefulSave {
+            if save_idx.is_none() { save_idx = .Some(i) }
+        } else {
+            let sw = (m.win_before.to_i64() - m.win_after.to_i64()).abs().to_u64()
+            if top_idx.is_none() || sw > top_sw { top_sw = sw; top_idx = .Some(i) }
+        }
+    }
+
+    let s2 = match r.final_outcome {
+        .Won { side, reason } => {
+            let winner = side_label(r.focus_side, side)
+            let result = match reason {
+                .Mate => "$winner won by checkmate."
+                .Resignation => "$winner won by resignation."
+                .Time => "$winner won on time."
+            }
+            let control = last + 1
+            for i in 0..=last {
+                let k = last - i
+                if side_wp_val(r.win_pct[k], side) < 65 { break }
+                control = k
+            }
+            if top_idx is .Some(pi) {
+                let m = r.moments[pi]
+                let mn = arc_move(r, m.ply)
+                let mover = r.layouts[m.ply].turn
+                let peak: u64 = 50
+                for k in 0..=std.num.min(m.ply, last) {
+                    peak = std.num.max(peak, side_wp_val(r.win_pct[k], mover))
+                }
+                if mover != side && peak >= 65 && m.win_after < 50 {
+                    let loser = side_label(r.focus_side, mover)
+                    "$loser had an edge before losing ground on move $mn."
+                } else if m.title == "Allowed mate" && mover != side {
+                    "$winner had mate available after move $mn."
+                } else if r.focus_side == .Some(mover) && mover != side && top_sw >= 15 && m.win_after < 50 {
+                    "You lost ground on move $mn."
+                } else if control <= last {
+                    if control == 0 { "$winner kept the edge through the game." }
+                    else { "$winner held the edge from move ${arc_move(r, control - 1)}." }
+                } else if top_sw >= 10 {
+                    "$winner won after the swing on move $mn."
+                } else {
+                    result
+                }
+            } else if control <= last && control > 0 {
+                "$winner held the edge from move ${arc_move(r, control - 1)}."
+            } else {
+                result
+            }
+        }
+        .Drawn { reason } => {
+            if save_idx is .Some(si) {
+                let m = r.moments[si]
+                let name = side_label(r.focus_side, r.layouts[m.ply].turn)
+                "$name held the balance on move ${arc_move(r, m.ply)} before the draw."
+            } else if top_idx is .Some(ti) {
+                "The game ended in a draw after a swing on move ${arc_move(r, r.moments[ti].ply)}."
+            } else {
+                let cause = match reason {
+                    .Stalemate => "stalemate"
+                    .Dead | .NoMate => "no possible mate"
+                    .Agreement => "agreement"
+                    .Threefold | .Fivefold => "repetition"
+                    .Fifty | .SeventyFive => "the move limit"
+                }
+                "Draw by $cause, with no clear turning point."
+            }
+        }
+        .Playing => {
+            if top_idx is .Some(ti) {
+                "The sharpest turning point came on move ${arc_move(r, r.moments[ti].ply)}."
+            } else {
+                "No clear turning point so far."
+            }
+        }
+    }
+
+    let full = "$s1 $s2"
+    if full.len() <= 150 { return full }
+    "$unnamed $s2"
+}
+
+fn GameReview.arc(r: GameReview) -> str {
+    r.arc.clone()
 }
 
 fn GameReview.is_finished(r: GameReview) -> bool {
@@ -1806,4 +2135,89 @@ fn Position.has_guardable_blunder(p: Position, side: Side) -> bool {
         if blunder_triggered(eval_before, -opp_cp) { return true }
     }
     false
+}
+
+// Construct the opponent-to-move null-move layout (preserving castling rights,
+// clearing en passant) for Threat Lens search and preview animation.
+fn Layout.null_move(layout: Layout) -> Layout {
+    let next = layout.clone()
+    next.turn = layout.turn.other()
+    next.ep = .None
+    next
+}
+
+// Search-backed opponent threat detector ("What is the opponent threatening if I pass?").
+fn Position.threat(p: Position, opponent_label: str = "") -> Option<ThreatInfo> {
+    if p.outcome != .Playing || p.layout.checked(p.layout.turn) { return .None }
+    let null_layout = p.layout.null_move()
+    let null_pos = Position.start(null_layout)
+    let opp_name = if opponent_label.is_empty() { null_layout.turn.name() } else { opponent_label }
+
+    let tt = TranspositionTable.with_entries(16384)
+    let base_s = Search.start_bounded_with_tt(p, 5, 5, std.u64.MAX, std.u64.MAX,
+        Personality.balanced(), false, move tt)
+    let _ = base_s.advance(std.u64.MAX, 6_000)
+    let eval_now = base_s.score()
+    let reused = base_s.take_tt()
+
+    let opp_s = Search.start_bounded_with_tt(null_pos, 5, 5, std.u64.MAX, std.u64.MAX,
+        Personality.balanced(), false, move reused)
+    let _ = opp_s.advance(std.u64.MAX, 10_000)
+    let .Some(opp_best) = opp_s.best() else { return .None }
+    let opp_score = opp_s.score()
+    let opp_pv = opp_s.pv()
+
+    let forced_mate = opp_score >= SEARCH_MATE - 100
+    let wp_swing = win_probability_pct(eval_now) - win_probability_pct(-opp_score)
+    let tactical_swing = wp_swing >= 12.0 && -opp_score <= eval_now - 110
+    if !forced_mate && !tactical_swing { return .None }
+
+    let line = preview_line(null_layout, opp_best, opp_pv)
+    if line.is_empty() { return .None }
+    let .Some(after_threat) = null_layout.after(opp_best) else { return .None }
+    let san = format_san(null_layout, opp_best)
+    let fb = FastBoard.from_layout(null_layout)
+    let after_fb = fb.make_move(opp_best)
+    let us = fb.turn.to_u64()
+    let title = "Tactical threat"
+    let tail = "."
+    let focal: [Option<Square>; 2] = [.Some(opp_best.target), .None]
+
+    if forced_mate {
+        title = "Mate threat"
+        tail = if san.ends_with("#") { ", delivering checkmate." } else { ", starting a forced mate." }
+        focal = [Square.check(fb.kings[us ^ 1].to_u64()), .None]
+    } else if opp_best.promotion is .Some(promo) {
+        title = "Promotion threat"
+        tail = ", promoting to a ${piece_kind_name(promo.kind())}."
+    } else {
+        // The search swing alone can be positional. Require material on the
+        // board or a winning first exchange before labelling it a tactic.
+        let capture = null_layout.capture(opp_best.origin, opp_best.target)
+        let wins_exchange = capture && fb.see(opp_best) > 0
+        let end = walk_pv_board(after_threat, after_fb, opp_best, line, 4)
+        let material = material_imbalance(end.to_layout()) - material_imbalance(null_layout)
+        let gain = if us == WHITE_IDX { material } else { -material }
+        if !wins_exchange && gain <= 0 { return .None }
+        let (motif, _, marks) = classify_move(null_layout, opp_best, line, opp_score)
+        if motif == "Fork" && marks[0] is .Some(a) && marks[1] is .Some(b) {
+            title = "Fork threat"
+            tail = ", attacking ${sq_name(a)} and ${sq_name(b)}."
+            focal = marks
+        } else if wins_exchange && null_layout.cells[opp_best.target] is .Some(victim) {
+            let name = piece_kind_name(victim.kind)
+            title = "Threatens $name"
+            tail = ", capturing the $name on ${sq_name(opp_best.target)}."
+        } else {
+            tail = ", with a material gain in the line."
+        }
+    }
+
+    .Some(ThreatInfo {
+        threat: opp_best,
+        title,
+        detail: "$opp_name threatens $san$tail",
+        focal,
+        line
+    })
 }

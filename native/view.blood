@@ -79,24 +79,19 @@ priv fn drop_piece(mut v: ui.View<Msg>, ply: u64, slot: u64, c: Point, size: f64
 fn army(mut v: ui.View<Msg>, b: Board, grid: Grid) {
     let size = grid.side / 9.0
     let set = b.preview().set
-    if b.preview_layout is .Some(pl) {
-        for i in 0..64 {
-            if pl.cells[i] is .Some(piece) {
-                let c = piece_center(grid, i)
-                image(mut v, "piece$i", c.x - size / 2.0, c.y - size / 2.0, size, b.images.image(piece, size, set))
-            }
-        }
-        return
-    }
+    let previewing = b.preview_layout.is_some()
+    let layout = if b.preview_layout is .Some(pl) { pl } else { b.game.position.layout }
+    let last = if previewing { b.preview_last } else { b.game.position.last }
+    let prior: Option<Layout> = if b.preview_motion is .Some((before, _)) { .Some(before.clone()) } else { b.prior.clone() }
     let lifted: Option<u64> = .None
     let rook: Option<u64> = .None
     let center = Point { x: 0.0, y: 0.0 }
     let lift: f64 = 0.0
     let contact: f64 = 0.0
     let drop: Option<Square> = .None
-    let t = b.progress
+    let t = if previewing { b.preview_progress } else { b.progress }
     let pawn: Option<Piece> = .None
-    if b.game.gesture is .Dragging { square, point } {
+    if !previewing && b.game.gesture is .Dragging { square, point } {
         lifted = .Some(square)
         center = point
         if !b.reduced && b.display.animate { lift = 1.0 }
@@ -113,7 +108,7 @@ fn army(mut v: ui.View<Msg>, b: Board, grid: Grid) {
                 block(mut v, "drop", c.x - side / 2.0, c.y - side / 2.0, side, side, cue)
             }
         }
-    } else if b.premove_selected is .Some(square) && b.premove_drag is .Some(point) {
+    } else if !previewing && b.premove_selected is .Some(square) && b.premove_drag is .Some(point) {
         lifted = .Some(square)
         center = point
         if !b.reduced && b.display.animate { lift = 1.0 }
@@ -131,7 +126,7 @@ fn army(mut v: ui.View<Msg>, b: Board, grid: Grid) {
                 }
             }
         }
-    } else if b.game.position.last is .Some(m) {
+    } else if last is .Some(m) {
         if t < 1.0 && !b.reduced && b.display.animate {
             lifted = .Some(m.target)
             center = travel(grid, m.origin, m.target, t)
@@ -139,7 +134,7 @@ fn army(mut v: ui.View<Msg>, b: Board, grid: Grid) {
             let arc = (t / 0.92).min(1.0)
             lift = 4.0 * arc * (1.0 - arc)
             contact = ((t - 0.74) / 0.18).clamp(0.0, 1.0).min(((0.98 - t) / 0.06).max(0.0))
-            if b.prior is .Some(before) {
+            if prior is .Some(before) {
                 // Let a jumping knight clear the intervening pieces without
                 // changing the landing time or the pointer's drag offset.
                 if before.cells[m.origin] is .Some(mover) && mover.kind == .Knight { lift *= 1.6 }
@@ -162,9 +157,9 @@ fn army(mut v: ui.View<Msg>, b: Board, grid: Grid) {
     }
     for i in 0..64 {
         if lifted == .Some(i) || rook == .Some(i) { continue }
-        if b.game.position.layout.cells[i] is .Some(piece) {
+        if layout.cells[i] is .Some(piece) {
             let c = piece_center(grid, i)
-            if !b.reduced && b.display.animate && b.game.position.last is .Some(last) && last.target == i {
+            if !previewing && !b.reduced && b.display.animate && last is .Some(m) && m.target == i {
                 drop_piece(mut v, b.game.position.ply, grid.orient(i), c, size, b.images.image(piece, size, set), false)
                 continue
             }
@@ -173,13 +168,13 @@ fn army(mut v: ui.View<Msg>, b: Board, grid: Grid) {
     }
     if rook is .Some(target) {
         let origin = target / 8 * 8 + (if target % 8 == 5 { 7 } else { 0 })
-        if b.game.position.layout.cells[target] is .Some(piece) {
+        if layout.cells[target] is .Some(piece) {
             moving_piece(mut v, "castle", travel(grid, origin, target, t), size, b.images.image(piece, size, set), 1.0)
         }
     }
     let .Some(square) = lifted else { return }
-    let .Some(piece) = b.game.position.layout.cells[square] else { return }
-    if b.game.gesture is .Dragging { .. } || b.premove_drag.is_some() {
+    let .Some(piece) = layout.cells[square] else { return }
+    if !previewing && (b.game.gesture is .Dragging { .. } || b.premove_drag.is_some()) {
         moving_piece(mut v, "ghost", piece_center(grid, square), size, b.images.image(piece, size, set), 0.28)
     }
     if lift > 0.0 {
@@ -432,11 +427,16 @@ priv fn paint(mut v: ui.View<Msg>, b: Board, grid: Grid) {
         }
     }
     v.stack("status", at(grid.x, grid.y + grid.side)) { mut v =>
-        if (b.advice.is_some() || b.hint_search.is_some() || b.retry_feedback.is_some() || b.blunder.is_some()) && b.game.panel == .Closed {
+        if (b.advice.is_some() || b.threat.is_active() || b.hint_search.is_some() || b.retry_feedback.is_some() || b.blunder.is_some()) && b.game.panel == .Closed {
             coaching_strip(mut v, b, grid.side)
         } else { strip(mut v, b, grid.side) }
     }
-    let show_advice_marks = !previewing && b.advice.is_some() && !b.retry_hidden && b.game.panel == .Closed
+    if !previewing && b.game.panel == .Closed {
+        if b.threat is .Found { info } {
+            coaching_focal(mut v, grid, info.focal, 0xFF9792)
+        }
+    }
+    let show_advice_marks = !previewing && !b.threat.is_active() && b.advice.is_some() && !b.retry_hidden && b.game.panel == .Closed
     if show_advice_marks {
         if b.advice is .Some(a) {
             coaching_source(mut v, grid, a.suggestion.origin)
@@ -466,12 +466,14 @@ priv fn paint(mut v: ui.View<Msg>, b: Board, grid: Grid) {
         }
     }
     army(mut v, b, grid)
-    if previewing && b.preview_step == 1 && b.preview_moves.len() >= 2 &&
+    if previewing && !b.threat.is_active() && b.preview_step == 1 && b.preview_moves.len() >= 2 &&
         (b.blunder.is_some() || (b.retry_hidden && b.retry_feedback.is_some())) {
         coaching_arrow(mut v, grid, b.preview_moves[1], 0xFF9792, 0.88, "refutation-tip")
     } else if !previewing && b.game.panel == .Closed && !(b.game.gesture is .Dragging { .. }) && b.premove_drag.is_none() {
         user_marks(mut v, b, grid)
-        if b.blunder is .Some(bw) {
+        if b.threat is .Found { info } {
+            coaching_arrow(mut v, grid, info.threat, 0xFF9792, 0.76, "threat-tip")
+        } else if !b.threat.is_active() && b.blunder is .Some(bw) {
             coaching_arrow(mut v, grid, bw.move_played, ACCENT, 0.55, "blunder-try")
         } else if show_advice_marks {
             if b.advice is .Some(a) {
@@ -514,6 +516,7 @@ priv fn keys(mut v: ui.View<Msg>, grid: Grid) {
     v.key(.Char { ch: 'n' }, ui.Mods { cmd: true, shift: true }, .Tool { tool: .Window })
     v.key(.Char { ch: 'f' }, ui.Mods {}, .Tool { tool: .Flip })
     v.key(.Char { ch: 'h' }, ui.Mods {}, .Tool { tool: .Hint })
+    v.key(.Char { ch: 't' }, ui.Mods {}, .Tool { tool: .Threat })
     v.key(.Char { ch: 'a' }, ui.Mods {}, .Tool { tool: .Analyze })
     v.key(.Char { ch: 'p' }, ui.Mods { shift: true }, .Tool { tool: .Practice })
     v.key(.Char { ch: 'r' }, ui.Mods {}, .Tool { tool: .Moves })

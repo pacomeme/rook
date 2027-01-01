@@ -670,3 +670,200 @@ test "HintSearch steps asynchronously on non-book positions and hits opening boo
     let .Some(adv) = hs.result() else { assert false; return }
     assert mid.layout.after(adv.suggestion).is_some()
 }
+
+test "Position.threat detects mate, hanging piece, fork, and promotion threats and stays quiet when safe" {
+    // 1. Mate-in-1 threat: Scholar's mate setup (1. e4 e5 2. Qh5 Nc6 3. Bc4, Black to move).
+    let .Some(scholars) = Position.from_pgn("1. e4 e5 2. Qh5 Nc6 3. Bc4 *") else { assert false; return }
+    let .Some(t_mate) = scholars.threat("Rook") else { assert false; return }
+    assert t_mate.title == "Mate threat"
+    assert t_mate.threat == Move { origin: 31, target: 13 }
+    assert t_mate.detail.contains("Rook threatens Qxf7#")
+    assert !t_mate.line.is_empty() && t_mate.line[0] == t_mate.threat
+    let cur_mate = scholars.layout.null_move()
+    for m in t_mate.line {
+        let .Some(next) = cur_mate.after(m) else { assert false; return }
+        cur_mate = next
+    }
+
+    // 2. Hanging piece threat: White's queen on d4 is undefended vs Black's rook on d8.
+    let .Some(hang) = Position.from_fen("3r2k1/5ppp/8/8/3Q4/8/5PPP/6K1 w - - 0 1") else { assert false; return }
+    let .Some(t_hang) = hang.threat() else { assert false; return }
+    assert t_hang.title == "Threatens queen"
+    assert t_hang.threat == Move { origin: 3, target: 35 }
+    assert t_hang.detail.contains("Black threatens Rxd4")
+    assert t_hang.focal[0] == .Some(Square(35))
+    let cur_h = hang.layout.null_move()
+    for m in t_hang.line {
+        let .Some(next) = cur_h.after(m) else { assert false; return }
+        cur_h = next
+    }
+
+    // 3. Fork threat: Black knight on b4 threatens Nc2+ forking White king e1 and rook a1.
+    let .Some(fork_p) = Position.from_fen("6k1/5ppp/8/8/1n6/8/5PPP/R3K3 w Q - 0 1") else { assert false; return }
+    let .Some(t_fork) = fork_p.threat() else { assert false; return }
+    assert t_fork.title == "Fork threat"
+    assert t_fork.threat == Move { origin: 33, target: 50 }
+    assert t_fork.detail.contains("Nc2+")
+    let cur_f = fork_p.layout.null_move()
+    assert cur_f.rights == fork_p.layout.rights
+    assert t_fork.line[0] == t_fork.threat && t_fork.line.len() <= 4
+    for m in t_fork.line {
+        let .Some(next) = cur_f.after(m) else { assert false; return }
+        cur_f = next
+    }
+
+    // 4. Promotion threat: Black pawn on a2 threatens a1=Q+ (White can stop it with Rxa2).
+    let .Some(promo_p) = Position.from_fen("6k1/5ppp/8/8/8/7P/p3RPP1/6K1 w - - 0 1") else { assert false; return }
+    let .Some(t_promo) = promo_p.threat() else { assert false; return }
+    assert t_promo.title == "Promotion threat"
+    assert t_promo.threat.origin == 48 && t_promo.threat.target == 56
+    assert t_promo.threat.promotion == .Some(.Queen)
+    assert promo_p.layout.null_move().after(t_promo.line[0]).is_some()
+
+    // 5. Returns None when already in check.
+    let .Some(checked_p) = Position.from_fen("4r1k1/5ppp/8/8/8/8/5PPP/4K3 w - - 0 1") else { assert false; return }
+    assert checked_p.threat().is_none()
+
+    // 6. Returns None in terminal positions (checkmate).
+    let .Some(done_p) = Position.from_pgn("1. f3 e5 2. g4 Qh4# 0-1") else { assert false; return }
+    assert done_p.threat().is_none()
+
+    // 7. Returns None in quiet opening position (no false alarms after 1. e4 e5 2. Nf3 Nc6).
+    let .Some(quiet_p) = Position.from_pgn("1. e4 e5 2. Nf3 Nc6 *") else { assert false; return }
+    assert quiet_p.threat().is_none()
+
+    let .Some(ep) = Position.from_pgn("1. e4 a6 2. e5 d5 *") else { assert false; return }
+    assert ep.layout.ep.is_some()
+    assert ep.layout.null_move().ep.is_none()
+}
+
+test "classify_move detects Bishop pair, Rook to the 7th, Pawn structure, and Activate piece with spoiler-free nudges" {
+    // 1. Bishop pair (classic Italian/Ruy Lopez retreat Bc2 avoiding Nxb3 to keep both bishops).
+    let bp_board = diagram("r1bqk2r/pppp1ppp/5n2/n3p3/4P3/1BPP1N2/PP3PPP/RNBQK2R", .White)
+    let bc2 = Move { origin: 41, target: 50 }
+    let (t_bp, d_bp, _) = classify_move(bp_board, bc2, [bc2], 40)
+    assert t_bp == "Bishop pair"
+    assert d_bp.contains("bishop pair")
+    let n_bp = nudge_for_move(bp_board, bc2, t_bp)
+    assert n_bp.contains("b3") && !n_bp.contains("c2") && !n_bp.contains("Bc2")
+
+    // 2. Bishop pair via PV-end evaluation (quiet move whose PV wins Black's second bishop).
+    let bp_pv_b = diagram("4k3/8/8/1b2b3/8/2N5/8/2B1KB2", .White)
+    let kf2 = Move { origin: 60, target: 53 }
+    let pv_bp: Vec<Move> = [
+        kf2,
+        Move { origin: 4, target: 3 },
+        Move { origin: 42, target: 25 } // Nxb5 wins one of Black's bishops along PV
+    ]
+    let (t_bp2, d_bp2, _) = classify_move(bp_pv_b, kf2, pv_bp, 80)
+    assert t_bp2 == "Bishop pair" && d_bp2.contains("bishop pair")
+
+    // 3. Rook to the 7th.
+    let r7_board = diagram("6k1/5ppp/8/8/8/8/5PPP/3R2K1", .White)
+    let rd7 = Move { origin: 59, target: 11 }
+    let (t_r7, d_r7, f_r7) = classify_move(r7_board, rd7, [rd7], 120)
+    assert t_r7 == "Rook to the 7th"
+    assert d_r7.contains("Rd7") && d_r7.contains("seventh rank")
+    assert f_r7 == [.Some(Square(11)), .None]
+    let n_r7 = nudge_for_move(r7_board, rd7, t_r7)
+    assert n_r7.contains("d1") && !n_r7.contains("d7") && !n_r7.contains("Rd7")
+
+    // 4. Pawn structure (connected phalanx advance on non-passed pawn).
+    let ps_board = diagram("6k1/2p3p1/5p2/1P6/2P5/8/8/6K1", .White)
+    let c5 = Move { origin: 34, target: 26 }
+    let (t_ps, d_ps, _) = classify_move(ps_board, c5, [c5], 80)
+    assert t_ps == "Pawn structure"
+    assert d_ps == "c5 connects pawns across neighbouring files."
+    let n_ps = nudge_for_move(ps_board, c5, t_ps)
+    assert n_ps.contains("c4") && !n_ps.contains("c5")
+
+    // 5. Activate piece (already-developed bishop hemmed in on d2 activating to open diagonal at c3).
+    let act_board = diagram("6k1/5ppp/8/8/1P6/4P3/3B1PPP/6K1", .White)
+    let bc3 = Move { origin: 51, target: 42 }
+    let (t_act, d_act, f_act) = classify_move(act_board, bc3, [bc3], 50)
+    assert t_act == "Activate piece"
+    assert d_act.contains("Bc3") && d_act.contains("bishop") && d_act.contains("c3")
+    assert f_act == [.Some(Square(42)), .None]
+    let n_act = nudge_for_move(act_board, bc3, t_act)
+    assert n_act.contains("d2") && !n_act.contains("c3") && !n_act.contains("Bc3")
+}
+
+test "comparative_detail explains positional gaps instead of generic fallbacks" {
+    // Giving up the bishop pair (Bxc6 bxc6) vs retreating (Ba4) when Black's c8 bishop is already developed.
+    let b = diagram("r2qk2r/pppb1ppp/2n2n2/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R", .White)
+    let bxc6 = Move { origin: 25, target: 18 }
+    let bxc6_recap = Move { origin: 9, target: 18 }
+    let ba4 = Move { origin: 25, target: 32 }
+    let .Some(comp_bp) = comparative_detail(b, bxc6, ba4, [ba4], .Some(bxc6_recap), "Bishop pair") else {
+        assert false
+        return
+    }
+    assert comp_bp.contains("Bxc6") && comp_bp.contains("Ba4") && comp_bp.contains("bishop pair")
+
+    // Weakening king shelter (g4 vs Nc3) in castled kingside structure.
+    let ks_b = diagram("r1bq1rk1/ppp2ppp/2np1n2/2b1p3/2B1P3/3P1N2/PPP2PPP/RNBQ1RK1", .White)
+    let g4 = Move { origin: 54, target: 38 }
+    let nc3 = Move { origin: 57, target: 42 }
+    let .Some(comp_ks) = comparative_detail(ks_b, g4, nc3, [nc3], .None, "Develop a piece") else {
+        assert false
+        return
+    }
+    assert comp_ks.contains("g4") && comp_ks.contains("Nc3") && comp_ks.contains("king shelter")
+
+    // End-to-end GameReview on a positional king-shelter mistake produces comparative detail.
+    let .Some(pos_game) = Position.from_pgn(
+        "1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 4. O-O Nf6 5. d3 O-O 6. g4 d6 7. h3 Be6 *"
+    ) else { assert false; return }
+    let rev = GameReview.start(pos_game, .Some(.White))
+    let _ = rev.advance(20, 4000)
+    assert rev.is_finished()
+    let has_comparative = for m in rev.moments() {
+        if m.ply == 10 && m.detail.contains("g4") && m.detail.contains(";") {
+            break true
+        }
+    } else { false }
+    assert has_comparative
+}
+
+test "GameReview.arc synthesizes calm 2-sentence narratives for human, two-player, and draw games" {
+    // (a) Recognized opening + human collapse against Rook ("You ...").
+    let .Some(italian_drop) = Position.from_pgn(
+        "1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 4. Nc3 Nf6 5. Ng5 O-O 6. Qh5 Nxh5 7. g4 Qxg5 8. d3 Qxg4 9. h3 Qg2 10. Rf1 d6 11. Nd5 Bxh3 12. Ne7+ Nxe7 13. Be3 Qxf1+ 14. Kd2 Qxa1 15. Bxc5 dxc5 16. Kc3 Qe1+ 17. Kb3 Qb4# 0-1"
+    ) else { assert false; return }
+    let rev_a = GameReview.start(italian_drop, .Some(.White))
+    let _ = rev_a.advance(40, 2000)
+    assert rev_a.is_finished()
+    let arc_a = rev_a.arc()
+    assert !arc_a.is_empty() && arc_a.len() <= 150
+    assert arc_a.contains("Italian") || arc_a.contains("Giuoco")
+    assert arc_a.contains("You lost ground on move 6.")
+
+    // (b) Clean win against Rook ("You ...").
+    let .Some(clean_win) = Position.from_pgn("1. e4 e5 2. Qh5 Nc6 3. Bc4 Nf6 4. Qxf7# 1-0") else { assert false; return }
+    let rev_b = GameReview.start(clean_win, .Some(.White))
+    let _ = rev_b.advance(12, 2000)
+    assert rev_b.is_finished()
+    let arc_b = rev_b.arc()
+    assert !arc_b.is_empty() && arc_b.len() <= 150
+    assert arc_b.contains("You")
+
+    // (c) Two players mode: uses White/Black framing, never "You" or "Rook".
+    let .Some(fools) = Position.from_pgn("1. f3 e5 2. g4 Qh4# 0-1") else { assert false; return }
+    let rev_c = GameReview.start(fools, .None)
+    let _ = rev_c.advance(10, 2000)
+    assert rev_c.is_finished()
+    let arc_c = rev_c.arc()
+    assert !arc_c.is_empty() && arc_c.len() <= 150
+    assert !arc_c.contains("You") && !arc_c.contains("Rook")
+    assert arc_c.contains("Black") || arc_c.contains("White")
+
+    // (d) Quiet draw with no turning points.
+    let .Some(quiet_draw) = Position.from_pgn("1. d4 d5 2. c4 e6 3. Nc3 Nf6 4. Nf3 Be7 1/2-1/2") else { assert false; return }
+    let rev_d = GameReview.start(quiet_draw, .None)
+    let _ = rev_d.advance(16, 2000)
+    assert rev_d.is_finished()
+    let arc_d = rev_d.arc()
+    assert !arc_d.is_empty() && arc_d.len() <= 150
+    assert rev_d.moments().is_empty()
+    assert arc_d.contains("Draw by agreement, with no clear turning point.")
+}

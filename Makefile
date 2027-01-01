@@ -19,7 +19,7 @@ web:
 	$(ROOK_CI_TIME) node web/build.mjs
 
 web-check: web oracle
-	ROOK_ORACLE_DIR="$(oracle_dir)" $(ROOK_CI_TIME) node --test web/engine.test.mjs web/engine.fuzz.test.mjs web/study.test.mjs
+	ROOK_ORACLE_DIR="$(oracle_dir)" $(ROOK_CI_TIME) node --test web/engine.test.mjs web/engine.fuzz.test.mjs web/study.test.mjs web/drills.test.mjs
 
 web-serve: web
 	python3 -m http.server 8080 --bind 127.0.0.1 --directory build/site

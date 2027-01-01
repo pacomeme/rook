@@ -79,6 +79,7 @@ fn Board.load_active_drill(mut b: Board) -> bool {
     b.analyzing = true
     b.hint_nudged = false
     b.blunder = .None
+    b.threat = .Inactive
     b.advice = .Some(adv.clone())
     b.retry_moment = .Some(move adv)
     b.retry_feedback = .None

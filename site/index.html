@@ -61,6 +61,7 @@
       <div id="strip"></div>
       <div class="rail" id="finish" hidden>
         <div id="insight"></div>
+        <p id="game-arc" class="game-arc" role="status" hidden></p>
         <button class="tool" data-action="review">Review</button>
         <button class="tool" data-action="turning">Explore</button>
         <button class="tool" data-action="new">New game</button>
@@ -72,7 +73,7 @@
         <button class="tool" id="dismiss-guard" type="button" aria-label="Not now">×</button>
       </div>
       <div class="rail" id="review" role="group" aria-label="Review game" hidden>
-        <div id="opening-banner" class="opening-banner" hidden><span id="review-opening" hidden></span></div>
+        <div id="opening-banner" class="opening-banner" hidden><span id="review-opening" hidden></span><span id="review-arc" class="game-arc" role="status" hidden></span></div>
         <ol id="ribbon" aria-label="Move timeline"></ol>
         <div class="steps">
           <button class="tool" data-action="first" aria-label="Starting position" title="Starting position"><svg viewBox="0 0 24 24"><path d="M6 5v14m12-14-7 7 7 7"/></svg></button>
@@ -103,6 +104,7 @@
         <button class="tool" id="save-drill" data-action="save-drill" title="Save to mistake notebook" hidden>Save</button>
         <button class="tool" id="preview-line" data-action="preview-line" hidden>Preview</button>
         <button class="tool" id="practice-drill" data-action="practice" hidden>Play Rook</button>
+        <button class="tool" id="show-threat" data-action="threat" hidden>Show threat</button>
         <button class="tool primary" id="show-move" data-action="reveal-hint" hidden>Show move</button>
         <button class="tool primary" id="play-hint" data-action="play-hint" hidden>Play move</button>
         <button class="tool primary" id="show-idea" data-action="reveal" hidden>Show idea</button>
@@ -187,6 +189,7 @@
       <dt>Step moves</dt><dd><kbd>←</kbd> / <kbd>→</kbd> · Scroll</dd>
       <dt>Start / End of line</dt><dd><kbd>↑</kbd> / <kbd>↓</kbd> · <kbd>Home</kbd> / <kbd>End</kbd></dd>
       <dt>Hint · Explore</dt><dd><kbd>H</kbd> · <kbd>A</kbd></dd>
+      <dt>Show threat</dt><dd><kbd>T</kbd></dd>
       <dt>Mistake notebook</dt><dd><kbd>D</kbd></dd>
       <dt>Flip · Undo</dt><dd><kbd>F</kbd> · <kbd>⌘Z</kbd> / <kbd>Ctrl+Z</kbd></dd>
       <dt>Play options · More</dt><dd><kbd>P</kbd> · <kbd>M</kbd></dd>

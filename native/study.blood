@@ -11,6 +11,7 @@ enum Tool {
     History
     Tools
     Hint
+    Threat
     Analyze
     Undo
     Flip
@@ -49,7 +50,8 @@ enum Tool {
 }
 
 const QUICK: [Tool; 3] = [.Moves, .History, .Tools]
-const STUDY_TOOLS: [Tool; 8] = [.Undo, .Flip, .Hint, .Analyze, .ImportPgn, .ExportPgn, .CopyFen, .PasteFen]
+const STUDY_TOOLS: [Tool; 11] = [.Undo, .Flip, .Hint, .Analyze, .ImportPgn, .ExportPgn, .CopyFen, .PasteFen,
+    .Drills, .Shortcuts, .Threat]
 
 fn Tool.caption(tool: Tool) -> str {
     match tool {
@@ -59,6 +61,7 @@ fn Tool.caption(tool: Tool) -> str {
         .Undo => "Undo move"
         .Flip => "Flip board"
         .Hint => "Show hint"
+        .Threat => "Show threat"
         .Analyze => "Turning point"
         .CopyFen => "Copy FEN"
         .PasteFen => "Paste FEN"
@@ -108,6 +111,7 @@ fn Board.close_shelf(mut b: Board) {
     b.quick = .None
     b.shelf = .Closed
     b.advice = .None
+    b.threat = .Inactive
     b.hint_nudged = false
     b.hint_search = .None
     b.hint_generation += 1
@@ -130,6 +134,7 @@ priv fn Board.show_shelf(mut b: Board, shelf: Shelf, index: u64) {
     b.stop_preview()
     b.game.open_panel(.More)
     b.advice = .None
+    b.threat = .Inactive
     b.hint_nudged = false
     b.hint_search = .None
     b.hint_generation += 1
@@ -184,7 +189,7 @@ fn Board.study_count(b: Board) -> u64 {
     match b.shelf {
         .Moves => b.line().position.ply + 1
         .History => b.recent.len()
-        .Tools => STUDY_TOOLS.len() + 2
+        .Tools => STUDY_TOOLS.len()
         .Drills => b.drills.len()
         .Shortcuts => 0
         .Closed => 0
@@ -196,6 +201,13 @@ fn Board.story_moments(b: Board) -> Vec<Advice> {
         return rp.moments()
     }
     []
+}
+
+fn Board.review_arc(b: Board) -> str {
+    if b.review_pass is .Some(rp) && rp.is_finished() {
+        return rp.arc()
+    }
+    ""
 }
 
 fn Board.story_count(b: Board) -> u64 {
@@ -212,6 +224,7 @@ fn Board.story_solved_count(b: Board) -> u64 {
 }
 
 fn Board.preview_source_moves(b: Board) -> Vec<Move> {
+    if b.threat is .Found { info } { return info.line.clone() }
     if b.blunder is .Some(bw) {
         if bw.line.len() >= 2 { return bw.line.clone() }
         let out = Vec.with_capacity<Move>(2)
@@ -240,9 +253,19 @@ fn Board.stop_preview(mut b: Board) {
     b.preview_moves = []
     b.preview_step = 0
     b.preview_label = ""
+    b.preview_motion = .None
+    b.preview_progress = 1.0
+}
+
+fn Board.dismiss_threat(mut b: Board) {
+    b.stop_preview()
+    b.threat = .Inactive
 }
 
 fn Board.study_key(b: Board, action: Action) -> Option<Tool> {
+    if b.threat.is_active() && action == .Cancel && b.game.panel == .Closed {
+        return .Some(.Threat)
+    }
     if b.preview_layout.is_some() && action == .Cancel && b.game.panel == .Closed {
         return .Some(.PreviewLine)
     }
@@ -287,7 +310,7 @@ fn Board.study_key(b: Board, action: Action) -> Option<Tool> {
         return .Some(match b.shelf {
             .Moves => if i == 0 && b.variation.is_some() { .MainLine } else { .Seek { ply: i } }
             .History => .Open { index: i }
-            .Tools => if i < STUDY_TOOLS.len() { STUDY_TOOLS[i] } else if i == STUDY_TOOLS.len() { .Drills } else { .Shortcuts }
+            .Tools => STUDY_TOOLS[i]
             .Drills => if i < b.drills.len() { .StartDrill { id: b.drills[i].id } } else { .Dismiss }
             .Shortcuts | .Closed => .Dismiss
         })
@@ -424,6 +447,29 @@ fn Board.study(mut b: Board, tool: Tool) {
             }
             b.present_advice(move a, false)
             b.hint_nudged = true
+        }
+        .Threat => {
+            if b.game.bot_turn() { return }
+            if b.threat.is_active() {
+                b.dismiss_threat()
+                return
+            }
+            if b.game.panel != .Closed { b.dismiss() }
+            if b.game.position.outcome != .Playing {
+                b.notice = "Step back to a playable position."
+                return
+            }
+            b.stop_preview()
+            b.hint_search = .None
+            b.hint_generation += 1
+            let opp = if b.game.mode == .Computer && b.game.position.layout.turn == b.game.human {
+                "Rook"
+            } else { "" }
+            if b.game.position.threat(opp) is .Some(info) {
+                b.threat = .Found { info }
+            } else {
+                b.threat = .NoneFound
+            }
         }
         .RevealHint => {
             if b.advice.is_some() && b.hint_nudged {

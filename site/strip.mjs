@@ -298,10 +298,11 @@ export function createStrip(root, action, preview) {
     moves.dataset.link = 'Moves'
     moves.disabled = !prefs.moves.length
     items.append(moves)
-    if (prefs.study) {
-      if (!game.over && !game.bot) items.append(button('Hint', () => action('hint')))
-      items.append(button('Flip board', () => action('flip')))
+    if (!game.over && !game.bot) {
+      if (prefs.study) items.append(button('Hint', () => action('hint')))
+      items.append(button('Show threat', () => action('threat')))
     }
+    if (prefs.study) items.append(button('Flip board', () => action('flip')))
     if (game.over && game.moves.length) items.append(button('Turning point', () => action('turning')))
     if (!game.over && !prefs.practice) items.append(button('Play Rook from here', () => action('practice')))
     if (prefs.study) items.append(button('Return to game', () => action('return')))

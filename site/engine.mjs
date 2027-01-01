@@ -153,6 +153,9 @@ function createGame(wasm) {
         maxTextBytes,
       )))
     },
+    threat() {
+      return JSON.parse(decoder.decode(read(wasm.rook_threat, maxTextBytes)))
+    },
     hintStart() {
       return wasm.rook_hint_start(game()) >>> 0
     },
@@ -270,3 +273,9 @@ function createGame(wasm) {
     },
   }
 }
+// Threat search starts fresh on the same board with the other side to move.
+export function threatPreviewFen(fen) {
+  const [pieces, turn, rights, , , fullmove] = fen.split(' ')
+  return `${pieces} ${turn === 'w' ? 'b' : 'w'} ${rights} - 0 ${fullmove}`
+}
+

@@ -35,6 +35,16 @@ struct BoardMark {
 @derive(Copy, Eq)
 enum MarkAction { Down, Move, Up, Cancel }
 
+enum ThreatState {
+    Inactive
+    NoneFound
+    Found { info: ThreatInfo }
+}
+
+fn ThreatState.is_active(t: ThreatState) -> bool {
+    !(t is .Inactive)
+}
+
 @derive(Copy)
 enum Msg {
     Tool { tool: Tool }
@@ -70,6 +80,7 @@ struct Board {
     tool_cursor: u64 = 0
     quick: Option<u64> = .None
     advice: Option<Advice> = .None
+    threat: ThreatState = .Inactive
     hint_nudged: bool = false
     hint_search: Option<HintSearch> = .None
     hint_generation: u64 = 0
@@ -93,6 +104,8 @@ struct Board {
     preview_step: u64 = 0
     preview_generation: u64 = 0
     preview_label: str = ""
+    preview_motion: Option<(Layout, f64)> = .None
+    preview_progress: f64 = 1.0
     notice: str = ""
     recent: Vec<Recent> = []
     partial_history: bool = false
@@ -360,6 +373,33 @@ priv fn format_preview_step(base: Layout, moves: Vec<Move>, step: u64) -> str {
     text
 }
 
+priv fn Board.preview_next(mut b: Board, base: Layout, prior: Layout, now: f64, mut cmds: ui.Cmds<Msg>) {
+    let m = b.preview_moves[b.preview_step]
+    let .Some(after) = prior.after(m) else { b.stop_preview(); return }
+    b.preview_step += 1
+    b.preview_layout = .Some(after)
+    b.preview_last = .Some(m)
+    b.preview_label = format_preview_step(base, b.preview_moves, b.preview_step)
+    if b.threat.is_active() && b.display.animate && !b.reduced && now > 0.0 {
+        b.preview_motion = .Some((prior.clone(), now))
+        b.preview_progress = 0.0
+        cmds.after(std.time.millis(8), .PreviewStep { generation: b.preview_generation })
+    } else {
+        b.hold_preview(mut cmds)
+    }
+}
+
+priv fn Board.hold_preview(b: Board, mut cmds: ui.Cmds<Msg>) {
+    let delay: i64 = if b.preview_step >= b.preview_moves.len() { 950 } else { 650 }
+    cmds.after(std.time.millis(delay), .PreviewStep { generation: b.preview_generation })
+}
+
+priv fn Board.preview_base(b: Board) -> Layout {
+    if b.threat is .Found { .. } { return b.game.position.layout.null_move() }
+    if b.retry_feedback is .Some(rf) && rf.accepted && b.solved_base is .Some(base) { return base.clone() }
+    b.game.position.layout.clone()
+}
+
 priv fn advance_search(mut search: Search, now: u64) -> bool {
     search.advance(now + THINK_NS, THINK_NODES)
 }
@@ -399,8 +439,10 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
     if !(msg is .Frame { .. } || msg is .Think { .. } || msg is .HintTick { .. } || msg is .ReviewTick { .. } || msg is .PreviewStep { .. } || msg is .Update { .. } || msg is .Mark { .. } || msg is .Wheel { .. } || msg is .Input { action: .Up, .. } || msg is .Input { action: .Drag, .. }) {
         b.notice = ""
     }
+    let was_previewing_threat = b.preview_layout.is_some() && b.threat.is_active()
     if b.preview_layout.is_some() && !(msg is .PreviewStep { .. } || msg is .Frame { .. } || msg is .HintTick { .. } || msg is .ReviewTick { .. } || msg is .Update { .. } || msg is .Mark { .. } || msg is .Tool { tool: .PreviewLine } || msg is .Input { action: .Drag, .. } || msg is .Input { action: .Up, .. }) {
         b.stop_preview()
+        if was_previewing_threat && msg is .Input { .. } { return }
     }
     match msg {
         .Tool { tool: .PlayAnyway } => {
@@ -437,49 +479,37 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
             }
             let moves = b.preview_source_moves()
             if moves.is_empty() { return }
-            let base: Layout = if b.retry_feedback is .Some(rf) && rf.accepted {
-                if b.solved_base is .Some(sb) { sb.clone() } else { b.game.position.layout.clone() }
-            } else {
-                b.game.position.layout.clone()
-            }
-            let .Some(first_after) = base.after(moves[0]) else { return }
+            let base = b.preview_base()
             b.preview_generation += 1
-            b.preview_moves = moves.clone()
-            b.preview_step = 1
-            b.preview_layout = .Some(first_after)
-            b.preview_last = .Some(moves[0])
-            b.preview_label = format_preview_step(base, moves, 1)
-            let delay: i64 = if b.preview_moves.len() <= 1 { 900 } else { 650 }
-            cmds.after(std.time.millis(delay), .PreviewStep { generation: b.preview_generation })
+            b.preview_moves = move moves
+            b.preview_next(base, base, now, mut cmds)
             return
         }
         .PreviewStep { generation } => {
-            if generation != b.preview_generation || b.preview_layout.is_none() { return }
+            if generation != b.preview_generation { return }
+            let .Some(cur) = b.preview_layout else { return }
+            if b.preview_motion is .Some((_, started)) {
+                let t = ((now - started) / 0.110).clamp(0.0, 1.0)
+                b.preview_progress = 1.0 - (1.0 - t) * (1.0 - t)
+                if b.preview_progress < 1.0 {
+                    cmds.after(std.time.millis(8), .PreviewStep { generation })
+                } else {
+                    b.preview_motion = .None
+                    b.hold_preview(mut cmds)
+                }
+                return
+            }
             if b.preview_step >= b.preview_moves.len() {
                 b.stop_preview()
                 return
             }
-            let base: Layout = if b.retry_feedback is .Some(rf) && rf.accepted {
-                if b.solved_base is .Some(sb) { sb.clone() } else { b.game.position.layout.clone() }
-            } else {
-                b.game.position.layout.clone()
-            }
-            let cur = if b.preview_layout is .Some(pl) { pl.clone() } else { base.clone() }
-            let next_m = b.preview_moves[b.preview_step]
-            let .Some(next_layout) = cur.after(next_m) else {
-                b.stop_preview()
-                return
-            }
-            b.preview_step += 1
-            b.preview_layout = .Some(next_layout)
-            b.preview_last = .Some(next_m)
-            b.preview_label = format_preview_step(base, b.preview_moves.clone(), b.preview_step)
-            let delay: i64 = if b.preview_step >= b.preview_moves.len() { 950 } else { 650 }
-            cmds.after(std.time.millis(delay), .PreviewStep { generation: b.preview_generation })
+            let base = b.preview_base()
+            b.preview_next(base, cur.clone(), now, mut cmds)
             return
         }
         .Tool { tool: .Hint } => {
             if b.editor.is_some() || b.game.panel is .Promotion { .. } || b.game.bot_turn() { return }
+            if b.threat.is_active() { b.dismiss_threat() }
             if b.advice.is_some() && !b.analyzing && b.hint_nudged {
                 b.hint_nudged = false
                 return
@@ -540,6 +570,7 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
             b.edit(control)
         }
         .Input { action, point, grid } => {
+            if was_previewing_threat { return }
             if b.editor.is_some() { b.editor_input(action, grid, point) }
             else if b.shelf != .Closed || b.quick.is_some() {
                 if action == .Down || action == .Cancel { b.dismiss() }
@@ -653,6 +684,11 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
             if generation != b.review_generation { return }
             let pending = b.review_pass.take()
             let .Some(rp) = move pending else { return }
+            if rp.is_finished() {
+                b.harvested_notice = ""
+                b.review_pass = .Some(move rp)
+                return
+            }
             // Each ply is indivisible. Leave half the slice for the next
             // position and always yield after three, even without a clock.
             for _ in 0..3 {
@@ -666,6 +702,9 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
                 let moments = rp.moments()
                 b.review_pass = .Some(move rp)
                 b.harvest_review_drills(moments)
+                if !b.harvested_notice.is_empty() {
+                    cmds.after(std.time.millis(3500), .ReviewTick { generation })
+                }
             }
             return
         }
@@ -690,6 +729,7 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
                 b.hint_nudged = false
                 b.retry_hidden = false
             } else {
+                if b.threat.is_active() { b.dismiss_threat() }
                 if b.drill_session.is_some() { b.record_active_drill(.Missed) }
                 b.game = move prior_game
                 b.game.open_panel(.Closed)
@@ -710,6 +750,7 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
                 b.blunder = .Some(move warn)
                 b.advice = .None
                 b.hint_nudged = false
+                b.threat = .Inactive
                 blunder_caught = true
             }
         }
@@ -722,6 +763,7 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
         b.clear_marks()
         if !(msg is .Think { .. }) { b.clear_premove() }
         b.advice = .None
+        b.threat = .Inactive
         b.hint_nudged = false
         b.hint_search = .None
         b.hint_generation += 1
@@ -733,6 +775,9 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
         b.story_index = .None
         b.solved_base = .None
         b.solved_line = []
+    }
+    if b.game.panel != .Closed || b.game.position.ply != previous_ply || retry_accepted {
+        if b.threat.is_active() { b.dismiss_threat() }
     }
     if b.review.is_none() {
         if b.game.position.outcome == .Playing {
@@ -770,7 +815,7 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
         if b.review_pass.is_some() { b.stop_review_pass() }
     } else if b.review_pass.is_none() {
         let src = b.source().position
-        if (b.review.is_some() && src.ply >= 1) || (b.review.is_none() && src.outcome != .Playing && src.ply >= 4) {
+        if src.ply >= 1 && (b.review.is_some() || src.outcome != .Playing) {
             b.start_review_pass(mut cmds)
         }
     }

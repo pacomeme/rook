@@ -242,3 +242,88 @@ test "gentle blunder guard prompt appears once after a blundered loss against Ro
     assert !clean.guard_prompt
     assert !clean.display.blunder_prompted
 }
+
+test "threat lens toggles via T, animates null-move preview, dismisses cleanly, and renders at min and full width" {
+    let none = ui.ImageId.none()
+    let cmds = ui.Cmds.new<Msg>()
+    // 1. Tactical threat (Scholar's mate: 1. e4 e5 2. Qh5 Nc6 3. Bc4, Black to move).
+    let board = bot_board(true)
+    board.images.pieces = Vec.filled(36, (none, none))
+    assert board.load_document("1. e4 e5 2. Qh5 Nc6 3. Bc4 *", false)
+    let ply_before = board.game.position.ply
+    let rec_before = board.game.record()
+    board.update(.Tool { tool: .Threat }, mut cmds, 0)
+    assert board.threat is .Found { .. }
+
+    // Render at both MIN_WIDTH and WIDTH.
+    for w in [MIN_WIDTH, WIDTH] {
+        let h: f32 = if w == MIN_WIDTH { MIN_HEIGHT } else { HEIGHT }
+        let scene = ui.Scene.open<Msg>(CAPACITY, w, h + title_height())
+        let window = ui.Window.headless(.Dark)
+        let _ = scene.step_outline(board, mut window, ui.OutlineText {})
+    }
+
+    // Preview animates from null-move board and restores cleanly on step completion.
+    board.update(.Tool { tool: .PreviewLine }, mut cmds, 0)
+    assert board.preview_layout.is_some()
+    assert board.game.position.ply == ply_before
+    for _ in 0..8 {
+        let next_step: Option<Msg> = .None
+        while cmds.pop() is .Some(eff) {
+            if eff is .After { msg: .PreviewStep { .. }, .. } {
+                let .After { msg, .. } = eff else { assert false; return }
+                next_step = .Some(msg)
+            }
+        }
+        let .Some(step_msg) = next_step else { break }
+        board.update(step_msg, mut cmds, 0)
+    }
+    assert board.preview_layout.is_none()
+    assert board.game.record() == rec_before
+
+    // Pressing Threat again toggles it off.
+    board.update(.Tool { tool: .Threat }, mut cmds, 0)
+    assert !board.threat.is_active()
+
+    // The secondary action borrows the hint strip and returns to the same nudge.
+    let quiet = bot_board(true)
+    quiet.images.pieces = Vec.filled(36, (none, none))
+    assert quiet.load_document("1. e4 e5 2. Nf3 Nc6 *", false)
+    quiet.update(.Tool { tool: .Hint }, mut cmds, 0)
+    assert quiet.hint_nudged && quiet.advice.is_some()
+    let scene = ui.Scene.open<Msg>(CAPACITY, WIDTH, HEIGHT + title_height())
+    let window = ui.Window.headless(.Dark)
+    press_control(mut scene, mut window, mut quiet, 393.0, 600.0)
+    assert quiet.threat is .NoneFound
+    scene.input(mut quiet, .Key { key: .Escape })
+    assert !quiet.threat.is_active()
+    assert quiet.hint_nudged && quiet.advice.is_some()
+
+    scene.input(mut quiet, .Key { key: .Char { ch: 't' } })
+    assert quiet.threat.is_active()
+    scene.input(mut quiet, .Key { key: .Char { ch: 'm' } })
+    assert quiet.game.panel == .More && !quiet.threat.is_active()
+    scene.input(mut quiet, .Key { key: .Escape })
+    quiet.update(.Tool { tool: .Review }, mut cmds, 0)
+    assert quiet.review.is_some()
+    scene.input(mut quiet, .Key { key: .Char { ch: 't' } })
+    assert quiet.threat.is_active()
+    press_control(mut scene, mut window, mut quiet, 252.0, 468.0)
+    press_control(mut scene, mut window, mut quiet, 252.0, 324.0)
+    assert quiet.game.position.ply == 5 && !quiet.threat.is_active()
+
+    // Game Arc uses the result strip at both widths.
+    let finished = bot_board(true)
+    finished.images.pieces = Vec.filled(36, (none, none))
+    assert finished.load_document("1. f3 e5 2. g4 Qh4# 0-1", false)
+    let rev = GameReview.start(finished.game.position, .None)
+    let _ = rev.advance(10, 2000)
+    assert rev.is_finished() && !rev.arc().is_empty()
+    finished.review_pass = .Some(move rev)
+    for w in [MIN_WIDTH, WIDTH] {
+        let h: f32 = if w == MIN_WIDTH { MIN_HEIGHT } else { HEIGHT }
+        let s = ui.Scene.open<Msg>(CAPACITY, w, h + title_height())
+        let win = ui.Window.headless(.Dark)
+        let _ = s.step_outline(finished, mut win, ui.OutlineText {})
+    }
+}
