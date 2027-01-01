@@ -45,6 +45,11 @@ priv fn history_view(mut v: ui.View<Msg>, board: Board, images: Pieces) {
         }
         v.stack("rows", at(x, y)) { mut v =>
             label(mut v, "heading", 12.0, 14.0, title, text_style(mut v, 16.0, ui.FACE_SEMIBOLD, LABEL))
+            if !board.drills.is_empty() {
+                let (_, due, _) = drill_counts(board.drills, board.clock_sec)
+                let lbl = if due > 0 { "Drills ($due)" } else { "Drills" }
+                study_button(mut v, "open-drills", 132.0, 8.0, 96.0, lbl, .Drills, 0, due > 0, "Open mistake notebook")
+            }
             if start > 0 {
                 study_button(mut v, "previous", 236.0, 8.0, 32.0, "←", .Focus { index: start - 1 }, 0, false, "Newer games")
             }

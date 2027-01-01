@@ -518,6 +518,7 @@ priv fn keys(mut v: ui.View<Msg>, grid: Grid) {
     v.key(.Char { ch: 'p' }, ui.Mods { shift: true }, .Tool { tool: .Practice })
     v.key(.Char { ch: 'r' }, ui.Mods {}, .Tool { tool: .Moves })
     v.key(.Char { ch: 'g' }, ui.Mods {}, .Tool { tool: .History })
+    v.key(.Char { ch: 'd' }, ui.Mods {}, .Tool { tool: .Drills })
     v.key(.Char { ch: '?' }, ui.Mods {}, .Tool { tool: .Shortcuts })
     v.key(.Char { ch: '?' }, ui.Mods { shift: true }, .Tool { tool: .Shortcuts })
     v.key(.Char { ch: '/' }, ui.Mods { shift: true }, .Tool { tool: .Shortcuts })

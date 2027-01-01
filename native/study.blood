@@ -3,7 +3,7 @@ namespace rook
 // The board owns one live game. A study borrows its position and keeps the
 // original game intact until Return, including any draw offer and the opponent.
 @derive(Copy, Eq)
-enum Shelf { Closed, Moves, History, Tools, Shortcuts }
+enum Shelf { Closed, Moves, History, Tools, Shortcuts, Drills }
 
 @derive(Copy, Eq)
 enum Tool {
@@ -40,6 +40,12 @@ enum Tool {
     DismissGuard
     JumpMoment { index: u64 }
     Shortcuts
+    Drills
+    PracticeDrills
+    StartDrill { id: u64 }
+    RemoveDrill { id: u64 }
+    NextDrill
+    SaveDrill
 }
 
 const QUICK: [Tool; 3] = [.Moves, .History, .Tools]
@@ -75,7 +81,11 @@ fn Tool.caption(tool: Tool) -> str {
         .EnableGuard => "Turn on Blunder guard"
         .DismissGuard => "Not now"
         .Shortcuts => "Keyboard shortcuts"
-        .Seek { .. } | .Open { .. } | .Focus { .. } | .Quick { .. } | .JumpMoment { .. } => ""
+        .Drills => "Mistake notebook"
+        .PracticeDrills => "Practice mistakes"
+        .NextDrill => "Next drill"
+        .SaveDrill => "Save drill"
+        .Seek { .. } | .Open { .. } | .Focus { .. } | .Quick { .. } | .JumpMoment { .. } | .StartDrill { .. } | .RemoveDrill { .. } => ""
     }
 }
 
@@ -145,6 +155,7 @@ fn Board.leave_review(mut b: Board) {
     b.frame_generation += 1
     b.clear_marks()
     b.clear_premove()
+    b.drill_session = .None
     b.rotated = b.review_rotated
     b.variation = .None
     b.game = move game
@@ -173,7 +184,8 @@ fn Board.study_count(b: Board) -> u64 {
     match b.shelf {
         .Moves => b.line().position.ply + 1
         .History => b.recent.len()
-        .Tools => STUDY_TOOLS.len() + 1
+        .Tools => STUDY_TOOLS.len() + 2
+        .Drills => b.drills.len()
         .Shortcuts => 0
         .Closed => 0
     }
@@ -235,7 +247,7 @@ fn Board.study_key(b: Board, action: Action) -> Option<Tool> {
         return .Some(.PreviewLine)
     }
     if (b.advice.is_some() || b.hint_search.is_some() || b.retry_feedback.is_some() || b.blunder.is_some()) && action == .Cancel && b.game.panel == .Closed {
-        return .Some(.Dismiss)
+        return .Some(if b.drill_session.is_some() { .Return } else { .Dismiss })
     }
     if b.guard_prompt && action == .Cancel && b.game.panel == .Closed && b.review.is_none() {
         return .Some(.DismissGuard)
@@ -275,7 +287,8 @@ fn Board.study_key(b: Board, action: Action) -> Option<Tool> {
         return .Some(match b.shelf {
             .Moves => if i == 0 && b.variation.is_some() { .MainLine } else { .Seek { ply: i } }
             .History => .Open { index: i }
-            .Tools => if i < STUDY_TOOLS.len() { STUDY_TOOLS[i] } else { .Shortcuts }
+            .Tools => if i < STUDY_TOOLS.len() { STUDY_TOOLS[i] } else if i == STUDY_TOOLS.len() { .Drills } else { .Shortcuts }
+            .Drills => if i < b.drills.len() { .StartDrill { id: b.drills[i].id } } else { .Dismiss }
             .Shortcuts | .Closed => .Dismiss
         })
     }
@@ -304,8 +317,21 @@ fn Board.study(mut b: Board, tool: Tool) {
         }
         .History => b.show_shelf(.History, 0)
         .Tools => b.show_shelf(.Tools, 0)
+        .Drills => if b.shelf == .Drills { b.dismiss() } else { b.show_shelf(.Drills, 0) }
+        .PracticeDrills => b.start_drill_session(.None)
+        .StartDrill { id } => b.start_drill_session(.Some(id))
+        .RemoveDrill { id } => {
+            if remove_drill(mut b.drills, id) {
+                b.drills_dirty = true
+                if b.tool_cursor >= b.drills.len() && b.tool_cursor > 0 {
+                    b.tool_cursor = b.drills.len() - 1
+                }
+            }
+        }
+        .NextDrill => b.advance_drill()
+        .SaveDrill => b.save_current_moment_drill()
         .Shortcuts => if b.shelf == .Shortcuts { b.dismiss() } else { b.show_shelf(.Shortcuts, 0) }
-        .Dismiss => b.dismiss()
+        .Dismiss => if b.drill_session.is_some() { b.leave_review() } else { b.dismiss() }
         .EnableGuard => {
             b.guard_prompt = false
             b.display.blunder_guard = true
@@ -343,6 +369,12 @@ fn Board.study(mut b: Board, tool: Tool) {
             if b.game.position.outcome != .Playing {
                 b.dismiss()
                 b.notice = "Step back to a playable position."
+                return
+            }
+            if b.drill_session.is_some() {
+                b.drill_session = .None
+                b.dismiss()
+                if b.game.practice() { b.rotated = false }
                 return
             }
             if b.review.is_none() { b.seek_review(b.game.position.ply) }
@@ -458,6 +490,19 @@ fn Board.study(mut b: Board, tool: Tool) {
         }
         .RevealIdea => {
             b.stop_preview()
+            if b.drill_session.is_some() {
+                b.record_active_drill(.Revealed)
+                let pending = b.retry_moment.take()
+                if move pending is .Some(rm) {
+                    b.analyzing = true
+                    b.advice = .Some(move rm)
+                }
+                b.retry_feedback = .None
+                b.retry_attempt = .None
+                b.retry_hidden = false
+                b.hint_nudged = false
+                return
+            }
             let saved_idx = b.story_index
             let pending = b.retry_moment.take()
             if move pending is .Some(rm) {

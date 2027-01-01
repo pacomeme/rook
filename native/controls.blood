@@ -160,6 +160,8 @@ priv fn result_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
     }
     let detail = if !b.notice.is_empty() && !b.guard_prompt {
         b.notice.clone()
+    } else if !b.harvested_notice.is_empty() && !b.guard_prompt {
+        b.harvested_notice.clone()
     } else if p.opening_info() is .Some(info) {
         fit_eco_line(mut v, info, ui.Font.sized(if compact { 11.0 } else { 13.0 }, ui.FACE_MEDIUM), detail_w)
     } else if p.ply > 0 { "Last move  ${p.notation()}" } else { "Starting position" }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createEngine } from '../site/engine.mjs';
-import { createHistory, createStudy } from '../site/study.mjs';
+import { createHistory, createStudy, createDrills } from '../site/study.mjs';
 
 const bytes = readFileSync('build/rook.wasm');
 const mate = '1. f3 e5 2. g4 Qh4# 0-1';
@@ -362,4 +362,58 @@ test('practice as Black can be reviewed and discarded without changing the saved
   assert.equal(game.record(), original);
   assert.equal(game.state().over, true);
   assert.deepEqual(history.entries().map(entry => entry.record), [original]);
+});
+
+test('mistake notebook harvests human blunders, schedules spaced repetition, and restores live play', async t => {
+  const store = storage(t);
+  const { game, study } = await tab(t);
+  const drills = createDrills(game);
+
+  // Import Fool's Mate and run review to harvest White's 2. g4 blunder.
+  assert.ok(game.importPgn(mate));
+  const gameRecord = game.record();
+  const gameMoves = game.state().moves;
+  assert.ok(game.reviewStart());
+  let steps = 0;
+  while (game.reviewStep(1, 8000) === 1 && steps < 20) steps++;
+  const data = game.reviewData();
+  assert.equal(data.finished, true);
+
+  const added = drills.harvest(gameRecord, gameMoves, data.moments, 'white', 10000);
+  assert.ok(added >= 1);
+  assert.equal(drills.counts(10000).total, added);
+  assert.equal(drills.counts(10000).due, added);
+  const first = drills.practiceQueue(10000, true)[0];
+  assert.equal(first.side, 'white');
+  assert.equal(first.playedSan, 'g4');
+  assert.match(drills.promptDetail(first), /^You played g4 here\./);
+  assert.ok(drills.topMotifs(3).length >= 1);
+
+  // Practice the drill via study.enterDrill without losing an active game.
+  assert.ok(game.importPgn('1. e4 e5 *'));
+  const liveRecord = game.record();
+  assert.ok(study.enterDrill(first.fen));
+  const wrong = game.checkRetry({ from: 54, to: 38 }, first);
+  assert.equal(wrong.accepted, false);
+  const solved = game.checkRetry({ from: first.from, to: first.to, promotion: first.promotion }, first);
+  assert.equal(solved.accepted, true);
+  const res = drills.record(first.id, true, 10000);
+  assert.equal(res.box, 1);
+  assert.equal(res.interval, '1 day');
+  assert.equal(drills.counts(10000).due, added - 1);
+  assert.equal(drills.counts(10000 + 86400).due, added);
+  assert.ok(study.leave());
+  assert.equal(game.record(), liveRecord);
+
+  // Persistence survives reload and ignores corrupt entries.
+  const raw = JSON.parse(store.getItem('rook.drills.v1'));
+  raw.push({ id: 'corrupt', fen: 'bad' });
+  store.setItem('rook.drills.v1', JSON.stringify(raw));
+  const reloaded = createDrills(game);
+  assert.equal(reloaded.entries().length, added);
+  assert.equal(reloaded.entries()[0].box, 1);
+
+  // Removing a drill persists cleanly.
+  assert.ok(reloaded.remove(first.id));
+  assert.equal(reloaded.entries().length, added - 1);
 });

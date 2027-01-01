@@ -130,6 +130,9 @@ fn Board.load_save(mut b: Board, move slot: SaveSlot) needs { std.sys.Fs } {
     b.display = slot.load_display()
     b.game.adaptive = b.display.adaptive
     b.update.prefs = slot.load_update()
+    let (drills, partial_drills) = slot.read_drills()
+    b.drills = move drills
+    b.partial_drills = partial_drills
     b.pending_resume = slot.load()
     b.game.resume_available = b.can_continue()
     b.save_slot = .Some(move slot)
@@ -142,6 +145,8 @@ priv fn SaveSlot.active_path(slot: SaveSlot) -> str {
 // A zero bookmark means the player explicitly started a new board. Keep the
 // previous game in history without resurrecting it on the next launch.
 fn Board.resume_latest(mut b: Board) needs { std.sys.Fs, std.sys.Clock } {
+    let instant = std.sys.Clock.wall()
+    b.clock_sec = std.num.max(instant.ns, 0).to_u64() / 1_000_000_000
     let .Some(slot) = b.save_slot else { return }
     let marker = std.sys.Fs.read_regular_bounded_nofollow(slot.active_path(), 8) catch {
         std.sys.IoError { .. } => std.bytes.Bytes.new()
@@ -240,16 +245,29 @@ priv fn SavedState.from_game(g: Game) -> SavedState {
 }
 
 fn Board.update_native(mut b: Board, raw: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Clock } {
+    let instant = std.sys.Clock.wall()
+    b.clock_sec = std.num.max(instant.ns, 0).to_u64() / 1_000_000_000
     let event = b.menu_message(raw)
     if event is .Tool { tool: .History } && b.save_slot is .Some(slot) {
         let (games, partial) = slot.read_recent()
         b.recent = move games
         b.partial_history = partial
     }
+    if event is .Tool { tool: .Drills } && b.save_slot is .Some(slot) && !b.drills_dirty {
+        let (drills, partial_drills) = slot.read_drills()
+        b.drills = move drills
+        b.partial_drills = partial_drills
+    }
     let reviewing = b.review.is_some()
     let before = SavedState.from_game(b.game)
     let display = b.display
     let msg = b.update_realtime(event, mut cmds)
+    if b.drills_dirty && b.save_slot is .Some(slot) {
+        b.drills_dirty = false
+        if !slot.store_drills(b.drills) {
+            b.notice = "Couldn’t save mistake notebook on this device."
+        }
+    }
     if display != b.display && b.save_slot is .Some(slot) {
         // Keep the choice for this session even if the device is read-only.
         slot.store_display(b.display) catch { std.sys.IoError { .. } => { b.notice = "Couldn’t save settings on this device." } }

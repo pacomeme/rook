@@ -292,6 +292,9 @@ export function createStrip(root, action, preview) {
     const moves = button('Moves', () => navigate('Moves'), 'next')
     const history = button('Game history', () => action('history'), 'next')
     history.setAttribute('aria-haspopup', 'dialog')
+    const drillsBtn = button(prefs.drillsDue ? `Mistake notebook (${prefs.drillsDue} due)` : 'Mistake notebook',
+      () => action('drills'), 'next')
+    drillsBtn.setAttribute('aria-haspopup', 'dialog')
     moves.dataset.link = 'Moves'
     moves.disabled = !prefs.moves.length
     items.append(moves)
@@ -303,7 +306,7 @@ export function createStrip(root, action, preview) {
     if (!game.over && !prefs.practice) items.append(button('Play Rook from here', () => action('practice')))
     if (prefs.study) items.append(button('Return to game', () => action('return')))
     history.classList.add('separate')
-    items.append(history, saveGame, openGame,
+    items.append(history, drillsBtn, saveGame, openGame,
       button('Export PGN', () => action('pgn')),
       button('Copy FEN', () => action('fen')), saveMessage)
   }

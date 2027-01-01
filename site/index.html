@@ -21,6 +21,11 @@
         </svg>
         Rook
       </h1>
+      <button id="drills-btn" class="tool" aria-haspopup="dialog" title="Mistake notebook (D)" aria-label="Mistake notebook" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11a3 3 0 0 1 3 3v13l-7-3-7 3V4Z"/></svg>
+        <span>Drills</span>
+        <span id="drills-badge" class="badge" hidden></span>
+      </button>
       <button id="games" class="tool" aria-haspopup="dialog" title="Game history" aria-label="Game history" disabled>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5v6h6M4 10a8.25 8.25 0 1 1 1.6 7M12 7v5l3 2"/></svg>
         <span>Games</span>
@@ -95,11 +100,14 @@
       <div class="rail" id="advice" hidden>
         <div role="status"><strong></strong><span></span></div>
         <button class="tool" id="prev-moment" data-action="prev-moment" aria-label="Previous key moment" title="Previous key moment" hidden>‹</button>
+        <button class="tool" id="save-drill" data-action="save-drill" title="Save to mistake notebook" hidden>Save</button>
         <button class="tool" id="preview-line" data-action="preview-line" hidden>Preview</button>
+        <button class="tool" id="practice-drill" data-action="practice" hidden>Play Rook</button>
         <button class="tool primary" id="show-move" data-action="reveal-hint" hidden>Show move</button>
         <button class="tool primary" id="play-hint" data-action="play-hint" hidden>Play move</button>
         <button class="tool primary" id="show-idea" data-action="reveal" hidden>Show idea</button>
         <button class="tool" id="next-moment" data-action="next-moment" hidden>Next ›</button>
+        <button class="tool primary" id="next-drill" data-action="next-drill" hidden>Next drill ›</button>
         <button class="tool primary" id="take-back" data-action="dismiss" hidden>Try again</button>
         <button class="tool" id="play-anyway" data-action="play-anyway" hidden>Play anyway</button>
         <button class="tool" data-action="return" aria-label="Return to game">Return</button>
@@ -179,6 +187,7 @@
       <dt>Step moves</dt><dd><kbd>←</kbd> / <kbd>→</kbd> · Scroll</dd>
       <dt>Start / End of line</dt><dd><kbd>↑</kbd> / <kbd>↓</kbd> · <kbd>Home</kbd> / <kbd>End</kbd></dd>
       <dt>Hint · Explore</dt><dd><kbd>H</kbd> · <kbd>A</kbd></dd>
+      <dt>Mistake notebook</dt><dd><kbd>D</kbd></dd>
       <dt>Flip · Undo</dt><dd><kbd>F</kbd> · <kbd>⌘Z</kbd> / <kbd>Ctrl+Z</kbd></dd>
       <dt>Play options · More</dt><dd><kbd>P</kbd> · <kbd>M</kbd></dd>
       <dt>Moves · Games · Settings</dt><dd><kbd>R</kbd> · <kbd>G</kbd> · <kbd>,</kbd></dd>
@@ -207,7 +216,19 @@
     <p id="library-note" role="status"></p>
     <div id="records"></div>
     <button class="tool" id="older" hidden>Show older games</button>
-    <button class="tool" id="library-import">Open game…</button>
+    <div class="dialog-actions">
+      <button class="tool" id="library-import">Open game…</button>
+      <button class="tool" id="library-drills" hidden>Mistake notebook</button>
+    </div>
+  </dialog>
+  <dialog id="drills" aria-labelledby="drills-title">
+    <form method="dialog"><button class="tool" aria-label="Close" autofocus>×</button></form>
+    <h2 id="drills-title">Mistake notebook</h2>
+    <p id="drills-summary">On this device · Spaced practice from your games</p>
+    <div id="drills-motifs" class="motif-chips" hidden></div>
+    <button class="tool primary" id="practice-drills" type="button" hidden>Practice due</button>
+    <p id="drills-note" role="status"></p>
+    <div id="drill-list"></div>
   </dialog>
   <dialog id="copy-position" aria-labelledby="copy-title">
     <form method="dialog"><button class="tool" aria-label="Close">×</button></form>

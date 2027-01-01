@@ -97,6 +97,13 @@ struct Board {
     recent: Vec<Recent> = []
     partial_history: bool = false
     history_window: bool = false
+    drills: Vec<Drill> = []
+    partial_drills: bool = false
+    drills_dirty: bool = false
+    drill_session: Option<DrillSession> = .None
+    harvest_pending: bool = false
+    harvested_notice: str = ""
+    clock_sec: u64 = 0
     game_id: u64 = 0
     revision: str = ""
     dirty_document: bool = false
@@ -654,8 +661,12 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
             }
             if !rp.is_finished() {
                 cmds.after(std.time.millis(1), .ReviewTick { generation: b.review_generation })
+                b.review_pass = .Some(move rp)
+            } else {
+                let moments = rp.moments()
+                b.review_pass = .Some(move rp)
+                b.harvest_review_drills(moments)
             }
-            b.review_pass = .Some(move rp)
             return
         }
     }
@@ -671,6 +682,7 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
                 b.solved_base = .Some(prior_game.position.layout.clone())
                 b.solved_line = move line
                 if b.story_index is .Some(idx) && idx < 4 { b.story_solved[idx] = true }
+                if b.drill_session.is_some() { b.record_active_drill(.Solved) }
                 b.retry_feedback = .Some(move outcome)
                 b.retry_attempt = .None
                 b.retry_moment = .None
@@ -678,6 +690,7 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
                 b.hint_nudged = false
                 b.retry_hidden = false
             } else {
+                if b.drill_session.is_some() { b.record_active_drill(.Missed) }
                 b.game = move prior_game
                 b.game.open_panel(.Closed)
                 b.game.glide = .None
@@ -704,7 +717,8 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
     if b.game.position.ply != previous_ply && !retry_accepted && !blunder_caught &&
         !(msg is .Tool { tool: .Analyze }) && !(msg is .Tool { tool: .JumpMoment { .. } }) &&
         !(msg is .Tool { tool: .PrevMoment }) && !(msg is .Tool { tool: .NextMoment }) &&
-        !(msg is .Tool { tool: .RevealIdea }) {
+        !(msg is .Tool { tool: .RevealIdea }) && !(msg is .Tool { tool: .PracticeDrills }) &&
+        !(msg is .Tool { tool: .StartDrill { .. } }) && !(msg is .Tool { tool: .NextDrill }) {
         b.clear_marks()
         if !(msg is .Think { .. }) { b.clear_premove() }
         b.advice = .None
@@ -724,11 +738,17 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
         if b.game.position.outcome == .Playing {
             b.insight = .None
             b.guard_prompt = false
+            b.harvest_pending = false
+            b.harvested_notice = ""
         } else if msg is .Tool { tool: .Open { .. } } {
             b.insight = b.game.position.turning_point()
             b.guard_prompt = false
+            b.harvest_pending = false
+            b.harvested_notice = ""
         } else if was_playing {
             b.insight = b.game.position.turning_point()
+            b.harvest_pending = b.game.mode == .Computer && b.game.position.ply >= 4
+            b.harvested_notice = ""
             if b.game.mode == .Computer && b.game.level == .Adaptive {
                 let outcome: AdaptiveOutcome = match b.game.position.outcome {
                     .Won { side, .. } => if side == b.game.human { .HumanWin } else { .RookWin }
@@ -760,7 +780,7 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
     if b.game.position.ply == previous_ply + 1 {
         if promoting { b.game.glide = .Some(now) }
         if b.game.glide.is_some() { b.prior = .Some(move layout) }
-        if b.review.is_some() && !(msg is .Tool { .. }) { b.variation = .Some(b.game.clone()) }
+        if b.review.is_some() && b.drill_session.is_none() && !(msg is .Tool { .. }) { b.variation = .Some(b.game.clone()) }
     }
     if b.game.position.ply != previous_ply && b.game.position.ply > 0 {
         b.pending_resume = .None

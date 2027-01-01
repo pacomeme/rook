@@ -246,6 +246,22 @@ function createGame(wasm) {
       return Boolean(wasm.rook_undo(game()))
     },
 
+    positionAt(record, ply) {
+      const probe = createGame(wasm)
+      try {
+        if (!probe.loadRecord(record) || !probe.seek(ply)) return null
+        const s = probe.state()
+        return {
+          fen: probe.fen(),
+          board: s.cells.map(piece => piece || '.').join(''),
+          turn: s.turn,
+          over: s.over,
+        }
+      } finally {
+        probe.dispose()
+      }
+    },
+
     dispose() {
       if (handle === null) return
       wasm.rook_dispose(handle)
