@@ -17,3 +17,30 @@ test "draw and hit edges agree at minimum, default and fractional cell sizes" {
         assert grid.hit(Point { x: grid.x, y: grid.y + grid.side }).is_none()
     }
 }
+
+test "studio layout stays inactive below 780pt and fits non-overlapping board and folio above" {
+    let narrow = Grid.fit_studio(576.0, 672.0, 2.0)
+    let focus = Grid.fit(576.0, 672.0, 2.0)
+    assert !narrow.active
+    assert narrow.grid.x == focus.x && narrow.grid.y == focus.y && narrow.grid.side == focus.side
+
+    let below = Grid.fit_studio(779.0, 700.0, 2.0)
+    assert !below.active
+
+    for size in [(780.0f64, 672.0f64), (803.0, 735.0), (960.0, 700.0), (1100.0, 760.0)] {
+        let w = size.0
+        let h = size.1
+        let s = Grid.fit_studio(w, h, 2.0)
+        assert s.active
+        assert s.folio_w >= 288.0 && s.folio_w <= 320.0
+        assert s.grid.x >= 16.0 - 0.5
+        assert s.grid.y >= 12.0 - 0.5
+        assert s.folio_x >= s.grid.x + s.grid.side + 15.5
+        assert s.folio_x + s.folio_w <= w - 15.5
+        assert s.grid.y + s.grid.side + STRIP <= h - 11.5
+        assert s.folio_y == s.grid.y
+        assert s.folio_h == s.grid.side + STRIP
+    }
+    assert Grid.fit_studio(960.0, 700.0, 2.0).folio_w == 320.0
+    assert Grid.fit_studio(1100.0, 760.0, 2.0).folio_w == 320.0
+}

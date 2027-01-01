@@ -9,6 +9,7 @@ body {
   background: radial-gradient(ellipse 740px 640px at 18% 180px, #48271399, transparent 90%),
     radial-gradient(ellipse 640px 560px at 80% 340px, #28333988, transparent), #0f1012;
 }
+.site #folio, .site #studio-toggle { display: none !important; }
 .site { width: min(90%, 1104px); margin: auto; }
 .site:not(:has(#play:target)) {
   display: grid;
@@ -287,9 +288,8 @@ aside h2, #desktop h2 { margin: 0; font-size: 2.6rem; font-weight: 570; line-hei
   #play:target #history ol { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #history ol button { font-size: clamp(1rem, 1.5vw, 1.15rem); }
 }
-@container game-window (width < 430px) {
-  #play #shortcuts-btn span { display: none; }
-}
+#play :is(#shortcuts-btn, #palette-btn) span { display: none; }
+#play :is(header, footer) .tool { white-space: nowrap; }
 @media (display-mode: fullscreen) {
   body { display: grid; background: #0c0c0e; }
   .site, .site:not(:has(#play:target)) { width: auto; display: block; }

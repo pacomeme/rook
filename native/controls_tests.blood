@@ -327,3 +327,298 @@ test "threat lens toggles via T, animates null-move preview, dismisses cleanly, 
         let _ = s.step_outline(finished, mut win, ui.OutlineText {})
     }
 }
+
+test "thinking breath, style pip, due-drills indicator and sculpted advantage terrain render cleanly" {
+    let none = ui.ImageId.none()
+    let cmds = ui.Cmds.new<Msg>()
+    // 1. Living thinking breath + non-Balanced style pip
+    let b = bot_board(false)
+    b.images.pieces = Vec.filled(36, (none, none))
+    b.game.style = .Tactician
+    b.clock_sec = 20_000
+    let .Some(d_pos) = Position.from_fen("6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1") else { assert false; return }
+    let d_adv = Advice {
+        ply: 0, title: "Back-rank mate", detail: "Rd8# delivers mate.",
+        suggestion: Move { origin: Square(59), target: Square(3) }, kind: .MissedChance,
+        nudge: "Find mate.", line: [Move { origin: Square(59), target: Square(3) }],
+    }
+    let .Some(drill) = drill_from_moment(d_pos, Move { origin: Square(53), target: Square(45) }, d_adv, 1000) else {
+        assert false
+        return
+    }
+    assert upsert_drill(mut b.drills, move drill, 1000)
+    assert b.game.position.play(52, 36)
+    assert b.game.bot_turn()
+    let scene = ui.Scene.open<Msg>(CAPACITY, WIDTH, HEIGHT + title_height())
+    let window = ui.Window.headless(.Dark)
+    let _ = scene.step_outline(b, mut window, ui.OutlineText {})
+    assert scene.wants_frame()
+    for f in ui.lint_layout(scene, ui.LayoutLintConfig {}) {
+        assert f.rule != .CanvasOverflow && f.rule != .ContentOverflow && f.rule != .ClipSlice && f.rule != .SiblingOverlap
+    }
+
+    // Idle-frame leak guards: reduced motion, animate=false, glide in flight, menu open, or post-reply must stop pulsing.
+    let quiet_s = ui.Scene.open<Msg>(CAPACITY, WIDTH, HEIGHT + title_height())
+    let quiet_w = ui.Window.headless(.Dark)
+    b.reduced = true
+    let _ = quiet_s.step_outline(b, mut quiet_w, ui.OutlineText {})
+    assert !quiet_s.wants_frame()
+    b.reduced = false
+    b.display.animate = false
+    let noanim_s = ui.Scene.open<Msg>(CAPACITY, WIDTH, HEIGHT + title_height())
+    let _ = noanim_s.step_outline(b, mut quiet_w, ui.OutlineText {})
+    assert !noanim_s.wants_frame()
+    b.display.animate = true
+    b.game.glide = .Some(1.0)
+    let glide_s = ui.Scene.open<Msg>(CAPACITY, WIDTH, HEIGHT + title_height())
+    let _ = glide_s.step_outline(b, mut quiet_w, ui.OutlineText {})
+    assert !glide_s.wants_frame()
+    b.game.glide = .None
+    b.game.open_panel(.Options)
+    let menu_s = ui.Scene.open<Msg>(CAPACITY, WIDTH, HEIGHT + title_height())
+    let _ = menu_s.step_outline(b, mut quiet_w, ui.OutlineText {})
+    assert !menu_s.wants_frame()
+    b.game.open_panel(.Closed)
+    assert b.game.position.play(12, 28)
+    assert !b.game.bot_turn()
+    let idle_s = ui.Scene.open<Msg>(CAPACITY, WIDTH, HEIGHT + title_height())
+    let _ = idle_s.step_outline(b, mut quiet_w, ui.OutlineText {})
+    assert !idle_s.wants_frame()
+
+    // Due-drills dot keeps More clickable at both widths
+    b.game = Game.opening()
+    scene.invalidate()
+    press_control(mut scene, mut window, mut b, 530.0, 648.0)
+    assert b.game.panel == .More
+    press_control(mut scene, mut window, mut b, 530.0, 648.0)
+    assert b.game.panel == .Closed
+    let min_scene = ui.Scene.open<Msg>(CAPACITY, MIN_WIDTH, MIN_HEIGHT + title_height())
+    let min_win = ui.Window.headless(.Dark)
+    press_control(mut min_scene, mut min_win, mut b, 324.0, 424.0)
+    assert b.game.panel == .More
+
+    // 2. Sculpted advantage terrain + distinct moment pins in review
+    let rev_b = bot_board(true)
+    rev_b.images.pieces = Vec.filled(36, (none, none))
+    assert rev_b.load_document("1. f3 e5 2. g4 Qh4# 0-1", false)
+    rev_b.update(.Tool { tool: .Review }, mut cmds, 0)
+    let gen = rev_b.review_generation
+    for _ in 0..20 {
+        if rev_b.review_pass is .Some(rp) && rp.is_finished() { break }
+        rev_b.update(.ReviewTick { generation: gen }, mut cmds, 0)
+    }
+    assert rev_b.review_pass is .Some(rp) && rp.is_finished()
+    rev_b.story_solved[0] = true
+    for w in [MIN_WIDTH, WIDTH] {
+        let h: f32 = if w == MIN_WIDTH { MIN_HEIGHT } else { HEIGHT }
+        let s = ui.Scene.open<Msg>(CAPACITY, w, h + title_height())
+        let win = ui.Window.headless(.Dark)
+        let _ = s.step_outline(rev_b, mut win, ui.OutlineText {})
+        for f in ui.lint_layout(s, ui.LayoutLintConfig {}) {
+            assert f.rule != .CanvasOverflow
+            assert w != WIDTH || f.rule != .ContentOverflow
+            assert f.rule != .ClipSlice
+        }
+    }
+
+    // Long game (> 60 plies) downsamples cleanly without CanvasOverflow
+    let long_b = bot_board(true)
+    long_b.images.pieces = Vec.filled(36, (none, none))
+    for file in 0..8u64 {
+        let wp = 48 + file
+        let bp = 8 + file
+        assert long_b.game.position.play(wp, wp - 8)
+        assert long_b.game.position.play(bp, bp + 8)
+        assert long_b.game.position.play(wp - 8, wp - 16)
+        assert long_b.game.position.play(bp + 8, bp + 16)
+    }
+    assert long_b.game.position.play(56, 40)
+    assert long_b.game.position.play(0, 16)
+    for step in 0..7u64 {
+        assert long_b.game.position.play(40 + step, 41 + step)
+        assert long_b.game.position.play(16 + step, 17 + step)
+    }
+    assert long_b.game.position.play(47, 55)
+    assert long_b.game.position.play(23, 15)
+    for step in 0..7u64 {
+        assert long_b.game.position.play(55 - step, 54 - step)
+        assert long_b.game.position.play(15 - step, 14 - step)
+    }
+    assert long_b.game.position.play(48, 40)
+    assert long_b.game.position.play(8, 16)
+    for step in 0..3u64 {
+        assert long_b.game.position.play(40 + step, 41 + step)
+        assert long_b.game.position.play(16 + step, 17 + step)
+    }
+    assert long_b.game.position.ply >= 68
+    long_b.update(.Tool { tool: .Review }, mut cmds, 0)
+    let long_gen = long_b.review_generation
+    for _ in 0..40 {
+        if long_b.review_pass is .Some(rp) && rp.is_finished() { break }
+        long_b.update(.ReviewTick { generation: long_gen }, mut cmds, 0)
+    }
+    assert long_b.review_pass is .Some(rp) && rp.is_finished() && rp.win_series().len() >= 68
+    let long_s = ui.Scene.open<Msg>(CAPACITY, WIDTH, HEIGHT + title_height())
+    let long_win = ui.Window.headless(.Dark)
+    let _ = long_s.step_outline(long_b, mut long_win, ui.OutlineText {})
+    for f in ui.lint_layout(long_s, ui.LayoutLintConfig {}) {
+        assert f.rule != .CanvasOverflow && f.rule != .ClipSlice
+    }
+}
+
+test "terrain_ply_from_ratio clamps bounds and handles zero and non-finite inputs" {
+    assert terrain_ply_from_ratio(-0.5, 10) == 0
+    assert terrain_ply_from_ratio(0.0, 10) == 0
+    assert terrain_ply_from_ratio(0.5, 10) == 5
+    assert terrain_ply_from_ratio(1.0, 10) == 10
+    assert terrain_ply_from_ratio(1.8, 10) == 10
+    assert terrain_ply_from_ratio(0.5, 0) == 0
+    assert terrain_ply_from_ratio(std.f64.NAN, 10) == 0
+    assert terrain_ply_from_ratio(std.f64.INFINITY, 10) == 0
+}
+
+test "scoresheet_moment_kind maps 1-based plies to review moment glyphs" {
+    let m0 = Move { origin: Square(52), target: Square(36) }
+    let moments: [Advice; 4] = [
+        Advice { ply: 0, title: "Resourceful save", detail: "Ke2", suggestion: m0, kind: .ResourcefulSave },
+        Advice { ply: 2, title: "Allowed mate", detail: "g4", suggestion: m0, kind: .TurningPoint },
+        Advice { ply: 5, title: "Missed chance", detail: "Qh5", suggestion: m0, kind: .MissedChance },
+        Advice { ply: 7, title: "Tip", detail: "hint", suggestion: m0, kind: .Hint },
+    ]
+    assert scoresheet_moment_kind(moments, 0).is_none()
+    assert scoresheet_moment_kind(moments, 1) == .Some(.ResourcefulSave)
+    assert scoresheet_moment_kind(moments, 2).is_none()
+    assert scoresheet_moment_kind(moments, 3) == .Some(.TurningPoint)
+    assert scoresheet_moment_kind(moments, 6) == .Some(.MissedChance)
+    assert scoresheet_moment_kind(moments, 8).is_none()
+    assert scoresheet_moment_kind([], 1).is_none()
+}
+
+test "style emblems, captured trays, and studio editorial folio scrub and render cleanly" {
+    let none = ui.ImageId.none()
+    let cmds = ui.Cmds.new<Msg>()
+
+    // 1. Style pip colors are distinct and all 4 styles + captured trays render cleanly in Focus mode.
+    assert style_pip_color(.Balanced) == ACCENT
+    assert style_pip_color(.Tactician) == 0xFF9792
+    assert style_pip_color(.Positional) == 0x8ECAE6
+    assert style_pip_color(.Greedy) == 0xFFD166
+    for s in STYLES {
+        let b = bot_board(true)
+        b.images.pieces = Vec.filled(36, (none, none))
+        b.game.style = s
+        assert b.load_document("1. e4 e5 2. Qh5 a6 3. Qxe5+ *", false)
+        b.game.mode = .Computer
+        let sc = ui.Scene.open<Msg>(CAPACITY, WIDTH, HEIGHT + title_height())
+        let win = ui.Window.headless(.Dark)
+        let _ = sc.step_outline(b, mut win, ui.OutlineText {})
+        for f in ui.lint_layout(sc, ui.LayoutLintConfig {}) {
+            assert f.rule != .CanvasOverflow && f.rule != .ContentOverflow && f.rule != .ClipSlice && f.rule != .SiblingOverlap
+        }
+        b.game.open_panel(.Options)
+        sc.invalidate()
+        let _ = sc.step_outline(b, mut win, ui.OutlineText {})
+        for f in ui.lint_layout(sc, ui.LayoutLintConfig {}) {
+            assert f.rule != .CanvasOverflow && f.rule != .ContentOverflow && f.rule != .ClipSlice && f.rule != .SiblingOverlap
+        }
+    }
+
+    // 2. Studio posture: Match Story card, scoresheet micro-glyphs, docked wings, and terrain scrubbing.
+    let sb = bot_board(true)
+    sb.images.pieces = Vec.filled(36, (none, none))
+    assert sb.load_document("1. f3 e5 2. g4 Qh4# 0-1", false)
+    let rev = GameReview.start(sb.game.position, .None)
+    let _ = rev.advance(10, 2000)
+    assert rev.is_finished() && !rev.moments().is_empty()
+    sb.review_pass = .Some(move rev)
+
+    let sw: f32 = 960.0
+    let sh: f32 = 700.0
+    let s_scene = ui.Scene.open<Msg>(CAPACITY, sw, sh + title_height())
+    let s_win = ui.Window.headless(.Dark)
+    let _ = s_scene.step_outline(sb, mut s_win, ui.OutlineText {})
+    for f in ui.lint_layout(s_scene, ui.LayoutLintConfig {}) {
+        assert f.rule != .CanvasOverflow && f.rule != .ContentOverflow && f.rule != .ClipSlice && f.rule != .SiblingOverlap
+    }
+
+    // Single-click (Down -> redraw -> Up at same x) on terrain-plot lands on clicked ply without jumping.
+    let studio = Grid.fit_studio(sw.to_f64(), sh.to_f64(), 1.0)
+    let plot_x0 = (studio.folio_x + 24.0).to_f32()
+    let plot_w = (studio.folio_w - 48.0).to_f32()
+    // Header (60) + Match Story (88) + Terrain plot top (36) + mid-height (19) = 203
+    let plot_y = (studio.folio_y + 203.0).to_f32() + title_height()
+    s_scene.input(mut sb, .Down { x: plot_x0 + plot_w * 0.25, y: plot_y })
+    assert sb.review.is_some() && sb.game.position.ply == 1
+    let _ = s_scene.step_outline(sb, mut s_win, ui.OutlineText {})
+    s_scene.input(mut sb, .Up { x: plot_x0 + plot_w * 0.25, y: plot_y })
+    assert sb.game.position.ply == 1
+
+    // Drag scrub across terrain-plot inside folio (outcome == .Won -> Match Story card above terrain).
+    s_scene.input(mut sb, .Down { x: plot_x0 + plot_w * 0.25, y: plot_y })
+    assert sb.review.is_some() && sb.game.position.ply == 1
+    s_scene.input(mut sb, .Move { x: plot_x0 + plot_w * 0.75, y: plot_y })
+    assert sb.game.position.ply == 3
+    s_scene.input(mut sb, .Up { x: plot_x0 + plot_w * 0.75, y: plot_y })
+    assert sb.game.position.ply == 3
+
+    // Minimum Studio size (780x560) and 960x700 with finished game + Story card + due drill + review_pass + Adaptive.
+    sb.study(.Return)
+    sb.game.mode = .Computer
+    sb.game.level = .Adaptive
+    sb.display.adaptive = 620
+    sb.clock_sec = 20_000
+    let .Some(d_pos) = Position.from_fen("6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1") else { assert false; return }
+    let d_adv = Advice {
+        ply: 0, title: "Back-rank mate", detail: "Rd8# delivers mate.",
+        suggestion: Move { origin: Square(59), target: Square(3) }, kind: .MissedChance,
+        nudge: "Find mate.", line: [Move { origin: Square(59), target: Square(3) }],
+    }
+    let .Some(drill) = drill_from_moment(d_pos, Move { origin: Square(53), target: Square(45) }, d_adv, 1000) else {
+        assert false
+        return
+    }
+    assert upsert_drill(mut sb.drills, move drill, 1000)
+    for size in [(780.0f32, 560.0f32), (960.0, 700.0)] {
+        let min_s = ui.Scene.open<Msg>(CAPACITY, size.0, size.1 + title_height())
+        let min_w = ui.Window.headless(.Dark)
+        let _ = min_s.step_outline(sb, mut min_w, ui.OutlineText {})
+        for f in ui.lint_layout(min_s, ui.LayoutLintConfig {}) {
+            assert f.rule != .CanvasOverflow && f.rule != .ContentOverflow && f.rule != .ClipSlice && f.rule != .SiblingOverlap
+        }
+    }
+
+    // Heavy captured-piece trays (many captures on both sides + large material advantage) at narrow/mid/full widths.
+    let heavy = bot_board(true)
+    heavy.images.pieces = Vec.filled(36, (none, none))
+    let .Some(h_pos) = Position.from_fen("4k3/8/8/8/8/8/3Q4/3RK3 w - - 0 1") else { assert false; return }
+    heavy.game.position = move h_pos
+    assert heavy.game.position.play(51, 43)
+    heavy.game.mode = .Computer
+    heavy.game.level = .Adaptive
+    heavy.game.style = .Tactician
+    for w in [MIN_WIDTH, 460.0f32, 464.0f32, WIDTH] {
+        let h: f32 = w + STRIP.to_f32()
+        let hs = ui.Scene.open<Msg>(CAPACITY, w, h + title_height())
+        let hw = ui.Window.headless(.Dark)
+        let _ = hs.step_outline(heavy, mut hw, ui.OutlineText {})
+        for f in ui.lint_layout(hs, ui.LayoutLintConfig {}) {
+            assert f.rule != .CanvasOverflow && f.rule != .ContentOverflow && f.rule != .ClipSlice && f.rule != .SiblingOverlap
+        }
+    }
+
+    // Docked study panel (Moves) and docked opponent panel render cleanly in Studio mode.
+    sb.study(.Return)
+    sb.study(.Moves)
+    s_scene.invalidate()
+    let _ = s_scene.step_outline(sb, mut s_win, ui.OutlineText {})
+    for f in ui.lint_layout(s_scene, ui.LayoutLintConfig {}) {
+        assert f.rule != .CanvasOverflow && f.rule != .ContentOverflow && f.rule != .ClipSlice && f.rule != .SiblingOverlap
+    }
+    sb.game.open_panel(.Options)
+    s_scene.invalidate()
+    let _ = s_scene.step_outline(sb, mut s_win, ui.OutlineText {})
+    for f in ui.lint_layout(s_scene, ui.LayoutLintConfig {}) {
+        assert f.rule != .CanvasOverflow && f.rule != .ContentOverflow && f.rule != .ClipSlice && f.rule != .SiblingOverlap
+    }
+    let _ = cmds
+}

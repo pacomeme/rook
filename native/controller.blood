@@ -48,7 +48,7 @@ fn ThreatState.is_active(t: ThreatState) -> bool {
 @derive(Copy)
 enum Msg {
     Tool { tool: Tool }
-    Input { action: Action, point: Point, grid: Grid }
+    Input { action: Action, point: Point, grid: Grid, docked: bool = false, folio_w: f64 = 0.0 }
     Mark { action: MarkAction, point: Point, grid: Grid, color: MarkColor }
     Wheel { dy: f32, precise: bool }
     Choose { command: Command }
@@ -327,7 +327,7 @@ fn Board.menu_message(b: Board, msg: Msg) -> Msg {
     }
 }
 
-priv fn Board.can_think(b: Board) -> bool {
+fn Board.can_think(b: Board) -> bool {
     b.game.bot_turn() && b.game.panel == .Closed && b.game.glide.is_none()
 }
 
@@ -569,11 +569,17 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
             b.close_shelf()
             b.edit(control)
         }
-        .Input { action, point, grid } => {
+        .Input { action, point, grid, docked, folio_w } => {
             if was_previewing_threat { return }
-            if b.editor.is_some() { b.editor_input(action, grid, point) }
+            if b.editor.is_some() { b.editor_input(action, grid, point, docked, folio_w) }
             else if b.shelf != .Closed || b.quick.is_some() {
-                if action == .Down || action == .Cancel { b.dismiss() }
+                let detached_history = b.shelf == .History && b.history_window
+                if action == .Cancel || (action == .Down && (detached_history || !in_docked_folio(grid, point, docked, folio_w))) {
+                    b.dismiss()
+                }
+            } else if b.game.panel != .Closed && !(b.game.panel is .Promotion { .. }) &&
+                action == .Down && in_docked_folio(grid, point, docked, folio_w) {
+                // Keep docked panels open when clicking neutral padding inside the folio.
             } else if b.game.panel == .Closed && b.review.is_none() && b.game.bot_turn() {
                 if action == .Cancel && (!b.marks.is_empty() || b.mark_drag.is_some()) {
                     b.clear_marks()
@@ -585,6 +591,9 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
                 if b.game.panel == .Closed && action == .Cancel && (!b.marks.is_empty() || b.mark_drag.is_some()) {
                     b.clear_marks()
                     return
+                }
+                if b.game.panel == .Closed && action == .Down && b.threat.is_active() && grid.hit(point).is_some() {
+                    b.dismiss_threat()
                 }
                 b.game.input(action, grid, point, now, random_side)
             }
@@ -733,6 +742,7 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
                 if b.drill_session.is_some() { b.record_active_drill(.Missed) }
                 b.game = move prior_game
                 b.game.open_panel(.Closed)
+                b.game.gesture = .Idle
                 b.game.glide = .None
                 b.retry_feedback = .Some(move outcome)
                 b.retry_attempt = .Some(played_move)
@@ -746,6 +756,7 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
             if prior_game.position.check_blunder(played_move) is .Some(warn) {
                 b.game = move prior_game
                 b.game.open_panel(.Closed)
+                b.game.gesture = .Idle
                 b.game.glide = .None
                 b.blunder = .Some(move warn)
                 b.advice = .None

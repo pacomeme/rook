@@ -76,7 +76,97 @@ priv fn drop_piece(mut v: ui.View<Msg>, ply: u64, slot: u64, c: Point, size: f64
     }
 }
 
-fn army(mut v: ui.View<Msg>, b: Board, grid: Grid) {
+fn piece_lift_weight(kind: Kind) -> f64 {
+    match kind {
+        .Pawn => 0.72
+        .Knight => 1.75
+        .Rook | .Queen => 1.08
+        .Bishop | .King => 1.0
+    }
+}
+
+fn castle_rook_ease(t: f64) -> f64 {
+    let c = t.clamp(0.0, 1.0)
+    let r = 1.0 - c
+    1.0 - r * r
+}
+
+priv fn find_king_square(layout: Layout, side: Side) -> Option<Square> {
+    let target = Piece { side, kind: .King }
+    for i in 0..64 {
+        if layout.cells[i] == .Some(target) { return .Some(Square(i)) }
+    }
+    .None
+}
+
+fn check_ray_origins(layout: Layout) -> Vec<Square> {
+    let out: Vec<Square> = []
+    if !layout.checked(layout.turn) { return out }
+    let .Some(king_sq) = find_king_square(layout, layout.turn) else { return out }
+    let bb = layout.attackers(king_sq, layout.turn.other())
+    while bb != 0 {
+        let sq = bb.trailing_zeros()
+        bb &= bb - 1
+        if Square.check(sq) is .Some(s) { out.push(s) }
+    }
+    out
+}
+
+fn mating_net_mask(layout: Layout) -> u64 {
+    let .Some(king_sq) = find_king_square(layout, layout.turn) else { return 0u64 }
+    let k: u64 = king_sq
+    let kr = (k / 8).to_i64()
+    let kf = (k % 8).to_i64()
+    let opp = layout.turn.other()
+    // Remove the mated king when probing adjacent escape squares so x-ray
+    // sliders stay in the net, and ignore friendly-occupied squares.
+    let probe = layout.clone()
+    probe.cells[k] = .None
+    let mask: u64 = (1u64 << k) | layout.attackers(king_sq, opp)
+    for dr in -1i64..=1 {
+        for df in -1i64..=1 {
+            if dr == 0 && df == 0 { continue }
+            let r = kr + dr
+            let f = kf + df
+            if r < 0 || r >= 8 || f < 0 || f >= 8 { continue }
+            let sq = (r * 8 + f).to_u64()
+            if probe.cells[sq] is .Some(p) && p.side == layout.turn { continue }
+            if Square.check(sq) is .Some(adj) {
+                mask |= probe.attackers(adj, opp)
+            }
+        }
+    }
+    mask
+}
+
+fn mating_escape_mask(layout: Layout) -> u64 {
+    let .Some(king_sq) = find_king_square(layout, layout.turn) else { return 0u64 }
+    let k: u64 = king_sq
+    let kr = (k / 8).to_i64()
+    let kf = (k % 8).to_i64()
+    let opp = layout.turn.other()
+    // Remove the mated king when probing so slider rays through its square
+    // still mark opposite-side squares as blocked escapes.
+    let probe = layout.clone()
+    probe.cells[k] = .None
+    let mask: u64 = 0u64
+    for dr in -1i64..=1 {
+        for df in -1i64..=1 {
+            if dr == 0 && df == 0 { continue }
+            let r = kr + dr
+            let f = kf + df
+            if r < 0 || r >= 8 || f < 0 || f >= 8 { continue }
+            let sq = (r * 8 + f).to_u64()
+            if probe.cells[sq] is .Some(p) && p.side == layout.turn { continue }
+            if Square.check(sq) is .Some(adj) && probe.attacked(adj, opp) {
+                mask |= 1u64 << sq
+            }
+        }
+    }
+    mask
+}
+
+fn army(mut v: ui.View<Msg>, b: Board, grid: Grid, ghost_target: Option<u64> = .None) {
     let size = grid.side / 9.0
     let set = b.preview().set
     let previewing = b.preview_layout.is_some()
@@ -135,9 +225,9 @@ fn army(mut v: ui.View<Msg>, b: Board, grid: Grid) {
             lift = 4.0 * arc * (1.0 - arc)
             contact = ((t - 0.74) / 0.18).clamp(0.0, 1.0).min(((0.98 - t) / 0.06).max(0.0))
             if prior is .Some(before) {
-                // Let a jumping knight clear the intervening pieces without
-                // changing the landing time or the pointer's drag offset.
-                if before.cells[m.origin] is .Some(mover) && mover.kind == .Knight { lift *= 1.6 }
+                if before.cells[m.origin] is .Some(mover) {
+                    lift *= piece_lift_weight(mover.kind)
+                }
                 if before.capture(m.origin, m.target) {
                     // En passant removes the pawn on the moving pawn's original rank.
                     let i: u64 = if before.cells[m.target].is_some() { m.target } else { m.origin / 8 * 8 + m.target % 8 }
@@ -155,12 +245,46 @@ fn army(mut v: ui.View<Msg>, b: Board, grid: Grid) {
             }
         }
     }
+    let contact_shadow = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(INK, 0.16)),
+        corners: .Capsule,
+        shadow_blur: (size * 0.04).to_f32(),
+        shadow_alpha: 0.18
+    })
+    let contact_shadow_dim = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(INK, 0.11)),
+        corners: .Capsule,
+        shadow_blur: (size * 0.04).to_f32(),
+        shadow_alpha: 0.12
+    })
+    let mate_spotlight = !previewing && b.game.position.outcome is .Won { reason: .Mate, .. } &&
+        !(b.game.gesture is .Dragging { .. })
+    let net_mask: u64 = if mate_spotlight { mating_net_mask(layout) } else { 0u64 }
     for i in 0..64 {
         if lifted == .Some(i) || rook == .Some(i) { continue }
         if layout.cells[i] is .Some(piece) {
             let c = piece_center(grid, i)
+            if ghost_target == .Some(i) {
+                moving_piece(mut v, "piece$i", c, size, b.images.image(piece, size, set), 0.38)
+                continue
+            }
+            let in_net = !mate_spotlight || ((net_mask & (1u64 << i)) != 0)
+            v.stack("shadow$i", at(c.x - size * 0.27, c.y + size * 0.355)) { mut v =>
+                v.rect("shape", ui.Box {
+                    w: .Fixed { pt: (size * 0.54).to_f32() },
+                    h: .Fixed { pt: (size * 0.08).to_f32() },
+                    style: if in_net { contact_shadow } else { contact_shadow_dim }
+                })
+                v.decorative()
+            }
+            v.decorative()
             if !previewing && !b.reduced && b.display.animate && last is .Some(m) && m.target == i {
                 drop_piece(mut v, b.game.position.ply, grid.orient(i), c, size, b.images.image(piece, size, set), false)
+                continue
+            }
+            if !in_net {
+                let dim_alpha: f64 = if piece.side == .Black { 0.82 } else { 0.78 }
+                moving_piece(mut v, "piece$i", c, size, b.images.image(piece, size, set), dim_alpha)
                 continue
             }
             image(mut v, "piece$i", c.x - size / 2.0, c.y - size / 2.0, size, b.images.image(piece, size, set))
@@ -169,7 +293,7 @@ fn army(mut v: ui.View<Msg>, b: Board, grid: Grid) {
     if rook is .Some(target) {
         let origin = target / 8 * 8 + (if target % 8 == 5 { 7 } else { 0 })
         if layout.cells[target] is .Some(piece) {
-            moving_piece(mut v, "castle", travel(grid, origin, target, t), size, b.images.image(piece, size, set), 1.0)
+            moving_piece(mut v, "castle", travel(grid, origin, target, castle_rook_ease(t)), size, b.images.image(piece, size, set), 1.0)
         }
     }
     let .Some(square) = lifted else { return }
@@ -178,11 +302,20 @@ fn army(mut v: ui.View<Msg>, b: Board, grid: Grid) {
         moving_piece(mut v, "ghost", piece_center(grid, square), size, b.images.image(piece, size, set), 0.28)
     }
     if lift > 0.0 {
+        let shadow_w = size * (0.56 + 0.08 * lift)
+        let shadow_h = size * (0.10 + 0.03 * lift)
+        let sep = size * 0.022 * lift
+        let blur = size * (0.07 + 0.045 * lift)
+        let over = (lift - 1.0).max(0.0)
+        let bg_a = (0.075 * lift.min(1.15) / (1.0 + 0.18 * over)).clamp(0.0, 0.12)
+        let sh_a = (0.32 * lift.min(1.2) / (1.0 + 0.15 * over)).clamp(0.0, 0.42)
         let shadow = v.style(ui.Style {
-            bg: .Some(ui.Color.from_rgb(INK, (0.075 * lift).to_f32())), radius: (size * 0.07).to_f32(),
-            shadow_blur: (size * 0.09).to_f32(), shadow_alpha: (0.32 * lift).to_f32()
+            bg: .Some(ui.Color.from_rgb(INK, bg_a.to_f32())),
+            radius: (size * 0.07).to_f32(),
+            shadow_blur: blur.to_f32(),
+            shadow_alpha: sh_a.to_f32()
         })
-        block(mut v, "cast", center.x - size * 0.32, center.y + size * 0.32, size * 0.64, size * 0.13, shadow)
+        block(mut v, "cast", center.x - shadow_w * 0.5 + sep * 0.5, center.y + size * 0.32 + sep, shadow_w, shadow_h, shadow)
     }
     center.y -= size * (0.08 * lift - 0.01 * contact)
     if b.premove_drag.is_none() && drop is .Some(target) && lift > 0.0 {
@@ -381,7 +514,476 @@ priv fn update_banner(mut v: ui.View<Msg>, info: ReleaseInfo, grid: Grid) {
     }
 }
 
-priv fn paint(mut v: ui.View<Msg>, b: Board, grid: Grid) {
+priv fn coaching_ghost(mut v: ui.View<Msg>, b: Board, grid: Grid, m: Move, tint: u32, key: str, show_wash: bool = true) {
+    let .Some(base_piece) = b.game.position.layout.cells[m.origin] else { return }
+    let piece = if m.promotion is .Some(promo) {
+        Piece { side: base_piece.side, kind: promo.kind() }
+    } else {
+        base_piece
+    }
+    let occupied = b.game.position.layout.cells[m.target].is_some()
+    let size = grid.side / 9.0
+    let set = b.preview().set
+    let c = piece_center(grid, m.target)
+    if show_wash {
+        let sq_c = grid.center(m.target)
+        let pad = grid.side / 8.0 * 0.44
+        let wash = v.style(ui.Style {
+            bg: .Some(ui.Color.from_rgb(tint, if occupied { 0.12 } else { 0.14 })),
+            border: .Some(ui.Color.from_rgb(tint, 0.35)),
+            border_w: 1.0,
+            radius: 6.0
+        })
+        v.stack("${key}-wash", at(sq_c.x - pad, sq_c.y - pad)) { mut v =>
+            v.rect("shape", ui.Box { w: .Fixed { pt: (2.0 * pad).to_f32() }, h: .Fixed { pt: (2.0 * pad).to_f32() }, style: wash })
+            v.decorative()
+        }
+        v.decorative()
+    }
+    let box = at(c.x - size / 2.0, c.y - size / 2.0)
+    box.style = v.style(ui.Style { opacity: if occupied { 0.62f32 } else { 0.44f32 }, transition: .Snap })
+    v.stack(key, box) { mut v =>
+        v.image("icon", ui.Size.new(size.to_f32(), size.to_f32()), b.images.image(piece, size, set))
+        v.decorative()
+    }
+    v.decorative()
+}
+
+priv fn board_lighting(mut v: ui.View<Msg>, grid: Grid, set: ChessSet) {
+    let side = grid.side.to_f32()
+    if side <= 0.0 { return }
+    let (hi_rgb, hi_a, lo_rgb, lo_a): (u32, f32, u32, f32) = match set {
+        .Graphite => (0xFFFDF6, 0.048, 0x0D1114, 0.068)
+        .Atelier => (0xFFE6BA, 0.055, 0x1E1008, 0.075)
+        .Prism => (0xEDE4FF, 0.055, 0x0E0820, 0.075)
+    }
+    v.stack("board-lighting", at(grid.x, grid.y)) { mut v =>
+        v.canvas_static("wash", ui.Size.new(side, side)) { mut ctx =>
+            let half = side * 0.5
+            let tl = ui.Color.from_rgb(hi_rgb, hi_a)
+            let tm = ui.Color.from_rgb(hi_rgb, hi_a * 0.38)
+            let lm = ui.Color.from_rgb(hi_rgb, hi_a * 0.38)
+            let mid = ui.Color.from_rgb(hi_rgb, 0.0)
+            let tr = ui.Color.from_rgb(lo_rgb, lo_a * 0.10)
+            let bl = ui.Color.from_rgb(lo_rgb, lo_a * 0.10)
+            let rm = ui.Color.from_rgb(lo_rgb, lo_a * 0.44)
+            let bm = ui.Color.from_rgb(lo_rgb, lo_a * 0.44)
+            let br = ui.Color.from_rgb(lo_rgb, lo_a)
+            let p_c = ui.canvas.Pt.new(half, half)
+            let p_tl = ui.canvas.Pt.new(0.0, 0.0)
+            let p_tm = ui.canvas.Pt.new(half, 0.0)
+            let p_tr = ui.canvas.Pt.new(side, 0.0)
+            let p_rm = ui.canvas.Pt.new(side, half)
+            let p_br = ui.canvas.Pt.new(side, side)
+            let p_bm = ui.canvas.Pt.new(half, side)
+            let p_bl = ui.canvas.Pt.new(0.0, side)
+            let p_lm = ui.canvas.Pt.new(0.0, half)
+            ctx.tri(p_c, p_tl, p_tm, mid, tl, tm, 0)
+            ctx.tri(p_c, p_tm, p_tr, mid, tm, tr, 0)
+            ctx.tri(p_c, p_tr, p_rm, mid, tr, rm, 0)
+            ctx.tri(p_c, p_rm, p_br, mid, rm, br, 0)
+            ctx.tri(p_c, p_br, p_bm, mid, br, bm, 0)
+            ctx.tri(p_c, p_bm, p_bl, mid, bm, bl, 0)
+            ctx.tri(p_c, p_bl, p_lm, mid, bl, lm, 0)
+            ctx.tri(p_c, p_lm, p_tl, mid, lm, tl, 0)
+        }
+        v.decorative()
+    }
+    v.decorative()
+}
+
+priv fn paint_desk_glow(mut v: ui.View<Msg>, title_inset: f64, view_w: f64, view_h: f64, set: ChessSet) {
+    let w = view_w.to_f32()
+    let h = (view_h - title_inset).max(0.0).to_f32()
+    if w <= 0.0 || h <= 0.0 { return }
+    let (glow_rgb, glow_a): (u32, f32) = match set {
+        .Graphite => (0x6E7876, 0.075)
+        .Atelier => (0xB87840, 0.085)
+        .Prism => (0x6D4FC2, 0.095)
+    }
+    v.stack("desk-glow", at(0.0, title_inset)) { mut v =>
+        v.canvas_static("ambient", ui.Size.new(w, h)) { mut ctx =>
+            let cx = w * 0.46
+            let cy = h * 0.30
+            let rx = w * 0.56
+            let ry = h * 0.56
+            let core = ui.Color.from_rgb(glow_rgb, glow_a)
+            let edge = ui.Color.from_rgb(glow_rgb, 0.0)
+            let top_tint = ui.Color.from_rgb(glow_rgb, glow_a * 0.35)
+            // Soft top ambient wash + radial fan behind board and folio.
+            let p_tl = ui.canvas.Pt.new(0.0, 0.0)
+            let p_tr = ui.canvas.Pt.new(w, 0.0)
+            let p_ml = ui.canvas.Pt.new(0.0, h * 0.45)
+            let p_mr = ui.canvas.Pt.new(w, h * 0.45)
+            ctx.tri(p_tl, p_tr, p_mr, top_tint, top_tint, edge, 0)
+            ctx.tri(p_tl, p_mr, p_ml, top_tint, edge, edge, 0)
+            let center = ui.canvas.Pt.new(cx, cy)
+            let ring: [ui.canvas.Pt; 8] = [
+                ui.canvas.Pt.new(cx, cy - ry),
+                ui.canvas.Pt.new(cx + rx * 0.707, cy - ry * 0.707),
+                ui.canvas.Pt.new(cx + rx, cy),
+                ui.canvas.Pt.new(cx + rx * 0.707, cy + ry * 0.707),
+                ui.canvas.Pt.new(cx, cy + ry),
+                ui.canvas.Pt.new(cx - rx * 0.707, cy + ry * 0.707),
+                ui.canvas.Pt.new(cx - rx, cy),
+                ui.canvas.Pt.new(cx - rx * 0.707, cy - ry * 0.707),
+            ]
+            for i in 0..8 {
+                ctx.tri(center, ring[i], ring[(i + 1) % 8], core, edge, edge, 0)
+            }
+        }
+        v.decorative()
+    }
+    v.decorative()
+}
+
+priv fn paint_bezel(mut v: ui.View<Msg>, studio: StudioLayout, title_inset: f64, view_w: f64, view_h: f64, set: ChessSet) {
+    if studio.active {
+        paint_desk_glow(mut v, title_inset, view_w, view_h, set)
+    }
+    let grid = studio.grid
+    if grid.x <= 0.0 && grid.y <= title_inset { return }
+    let pad_x = grid.x.clamp(0.0, 6.0)
+    let pad_top = (grid.y - title_inset).max(0.0).clamp(0.0, 6.0)
+    let pad_bot = (view_h - (grid.y + grid.side + STRIP)).max(0.0).clamp(0.0, 6.0)
+    let r: f32 = if pad_x > 0.0 && (pad_top > 0.0 || pad_bot > 0.0) { 4.0 } else { 0.0 }
+    let bezel_w = (grid.side + 2.0 * pad_x).to_f32()
+    let bezel_h = (grid.side + STRIP + pad_top + pad_bot).to_f32()
+    let desk_shadow = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(set.palette().strip, 1.0)),
+        radius: r,
+        shadow_blur: 36.0,
+        shadow_dy: 12.0,
+        shadow_alpha: 0.28
+    })
+    v.stack("board-desk-shadow", at(grid.x - pad_x, grid.y - pad_top)) { mut v =>
+        v.rect("shadow", ui.Box { w: .Fixed { pt: bezel_w }, h: .Fixed { pt: bezel_h }, style: desk_shadow })
+        v.decorative()
+    }
+    v.decorative()
+    let bezel_style = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(set.palette().strip, 1.0)),
+        border: .Some(ui.Color.from_rgb(LABEL, 0.10)),
+        border_w: 1.0,
+        radius: r,
+        shadow_blur: 14.0,
+        shadow_dy: 4.0,
+        shadow_alpha: 0.45
+    })
+    v.stack("board-bezel", at(grid.x - pad_x, grid.y - pad_top)) { mut v =>
+        v.rect("frame", ui.Box { w: .Fixed { pt: bezel_w }, h: .Fixed { pt: bezel_h }, style: bezel_style })
+        v.decorative()
+    }
+    v.decorative()
+    if pad_top >= 1.0 {
+        let spec_inset = if r > 0.0 { 3.0 } else { 0.0 }
+        let spec_w = (grid.side + 2.0 * pad_x - 2.0 * spec_inset).max(0.0)
+        if spec_w > 0.0 {
+            let spec = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(LABEL, 0.18)) })
+            v.stack("board-specular", at(grid.x - pad_x + spec_inset, grid.y - pad_top + 1.0)) { mut v =>
+                v.rect("edge", ui.Box { w: .Fixed { pt: spec_w.to_f32() }, h: .Fixed { pt: 1.0 }, style: spec })
+                v.decorative()
+            }
+            v.decorative()
+        }
+    }
+    if pad_x >= 1.0 {
+        let rim_top = pad_top.min(1.0)
+        let rim_bot = pad_bot.min(1.0)
+        let rim = v.style(ui.Style {
+            border: .Some(ui.Color.from_rgb(LABEL, 0.10)),
+            border_w: 1.0
+        })
+        v.stack("board-rim", at(grid.x - 1.0, grid.y - rim_top)) { mut v =>
+            v.rect("edge", ui.Box {
+                w: .Fixed { pt: (grid.side + 2.0).to_f32() },
+                h: .Fixed { pt: (grid.side + rim_top + rim_bot).to_f32() },
+                style: rim
+            })
+            v.decorative()
+        }
+        v.decorative()
+    }
+}
+
+priv fn paint_threat_lens(mut v: ui.View<Msg>, grid: Grid, info: ThreatInfo) {
+    let side = grid.side.to_f32()
+    if side <= 0.0 { return }
+    let ink = ui.Color.from_rgb(INK, 0.16)
+    v.stack("threat-lens", at(grid.x, grid.y)) { mut v =>
+        v.canvas_static("veil", ui.Size.new(side, side)) { mut ctx =>
+            for screen in 0..64 {
+                let i = grid.orient(screen)
+                if i == info.threat.origin || i == info.threat.target ||
+                    info.focal[0] == .Some(Square(i)) || info.focal[1] == .Some(Square(i)) {
+                    continue
+                }
+                let col = screen % 8
+                let row = screen / 8
+                let x0 = grid.edge(col).to_f32()
+                let y0 = grid.edge(row).to_f32()
+                let x1 = grid.edge(col + 1).to_f32()
+                let y1 = grid.edge(row + 1).to_f32()
+                let tl = ui.canvas.Pt.new(x0, y0)
+                let tr = ui.canvas.Pt.new(x1, y0)
+                let br = ui.canvas.Pt.new(x1, y1)
+                let bl = ui.canvas.Pt.new(x0, y1)
+                ctx.tri_solid(tl, tr, br, ink, 0)
+                ctx.tri_solid(tl, br, bl, ink, 0)
+            }
+        }
+        v.decorative()
+    }
+    v.decorative()
+}
+
+priv fn paint_check_and_mate(mut v: ui.View<Msg>, layout: Layout, grid: Grid, show_mate_spotlight: bool) {
+    let cell = grid.side / 8.0
+    let side = grid.side.to_f32()
+    let cell_f = cell.to_f32()
+    if layout.checked(layout.turn) {
+        if find_king_square(layout, layout.turn) is .Some(king_sq) {
+            let kc = grid.center(king_sq)
+            let halo_r = cell * 0.44
+            let halo = v.style(ui.Style {
+                bg: .Some(ui.Color.from_rgb(0xFF9792, 0.18)),
+                border: .Some(ui.Color.from_rgb(0xFF9792, 0.44)),
+                border_w: 1.5,
+                radius: (cell * 0.14).to_f32()
+            })
+            v.stack("check-halo", at(kc.x - halo_r, kc.y - halo_r)) { mut v =>
+                v.rect("shape", ui.Box { w: .Fixed { pt: (2.0 * halo_r).to_f32() }, h: .Fixed { pt: (2.0 * halo_r).to_f32() }, style: halo })
+                v.decorative()
+            }
+            v.decorative()
+            let origins = check_ray_origins(layout)
+            if !origins.is_empty() {
+                let zx = (kc.x - grid.x).to_f32()
+                let zy = (kc.y - grid.y).to_f32()
+                v.stack("check-rays", at(grid.x, grid.y)) { mut v =>
+                    v.canvas_static("rays", ui.Size.new(side, side)) { mut ctx =>
+                        let glow = ui.canvas.StrokeStyle {
+                            width: cell_f * 0.105,
+                            ink: ui.Color.from_rgb(0xFF9792, 0.18),
+                            caps: ui.CAP_ROUND
+                        }
+                        let core = ui.canvas.StrokeStyle {
+                            width: cell_f * 0.044,
+                            ink: ui.Color.from_rgb(0xFF9792, 0.62),
+                            caps: ui.CAP_ROUND
+                        }
+                        for orig in origins {
+                            let oc = grid.center(orig)
+                            let ax = (oc.x - grid.x).to_f32()
+                            let ay = (oc.y - grid.y).to_f32()
+                            let sq_dx = ((orig % 8).to_i64() - (king_sq % 8).to_i64()).abs()
+                            let sq_dy = ((orig / 8).to_i64() - (king_sq / 8).to_i64()).abs()
+                            let is_knight = sq_dx * sq_dy == 2
+                            let ex = if (zx - ax).abs() > (zy - ay).abs() { zx } else { ax }
+                            let ey = if (zx - ax).abs() > (zy - ay).abs() { ay } else { zy }
+                            let s1x = if is_knight { ex - ax } else { zx - ax }
+                            let s1y = if is_knight { ey - ay } else { zy - ay }
+                            let l1 = (s1x * s1x + s1y * s1y).sqrt()
+                            let s2x = if is_knight { zx - ex } else { s1x }
+                            let s2y = if is_knight { zy - ey } else { s1y }
+                            let l2 = (s2x * s2x + s2y * s2y).sqrt()
+                            if l1 < 1.0 || l2 < 1.0 { continue }
+                            let u1 = s1x / l1
+                            let t1 = s1y / l1
+                            let u2 = s2x / l2
+                            let t2 = s2y / l2
+                            let start = ui.canvas.Pt.new(ax + u1 * cell_f * 0.24, ay + t1 * cell_f * 0.24)
+                            let tip = ui.canvas.Pt.new(zx - u2 * cell_f * 0.36, zy - t2 * cell_f * 0.36)
+                            let head_len = cell_f * 0.135
+                            let head_w = cell_f * 0.095
+                            let base = ui.canvas.Pt.new(tip.x - u2 * head_len, tip.y - t2 * head_len)
+                            if is_knight {
+                                let r = cell_f * 0.28
+                                let cin = ui.canvas.Pt.new(ex - u1 * r, ey - t1 * r)
+                                let cout = ui.canvas.Pt.new(ex + u2 * r, ey + t2 * r)
+                                let elbow = ui.canvas.Pt.new(ex, ey)
+                                ctx.line(start, cin, glow)
+                                ctx.quad_bezier(cin, elbow, cout, glow)
+                                ctx.line(cout, base, glow)
+                                ctx.line(start, cin, core)
+                                ctx.quad_bezier(cin, elbow, cout, core)
+                                ctx.line(cout, base, core)
+                            } else {
+                                ctx.line(start, base, glow)
+                                ctx.line(start, base, core)
+                            }
+                            ctx.tri_solid(
+                                tip,
+                                ui.canvas.Pt.new(base.x - t2 * head_w, base.y + u2 * head_w),
+                                ui.canvas.Pt.new(base.x + t2 * head_w, base.y - u2 * head_w),
+                                core.ink, 0
+                            )
+                        }
+                    }
+                    v.decorative()
+                }
+                v.decorative()
+            }
+        }
+    }
+    if show_mate_spotlight {
+        let esc = mating_escape_mask(layout)
+        if esc != 0u64 {
+            let esc_wash = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xFF9792, 0.11)), radius: 4.0 })
+            let inset = cell * 0.44
+            for i in 0..64 {
+                if (esc & (1u64 << i)) == 0 { continue }
+                let c = grid.center(i)
+                v.stack("mate-esc-wash$i", at(c.x - inset, c.y - inset)) { mut v =>
+                    v.rect("shape", ui.Box { w: .Fixed { pt: (2.0 * inset).to_f32() }, h: .Fixed { pt: (2.0 * inset).to_f32() }, style: esc_wash })
+                    v.decorative()
+                }
+                v.decorative()
+                v.stack("mate-esc$i", at(c.x - cell * 0.5, c.y - cell * 0.5)) { mut v =>
+                    v.canvas_static("ticks", ui.Size.new(cell_f, cell_f)) { mut ctx =>
+                        let pad: f32 = 4.0
+                        let arm = cell_f * 0.18
+                        let end = cell_f - pad
+                        let tick = ui.canvas.StrokeStyle { width: 1.6, ink: ui.Color.from_rgb(0xFF9792, 0.64), caps: ui.CAP_ROUND }
+                        ctx.line(ui.canvas.Pt.new(pad, pad), ui.canvas.Pt.new(pad + arm, pad), tick)
+                        ctx.line(ui.canvas.Pt.new(pad, pad), ui.canvas.Pt.new(pad, pad + arm), tick)
+                        ctx.line(ui.canvas.Pt.new(end - arm, pad), ui.canvas.Pt.new(end, pad), tick)
+                        ctx.line(ui.canvas.Pt.new(end, pad), ui.canvas.Pt.new(end, pad + arm), tick)
+                        ctx.line(ui.canvas.Pt.new(pad, end - arm), ui.canvas.Pt.new(pad, end), tick)
+                        ctx.line(ui.canvas.Pt.new(pad, end), ui.canvas.Pt.new(pad + arm, end), tick)
+                        ctx.line(ui.canvas.Pt.new(end - arm, end), ui.canvas.Pt.new(end, end), tick)
+                        ctx.line(ui.canvas.Pt.new(end, end - arm), ui.canvas.Pt.new(end, end), tick)
+                    }
+                    v.decorative()
+                }
+                v.decorative()
+            }
+        }
+    }
+}
+
+priv fn rects_overlap(ax: f64, ay: f64, aw: f64, ah: f64, bx: f64, by: f64, bw: f64, bh: f64) -> bool {
+    ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by
+}
+
+priv fn blunder_pill_clear(grid: Grid, origin: Square, target: Square, px: f64, py: f64, pw: f64, ph: f64) -> bool {
+    let cell = grid.side / 8.0
+    let oc = grid.center(origin)
+    let tc = grid.center(target)
+    !rects_overlap(px, py, pw, ph, oc.x - cell * 0.5, oc.y - cell * 0.5, cell, cell) &&
+        !rects_overlap(px, py, pw, ph, tc.x - cell * 0.5, tc.y - cell * 0.5, cell, cell)
+}
+
+fn blunder_pill_origin(grid: Grid, origin: Square, target: Square, pill_w: f64, pill_h: f64) -> Point {
+    let cell = grid.side / 8.0
+    let tc = grid.center(target)
+    let oc = grid.center(origin)
+    let min_x = grid.x + 8.0
+    let max_x = (grid.x + grid.side - pill_w - 8.0).max(min_x)
+    let min_y = grid.y + 8.0
+    let max_y = (grid.y + grid.side - pill_h - 8.0).max(min_y)
+    let cx = (tc.x - pill_w * 0.5).clamp(min_x, max_x)
+    let candidates: [(f64, f64); 6] = [
+        (cx, tc.y - cell * 0.5 - pill_h - 6.0),
+        (cx, tc.y + cell * 0.5 + 6.0),
+        ((tc.x - cell * 0.5 - pill_w - 6.0).clamp(min_x, max_x), (tc.y - pill_h * 0.5).clamp(min_y, max_y)),
+        ((tc.x + cell * 0.5 + 6.0).clamp(min_x, max_x), (tc.y - pill_h * 0.5).clamp(min_y, max_y)),
+        (cx, oc.y - cell * 0.5 - pill_h - 6.0),
+        (cx, oc.y + cell * 0.5 + 6.0),
+    ]
+    for cand in candidates {
+        if cand.0 >= min_x && cand.0 <= max_x && cand.1 >= min_y && cand.1 <= max_y &&
+            blunder_pill_clear(grid, origin, target, cand.0, cand.1, pill_w, pill_h) {
+            return Point { x: cand.0, y: cand.1 }
+        }
+    }
+    let t_row = (grid.orient(target) / 8).to_i64()
+    for step in 1i64..=7 {
+        for dir in [-1i64, 1i64] {
+            let row = t_row + dir * step
+            if row < 0 || row >= 8 { continue }
+            let py = (grid.y + (row.to_f64() + 0.5) * cell - pill_h * 0.5).clamp(min_y, max_y)
+            if blunder_pill_clear(grid, origin, target, cx, py, pill_w, pill_h) {
+                return Point { x: cx, y: py }
+            }
+        }
+    }
+    Point { x: cx, y: (tc.y - cell * 0.5 - pill_h - 6.0).clamp(min_y, max_y) }
+}
+
+priv fn blunder_pill(mut v: ui.View<Msg>, b: Board, grid: Grid, bw: BlunderWarning) {
+    let has_preview = b.preview_source_moves().len() >= 2
+    let try_font = ui.Font.aligned(12.0, ui.FACE_SEMIBOLD, .Center)
+    let act_font = ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center)
+    let try_w = (v.measure_text("Try again", try_font).to_f64().ceil() + 16.0).max(74.0)
+    let prev_w = if has_preview { (v.measure_text("Preview", act_font).to_f64().ceil() + 14.0).max(60.0) } else { 0.0 }
+    let play_w = (v.measure_text("Play", act_font).to_f64().ceil() + 14.0).max(46.0)
+    let pad_x: f64 = 6.0
+    let pad_y: f64 = 5.0
+    let gap: f64 = 4.0
+    let btn_h: f64 = 28.0
+    let pill_w = pad_x * 2.0 + try_w + (if has_preview { gap + prev_w } else { 0.0 }) + gap + play_w
+    let pill_h = btn_h + pad_y * 2.0
+    let pos = blunder_pill_origin(grid, bw.move_played.origin, bw.move_played.target, pill_w, pill_h)
+    let card_style = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(PANEL_BG, 1.0)),
+        radius: 10.0,
+        border: .Some(ui.Color.from_rgb(LABEL, 0.16)),
+        border_w: 1.0,
+        shadow_blur: 18.0,
+        shadow_dy: 6.0,
+        shadow_alpha: 0.48
+    })
+    let primary = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(ACCENT, 1.0)),
+        hover_bg: .Some(ui.Color.from_rgb(0xFFC999, 1.0)),
+        color: .Some(ui.Color.from_rgb(INK, 1.0)),
+        radius: 6.0,
+        font: try_font
+    })
+    let secondary = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(LABEL, 0.08)),
+        hover_bg: .Some(ui.Color.from_rgb(LABEL, 0.16)),
+        color: .Some(ui.Color.from_rgb(LABEL, 1.0)),
+        radius: 6.0,
+        font: act_font
+    })
+    let box = at(pos.x, pos.y)
+    box.style = v.style(ui.Style {
+        fade_enter: !b.reduced,
+        transition: if b.reduced { .Snap } else { .Curve(motion.Spring { duration: 0.14, bounce: 0.0 }) }
+    })
+    v.stack("blunder-pill", box) { mut v =>
+        v.stack("card", ui.Box { h: .Fill }) { mut v =>
+            v.rect("bg", ui.Box { w: .Fixed { pt: pill_w.to_f32() }, h: .Fixed { pt: pill_h.to_f32() }, style: card_style })
+            v.decorative()
+        }
+        v.decorative()
+        let cx = pad_x
+        v.stack("try-again", at(cx, pad_y)) { mut v =>
+            v.button_box("action", "Try again", .Fixed { pt: try_w.to_f32() }, .Fixed { pt: btn_h.to_f32() },
+                primary, .Tool { tool: .Dismiss })
+            v.describe_label("Try again: choose another move")
+        }
+        cx += try_w + gap
+        if has_preview {
+            v.stack("preview", at(cx, pad_y)) { mut v =>
+                v.button_box("action", "Preview", .Fixed { pt: prev_w.to_f32() }, .Fixed { pt: btn_h.to_f32() },
+                    secondary, .Tool { tool: .PreviewLine })
+                v.describe_label("Preview tactical line")
+            }
+            cx += prev_w + gap
+        }
+        v.stack("play", at(cx, pad_y)) { mut v =>
+            v.button_box("action", "Play", .Fixed { pt: play_w.to_f32() }, .Fixed { pt: btn_h.to_f32() },
+                secondary, .Tool { tool: .PlayAnyway })
+            v.describe_label("Play move anyway")
+        }
+    }
+}
+
+priv fn paint(mut v: ui.View<Msg>, b: Board, studio: StudioLayout) {
+    let grid = studio.grid
     let prefs = b.preview()
     let palette = prefs.set.palette()
     let light = solid(mut v, palette.light)
@@ -391,6 +993,10 @@ priv fn paint(mut v: ui.View<Msg>, b: Board, grid: Grid) {
     let check_corner: Option<Point> = .None
     let previewing = b.preview_layout.is_some()
     let shown_last = if previewing { b.preview_last } else { b.game.position.last }
+    let shown_layout = if b.preview_layout is .Some(pl) { pl } else { b.game.position.layout }
+    let show_marks = !previewing && b.game.panel == .Closed && !(b.game.gesture is .Dragging { .. }) && b.premove_drag.is_none()
+    let show_mate_spotlight = !previewing && b.game.position.outcome is .Won { reason: .Mate, .. } &&
+        !(b.game.gesture is .Dragging { .. })
     for screen in 0..64 {
         let i = grid.orient(screen)
         let col = screen % 8
@@ -419,13 +1025,30 @@ priv fn paint(mut v: ui.View<Msg>, b: Board, grid: Grid) {
             checked_king(b.game.position, i)
         }
         if in_check_here { check_corner = .Some(Point { x: x + w, y }) }
-        if prefs.coordinates && col == 0 {
-            label(mut v, "rank$row", x + 4.0 * s, y + 2.0 * s, "${8 - i / 8}", font)
-        }
-        if prefs.coordinates && row == 7 {
-            label(mut v, "file$col", x + w - 11.0 * s, y + h - 18.0 * s, file_name(i), font)
+    }
+    board_lighting(mut v, grid, prefs.set)
+    if show_marks && b.threat is .Found { info } {
+        paint_threat_lens(mut v, grid, info)
+    }
+    if prefs.coordinates {
+        for screen in 0..64 {
+            let i = grid.orient(screen)
+            let col = screen % 8
+            let row = screen / 8
+            if col != 0 && row != 7 { continue }
+            let x = grid.x + grid.edge(col)
+            let y = grid.y + grid.edge(row)
+            let w = grid.edge(col + 1) - grid.edge(col)
+            let h = grid.edge(row + 1) - grid.edge(row)
+            if col == 0 {
+                label(mut v, "rank$row", x + 4.0 * s, y + 2.0 * s, "${8 - i / 8}", font)
+            }
+            if row == 7 {
+                label(mut v, "file$col", x + w - 11.0 * s, y + h - 18.0 * s, file_name(i), font)
+            }
         }
     }
+    paint_check_and_mate(mut v, shown_layout, grid, show_mate_spotlight)
     v.stack("status", at(grid.x, grid.y + grid.side)) { mut v =>
         if (b.advice.is_some() || b.threat.is_active() || b.hint_search.is_some() || b.retry_feedback.is_some() || b.blunder.is_some()) && b.game.panel == .Closed {
             coaching_strip(mut v, b, grid.side)
@@ -465,28 +1088,46 @@ priv fn paint(mut v: ui.View<Msg>, b: Board, grid: Grid) {
             premove_marks(mut v, b, grid, prefs.hints)
         }
     }
-    army(mut v, b, grid)
+    let ghost_target: Option<u64> = if show_marks {
+        if b.threat is .Found { info } && b.game.position.layout.cells[info.threat.origin].is_some() {
+            .Some(info.threat.target)
+        } else if !b.threat.is_active() && b.blunder is .Some(bw) && b.game.position.layout.cells[bw.move_played.origin].is_some() {
+            .Some(bw.move_played.target)
+        } else if show_advice_marks && b.advice is .Some(a) && (!b.hint_nudged || b.analyzing) && b.game.position.layout.cells[a.suggestion.origin].is_some() {
+            .Some(a.suggestion.target)
+        } else { .None }
+    } else { .None }
+    army(mut v, b, grid, ghost_target)
     if previewing && !b.threat.is_active() && b.preview_step == 1 && b.preview_moves.len() >= 2 &&
         (b.blunder.is_some() || (b.retry_hidden && b.retry_feedback.is_some())) {
         coaching_arrow(mut v, grid, b.preview_moves[1], 0xFF9792, 0.88, "refutation-tip")
-    } else if !previewing && b.game.panel == .Closed && !(b.game.gesture is .Dragging { .. }) && b.premove_drag.is_none() {
+    } else if show_marks {
         user_marks(mut v, b, grid)
         if b.threat is .Found { info } {
-            coaching_arrow(mut v, grid, info.threat, 0xFF9792, 0.76, "threat-tip")
+            let in_focal = info.focal[0] == .Some(info.threat.target) || info.focal[1] == .Some(info.threat.target)
+            coaching_ghost(mut v, b, grid, info.threat, 0xFF9792, "threat-ghost", !in_focal)
+            coaching_arrow(mut v, grid, info.threat, 0xFF9792, 0.76, "threat-tip", 0.16)
         } else if !b.threat.is_active() && b.blunder is .Some(bw) {
-            coaching_arrow(mut v, grid, bw.move_played, ACCENT, 0.55, "blunder-try")
+            coaching_ghost(mut v, b, grid, bw.move_played, ACCENT, "blunder-ghost", true)
+            coaching_arrow(mut v, grid, bw.move_played, ACCENT, 0.55, "blunder-try", 0.16)
         } else if show_advice_marks {
             if b.advice is .Some(a) {
                 if !b.hint_nudged || b.analyzing {
-                    coaching_arrow(mut v, grid, a.suggestion)
+                    let in_focal = a.focal[0] == .Some(a.suggestion.target) || a.focal[1] == .Some(a.suggestion.target)
+                    coaching_ghost(mut v, b, grid, a.suggestion, ACCENT, "hint-ghost", !in_focal)
+                    coaching_arrow(mut v, grid, a.suggestion, ACCENT, 0.80, "tip", 0.16)
                 }
             }
         }
     }
     if check_corner is .Some(corner) { check_badge(mut v, corner, grid.side / 8.0) }
+    if !previewing && b.game.panel == .Closed && !b.threat.is_active() && b.blunder is .Some(bw) {
+        blunder_pill(mut v, b, grid, bw)
+    }
+    editorial_folio(mut v, b, studio)
     if b.game.panel != .Closed {
         let reveal = v.style(ui.Style { fade_enter: !b.reduced, transition: tool_transition(b) })
-        v.stack("popover", ui.Box { h: .Fill, style: reveal }) { mut v => popover(mut v, b, grid) }
+        v.stack("popover", ui.Box { h: .Fill, style: reveal }) { mut v => popover(mut v, b, studio) }
     } else if !b.notice.is_empty() && (b.game.position.outcome == .Playing || b.review.is_some() || b.guard_prompt) {
         let x = grid.x + grid.side / 2.0 - 160.0
         let y = grid.y + grid.side - 54.0
@@ -501,11 +1142,15 @@ fn tool_transition(b: Board) -> ui.Transition {
     if b.reduced { .Snap } else { .Curve(motion.Spring { duration: 0.08, bounce: 0.0 }) }
 }
 
-priv fn keys(mut v: ui.View<Msg>, grid: Grid) {
+priv fn keys(mut v: ui.View<Msg>, studio: StudioLayout) {
+    let grid = studio.grid
+    let docked = studio.active
+    let folio_w = studio.folio_w
     // On Windows and Linux, Blood UI normalizes physical Ctrl to cmd.
     v.key(.Char { ch: 'n' }, ui.Mods { cmd: true }, .Choose { command: .New })
     v.key(.Char { ch: 'm' }, ui.Mods {}, .Choose { command: .More })
     v.key(.Char { ch: 'p' }, ui.Mods {}, .Choose { command: .Options })
+    v.key(.Char { ch: 'k' }, ui.Mods { cmd: true }, .Tool { tool: .Palette })
     v.key(.Char { ch: ',' }, ui.Mods { cmd: true }, .Settings { control: .Open })
     v.key(.Char { ch: 'u' }, ui.Mods { cmd: true }, .Update { action: .Check })
     v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .Tool { tool: .Undo })
@@ -530,7 +1175,7 @@ priv fn keys(mut v: ui.View<Msg>, grid: Grid) {
         (.Up, .UpArrow), (.Down, .DownArrow), (.Space, .Confirm), (.Enter, .Confirm)
     ]
     for pair in bindings {
-        v.key(pair.0, ui.Mods {}, .Input { action: pair.1, point: Point { x: 0.0, y: 0.0 }, grid })
+        v.key(pair.0, ui.Mods {}, .Input { action: pair.1, point: Point { x: 0.0, y: 0.0 }, grid, docked, folio_w })
     }
 }
 
@@ -538,10 +1183,20 @@ impl ui.App<Msg> for Board {
     fn draw(b: Board, mut v: ui.View<Msg>) {
         let width = v.width()
         let title_inset = title_height().to_f64()
-        let grid = Grid.fit(width.to_f64(), v.height().to_f64() - title_inset, b.scale)
-        grid.flipped = b.flipped()
-        grid.y += title_inset
-        let bg = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x191B1A, 1.0)) })
+        let studio = Grid.fit_studio(width.to_f64(), v.height().to_f64() - title_inset, b.scale)
+        studio.grid.flipped = b.flipped()
+        studio.grid.y += title_inset
+        studio.folio_y += title_inset
+        let grid = studio.grid
+        let docked = studio.active
+        let folio_w = studio.folio_w
+        let set = b.preview().set
+        let surface: u32 = match set {
+            .Graphite => 0x161817
+            .Prism => 0x140E26
+            .Atelier => 0x221812
+        }
+        let bg = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(surface, 1.0)) })
         v.stack("board", ui.Box { h: .Fill, style: bg }) { mut v =>
             if title_inset > 0.0 {
                 let title = v.style(ui.Style {
@@ -553,7 +1208,8 @@ impl ui.App<Msg> for Board {
                 }
                 block(mut v, "rule", 0.0, title_inset - 1.0, width.to_f64(), 1.0, solid(mut v, 0x383D43))
             }
-            paint(mut v, b, grid)
+            paint_bezel(mut v, studio, title_inset, width.to_f64(), v.height().to_f64(), set)
+            paint(mut v, b, studio)
         }
         let held = b.game.gesture is .Pressed { .. } || b.game.gesture is .Dragging { .. } ||
             b.premove_start.is_some() || b.premove_drag.is_some()
@@ -563,23 +1219,23 @@ impl ui.App<Msg> for Board {
         v.on_input { move e =>
             let point = Point { x: e.x.to_f64(), y: e.y.to_f64() }
             match e.kind {
-                .Down { button: .Left, .. } => .Send(.Input { action: .Down, point, grid })
+                .Down { button: .Left, .. } => .Send(.Input { action: .Down, point, grid, docked, folio_w })
                 .Down { button: .Right, .. } => .Send(.Mark { action: .Down, point, grid, color: MarkColor.from_mods(e.mods) })
                 .Move if marking => .Send(.Mark { action: .Move, point, grid, color: MarkColor.from_mods(e.mods) })
-                .Move if held => .Send(.Input { action: .Drag, point, grid })
-                .Up { button: .Left } => .Send(.Input { action: .Up, point, grid })
+                .Move if held => .Send(.Input { action: .Drag, point, grid, docked, folio_w })
+                .Up { button: .Left } => .Send(.Input { action: .Up, point, grid, docked, folio_w })
                 .Up { button: .Right } if marking => .Send(.Mark { action: .Up, point, grid, color: MarkColor.from_mods(e.mods) })
                 .Wheel { dy, precise, .. } if can_wheel && grid.hit(point).is_some() => .Send(.Wheel { dy, precise })
                 // Moving focus into a promotion button blurs the board before
                 // the click is delivered. Only interrupt a live gesture here.
                 .Cancel | .Blur if marking => .Send(.Mark { action: .Cancel, point, grid, color: .Apricot })
-                .Cancel | .Blur if held => .Send(.Input { action: .Cancel, point, grid })
+                .Cancel | .Blur if held => .Send(.Input { action: .Cancel, point, grid, docked, folio_w })
                 _ => .Pass
             }
         }
-        keys(mut v, grid)
+        keys(mut v, studio)
         if b.game.panel != .Closed {
-            v.key(.Tab, ui.Mods { shift: true }, .Input { action: .UpArrow, point: Point { x: 0.0, y: 0.0 }, grid })
+            v.key(.Tab, ui.Mods { shift: true }, .Input { action: .UpArrow, point: Point { x: 0.0, y: 0.0 }, grid, docked, folio_w })
         }
     }
 

@@ -502,3 +502,294 @@ test "async HintTick completes multi-slice hint search and cancels cleanly on di
     scene.invalidate()
     let _ = scene.step_outline(b, mut window, ui.OutlineText {})
 }
+
+test "command palette opens with Cmd+K, navigates with arrows, switches theme via Enter, and closes with Escape" {
+    let b = bot_board(true)
+    let none = ui.ImageId.none()
+    b.images.pieces = Vec.filled(36, (none, none))
+    b.clock_sec = 20_000
+    let .Some(d_pos) = Position.from_fen("6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1") else { assert false; return }
+    let d_adv = Advice {
+        ply: 0, title: "Back-rank mate", detail: "Rd8# delivers mate.",
+        suggestion: Move { origin: Square(59), target: Square(3) }, kind: .MissedChance,
+        nudge: "Find mate.", line: [Move { origin: Square(59), target: Square(3) }],
+    }
+    let .Some(drill) = drill_from_moment(d_pos, Move { origin: Square(53), target: Square(45) }, d_adv, 1000) else {
+        assert false
+        return
+    }
+    assert upsert_drill(mut b.drills, move drill, 1000)
+    let tools = b.palette_tools()
+    assert tools[0] == .PracticeDrills
+
+    let scene = ui.Scene.open<Msg>(CAPACITY, WIDTH, HEIGHT + title_height())
+    let window = ui.Window.headless(.Dark)
+    let _ = scene.step_outline(b, mut window, ui.OutlineText {})
+
+    scene.input(mut b, .Key { key: .Char { ch: 'k' }, mods: ui.Mods { cmd: true } })
+    assert b.shelf == .Palette && b.tool_cursor == 0
+    let _ = scene.step_outline(b, mut window, ui.OutlineText {})
+
+    // Find Theme: Prism in palette_tools and step down to it.
+    let prism_idx: u64 = 0
+    for i in 0..tools.len() {
+        if tools[i] == (Tool.SetTheme { set: .Prism }) { prism_idx = i; break }
+    }
+    assert prism_idx > 0
+    for _ in 0..prism_idx {
+        scene.input(mut b, .Key { key: .Down })
+    }
+    assert b.tool_cursor == prism_idx
+    scene.input(mut b, .Key { key: .Enter })
+    assert b.display.set == .Prism
+    assert b.shelf == .Palette
+
+    // Step down once to Atelier and switch via Enter, then up once to Prism and back.
+    scene.input(mut b, .Key { key: .Down })
+    assert b.tool_cursor == prism_idx + 1
+    scene.input(mut b, .Key { key: .Enter })
+    assert b.display.set == .Atelier
+    scene.input(mut b, .Key { key: .Up })
+    assert b.tool_cursor == prism_idx
+
+    scene.input(mut b, .Key { key: .Escape })
+    assert b.shelf == .Closed && b.game.panel == .Closed
+}
+
+test "palette blocks during editor or promotion, pauses Rook, and history window navigates 2-column grid" {
+    let b = bot_board(true)
+    let cmds = ui.Cmds.new<Msg>()
+    // Blocked while Settings editor is open.
+    b.edit(.Open)
+    b.update(.Tool { tool: .Palette }, mut cmds, 0)
+    assert b.editor.is_some() && b.shelf == .Closed
+    b.edit(.Cancel)
+
+    // Blocked while Promotion panel is open.
+    let .Some(promo_pos) = Position.from_fen("4k3/P7/8/8/8/8/8/4K3 w - - 0 1") else { assert false; return }
+    b.game.position = move promo_pos
+    b.game.open_panel(.Promotion { origin: Square(8), target: Square(0) })
+    b.update(.Tool { tool: .Palette }, mut cmds, 0)
+    assert b.game.panel is .Promotion { .. } && b.shelf == .Closed
+    b.game.open_panel(.Closed)
+
+    // Pauses Rook cleanly when opened while Rook is thinking, and omits inert Hint/Threat.
+    b.game = Game.computer_opening()
+    let grid = Grid.fit(576.0, 672.0, 1.0)
+    for sq in [52u64, 36] {
+        b.update(.Input { action: .Down, point: grid.center(sq), grid }, mut cmds, 100)
+        b.update(.Input { action: .Up, point: grid.center(sq), grid }, mut cmds, 100)
+    }
+    assert b.game.bot_turn() && b.search.is_some()
+    b.update(.Tool { tool: .Palette }, mut cmds, 110)
+    assert b.shelf == .Palette && b.search.is_none()
+    for t in b.palette_tools() {
+        assert t != .Hint && t != .Threat
+    }
+    b.update(.Input { action: .Cancel, point: grid.center(0), grid }, mut cmds, 120)
+    assert b.shelf == .Closed && b.search.is_some()
+
+    // HistoryWindow 2-column keyboard navigation across empty, 1-game, and 8-game paged lists.
+    b.game = Game.opening()
+    b.history_window = true
+    b.recent = []
+    b.update(.Tool { tool: .History }, mut cmds, 0)
+    assert b.study_key(.DownArrow).is_none()
+    assert b.study_key(.Confirm) == .Some(.Dismiss)
+    b.recent.push(Recent { id: 1, timestamp: 1798502400, game: b.game.clone() })
+    assert b.study_key(.DownArrow) == .Some(.Focus { index: 0 })
+    assert b.study_key(.Right) == .Some(.Focus { index: 0 })
+    for i in 1..8u64 {
+        b.recent.push(Recent { id: i + 1, timestamp: 1798502400 - i * 86400, game: b.game.clone() })
+    }
+    b.tool_cursor = 0
+    assert b.study_key(.Right) == .Some(.Focus { index: 1 })
+    assert b.study_key(.DownArrow) == .Some(.Focus { index: 2 })
+    b.tool_cursor = 4
+    assert b.study_key(.DownArrow) == .Some(.Focus { index: 6 })
+    b.tool_cursor = 6
+    assert b.study_key(.UpArrow) == .Some(.Focus { index: 4 })
+    assert b.study_key(.Left) == .Some(.Focus { index: 5 })
+}
+
+test "live terrain scrubbing via Seek preserves review_pass and Return restores original game" {
+    let cmds = ui.Cmds.new<Msg>()
+    // 1. Finished Computer game with custom level, style, Black orientation, and active review_pass.
+    let b = bot_board(true)
+    assert b.load_document("1. f3 e5 2. g4 Qh4# 0-1", false)
+    b.game.mode = .Computer
+    b.game.level = .Hard
+    b.game.style = .Tactician
+    b.game.human = .Black
+    b.rotated = true
+    let rev = GameReview.start(b.game.position, .Some(.Black))
+    let _ = rev.advance(5, 4000)
+    assert rev.is_finished()
+    b.review_pass = .Some(move rev)
+    let original = b.game.record()
+    let original_flipped = b.flipped()
+
+    // Open a shelf and transient threat before scrubbing directly from the live board.
+    b.update(.Tool { tool: .Moves }, mut cmds, 0)
+    assert b.shelf == .Moves
+    b.update(.Tool { tool: .Seek { ply: 2 } }, mut cmds, 0)
+    assert b.review.is_some()
+    assert b.review_pass.is_some()
+    assert b.shelf == .Closed
+    assert b.game.position.ply == 2
+    assert b.flipped() == original_flipped
+
+    // Scrub to start and back to source ply; review_pass survives throughout.
+    b.update(.Tool { tool: .Seek { ply: 0 } }, mut cmds, 0)
+    assert b.review_pass.is_some() && b.game.position.ply == 0
+    let src_ply = b.source().position.ply
+    b.update(.Tool { tool: .Seek { ply: src_ply } }, mut cmds, 0)
+    assert b.review.is_some() && b.review_pass.is_some() && b.game.position.ply == src_ply
+
+    // Return restores exact opponent, level, style, orientation, and review_pass.
+    b.update(.Tool { tool: .Return }, mut cmds, 0)
+    assert b.review.is_none()
+    assert b.review_pass.is_some()
+    assert b.game.record() == original
+    assert b.game.mode == .Computer && b.game.level == .Hard && b.game.style == .Tactician && b.game.human == .Black
+    assert b.flipped() == original_flipped
+
+    // 2. Live Local game with a draw offer and attached review_pass also restores untouched on Return.
+    let local = bot_board(true)
+    assert local.game.position.play(52, 36)
+    assert local.game.position.play(12, 28)
+    local.game.position.offered = true
+    let local_rev = GameReview.start(local.game.position, .None)
+    let _ = local_rev.advance(3, 2000)
+    local.review_pass = .Some(move local_rev)
+    let local_rec = local.game.record()
+    local.update(.Tool { tool: .Seek { ply: 1 } }, mut cmds, 0)
+    assert local.review.is_some() && local.review_pass.is_some()
+    assert !local.game.position.offered
+    local.update(.Tool { tool: .Return }, mut cmds, 0)
+    assert local.review.is_none() && local.review_pass.is_none()
+    assert local.game.record() == local_rec && local.game.position.offered
+}
+
+priv fn complete_hint_ticks(mut b: Board, mut cmds: ui.Cmds<Msg>) {
+    for _ in 0..8 {
+        if b.advice.is_some() { break }
+        let next_tick: Option<Msg> = .None
+        while cmds.pop() is .Some(eff) {
+            if eff is .After { msg: .HintTick { .. }, .. } {
+                let .After { msg, .. } = eff else { assert false; return }
+                next_tick = .Some(msg)
+            }
+        }
+        let .Some(tick) = next_tick else { break }
+        b.update(tick, mut cmds, 0)
+    }
+}
+
+test "threat lens toggles via T, dismisses via Esc or board click, and transitions from Hint" {
+    let none = ui.ImageId.none()
+    let cmds = ui.Cmds.new<Msg>()
+    let b = bot_board(true)
+    b.images.pieces = Vec.filled(36, (none, none))
+    assert b.load_document("1. e4 e5 2. Qh5 Nc6 3. Bc4 *", false)
+
+    let scene = ui.Scene.open<Msg>(CAPACITY, WIDTH, HEIGHT + title_height())
+    let window = ui.Window.headless(.Dark)
+    let _ = scene.step_outline(b, mut window, ui.OutlineText {})
+
+    // T on -> T off
+    scene.input(mut b, .Key { key: .Char { ch: 't' } })
+    assert b.threat is .Found { .. }
+    scene.invalidate()
+    let _ = scene.step_outline(b, mut window, ui.OutlineText {})
+    for f in ui.lint_layout(scene, ui.LayoutLintConfig {}) {
+        assert f.rule != .CanvasOverflow && f.rule != .ContentOverflow && f.rule != .ClipSlice && f.rule != .SiblingOverlap
+    }
+    scene.input(mut b, .Key { key: .Char { ch: 't' } })
+    assert !b.threat.is_active()
+
+    // T on -> Esc dismisses
+    scene.input(mut b, .Key { key: .Char { ch: 't' } })
+    assert b.threat is .Found { .. }
+    scene.input(mut b, .Key { key: .Escape })
+    assert !b.threat.is_active()
+
+    // T on -> clicking an empty board square (d4 = 35) dismisses cleanly
+    scene.input(mut b, .Key { key: .Char { ch: 't' } })
+    assert b.threat is .Found { .. }
+    let _ = scene.step_outline(b, mut window, ui.OutlineText {})
+    let grid = Grid.fit(WIDTH.to_f64(), HEIGHT.to_f64(), 1.0)
+    let empty_sq = grid.center(35)
+    scene.input(mut b, .Down { x: empty_sq.x.to_f32(), y: empty_sq.y.to_f32() + title_height() })
+    scene.input(mut b, .Up { x: empty_sq.x.to_f32(), y: empty_sq.y.to_f32() + title_height() })
+    assert !b.threat.is_active()
+    assert b.game.selected().is_none()
+
+    // Revealed Hint -> T transitions cleanly to Threat Lens -> T again dismisses completely.
+    b.update(.Tool { tool: .Hint }, mut cmds, 0)
+    complete_hint_ticks(mut b, mut cmds)
+    assert b.advice.is_some() && b.hint_nudged
+    b.update(.Tool { tool: .RevealHint }, mut cmds, 0)
+    assert b.advice.is_some() && !b.hint_nudged
+    scene.invalidate()
+    let _ = scene.step_outline(b, mut window, ui.OutlineText {})
+    scene.input(mut b, .Key { key: .Char { ch: 't' } })
+    assert b.threat is .Found { .. } && b.advice.is_none()
+    scene.input(mut b, .Key { key: .Char { ch: 't' } })
+    assert !b.threat.is_active() && b.advice.is_none()
+
+    // Stage-1 Hint nudge -> T borrows Threat Lens -> T returns to Stage-1 nudge cleanly.
+    b.update(.Tool { tool: .Hint }, mut cmds, 0)
+    complete_hint_ticks(mut b, mut cmds)
+    assert b.advice.is_some() && b.hint_nudged
+    scene.input(mut b, .Key { key: .Char { ch: 't' } })
+    assert b.threat is .Found { .. }
+    scene.input(mut b, .Key { key: .Char { ch: 't' } })
+    assert !b.threat.is_active() && b.advice.is_some() && b.hint_nudged
+}
+
+test "blunder guard transitions through PreviewLine, Dismiss, and PlayAnyway cleanly" {
+    let none = ui.ImageId.none()
+    let cmds = ui.Cmds.new<Msg>()
+    let b = bot_board(true)
+    b.images.pieces = Vec.filled(36, (none, none))
+    b.game = Game.opening()
+    b.display.blunder_guard = true
+    assert b.game.position.play(53, 45)
+    assert b.game.position.play(12, 28)
+
+    // Drag 2. g4? (54 -> 38) to verify drag-blunder catch resets gesture cleanly.
+    let grid = Grid.fit(576.0, 576.0, 1.0)
+    b.update(.Input { action: .Down, point: grid.center(54), grid }, mut cmds, 0)
+    b.update(.Input { action: .Drag, point: grid.center(38), grid }, mut cmds, 0)
+    b.update(.Input { action: .Up, point: grid.center(38), grid }, mut cmds, 0)
+    assert b.blunder.is_some()
+    assert b.game.position.ply == 2
+    assert b.game.gesture is .Idle
+
+    // PreviewLine animates refutation without advancing ply and passes layout lint.
+    b.update(.Tool { tool: .PreviewLine }, mut cmds, 0)
+    assert b.preview_layout.is_some() && b.game.position.ply == 2
+    let scene = ui.Scene.open<Msg>(CAPACITY, WIDTH, HEIGHT + title_height())
+    let window = ui.Window.headless(.Dark)
+    let _ = scene.step_outline(b, mut window, ui.OutlineText {})
+    for f in ui.lint_layout(scene, ui.LayoutLintConfig {}) {
+        assert f.rule != .CanvasOverflow && f.rule != .ContentOverflow && f.rule != .ClipSlice && f.rule != .SiblingOverlap
+    }
+
+    // Dismiss (Try again) stops preview, clears blunder warning, and keeps pre-blunder board.
+    b.update(.Tool { tool: .Dismiss }, mut cmds, 0)
+    assert b.blunder.is_none() && b.preview_layout.is_none() && b.game.position.ply == 2
+
+    // Re-trigger 2. g4?, start PreviewLine, then PlayAnyway commits move and clears warning/preview.
+    b.update(.Input { action: .Down, point: grid.center(54), grid }, mut cmds, 0)
+    b.update(.Input { action: .Up, point: grid.center(54), grid }, mut cmds, 0)
+    b.update(.Input { action: .Down, point: grid.center(38), grid }, mut cmds, 0)
+    b.update(.Input { action: .Up, point: grid.center(38), grid }, mut cmds, 0)
+    assert b.blunder.is_some()
+    b.update(.Tool { tool: .PreviewLine }, mut cmds, 0)
+    assert b.preview_layout.is_some()
+    b.update(.Tool { tool: .PlayAnyway }, mut cmds, 0)
+    assert b.blunder.is_none() && b.preview_layout.is_none()
+    assert b.game.position.ply == 3 && b.game.position.notation() == "2. g4"
+}

@@ -3,7 +3,7 @@ namespace rook
 // The board owns one live game. A study borrows its position and keeps the
 // original game intact until Return, including any draw offer and the opponent.
 @derive(Copy, Eq)
-enum Shelf { Closed, Moves, History, Tools, Shortcuts, Drills }
+enum Shelf { Closed, Moves, History, Tools, Shortcuts, Drills, Palette }
 
 @derive(Copy, Eq)
 enum Tool {
@@ -47,6 +47,9 @@ enum Tool {
     RemoveDrill { id: u64 }
     NextDrill
     SaveDrill
+    Palette
+    Options
+    SetTheme { set: ChessSet }
 }
 
 const QUICK: [Tool; 3] = [.Moves, .History, .Tools]
@@ -88,6 +91,9 @@ fn Tool.caption(tool: Tool) -> str {
         .PracticeDrills => "Practice mistakes"
         .NextDrill => "Next drill"
         .SaveDrill => "Save drill"
+        .Palette => "Command palette"
+        .Options => "Play options"
+        .SetTheme { set } => "Theme: ${set.name()}"
         .Seek { .. } | .Open { .. } | .Focus { .. } | .Quick { .. } | .JumpMoment { .. } | .StartDrill { .. } | .RemoveDrill { .. } => ""
     }
 }
@@ -121,6 +127,7 @@ fn Board.close_shelf(mut b: Board) {
     b.retry_attempt = .None
     b.retry_hidden = false
     b.story_index = .None
+    b.solved_base = .None
     b.solved_line = []
     b.tool_cursor = 0
 }
@@ -164,11 +171,14 @@ fn Board.leave_review(mut b: Board) {
     b.rotated = b.review_rotated
     b.variation = .None
     b.game = move game
+    b.game.gesture = .Idle
+    b.game.glide = .None
     if b.game.position.outcome == .Playing { b.stop_review_pass() }
     b.dismiss()
 }
 
 priv fn Board.seek_review(mut b: Board, ply: u64) {
+    if b.drill_session.is_some() { return }
     if ply > b.line().position.ply { return }
     let flipped = b.flipped()
     let trial = b.line().to_owned()
@@ -185,12 +195,34 @@ priv fn Board.seek_review(mut b: Board, ply: u64) {
     b.rotated = flipped
 }
 
+fn Board.palette_tools(b: Board) -> Vec<Tool> {
+    let tools: Vec<Tool> = []
+    let (_, due, _) = if b.drills.is_empty() { (0u64, 0u64, 0u64) } else { drill_counts(b.drills, b.clock_sec) }
+    if due > 0 { tools.push(.PracticeDrills) }
+    tools.push(.Drills)
+    if !b.game.bot_turn() && b.game.position.outcome == .Playing {
+        tools.push(.Threat)
+        tools.push(.Hint)
+    }
+    tools.push(.Analyze)
+    tools.push(.Options)
+    tools.push(.Flip)
+    for set in SETS { tools.push(.SetTheme { set }) }
+    tools.push(.ImportPgn)
+    tools.push(.ExportPgn)
+    tools.push(.CopyFen)
+    tools.push(.PasteFen)
+    tools.push(.Shortcuts)
+    tools
+}
+
 fn Board.study_count(b: Board) -> u64 {
     match b.shelf {
         .Moves => b.line().position.ply + 1
         .History => b.recent.len()
         .Tools => STUDY_TOOLS.len()
         .Drills => b.drills.len()
+        .Palette => b.palette_tools().len()
         .Shortcuts => 0
         .Closed => 0
     }
@@ -305,18 +337,23 @@ fn Board.study_key(b: Board, action: Action) -> Option<Tool> {
     if action == .Cancel { return .Some(.Dismiss) }
     let n = b.study_count()
     if n == 0 { return if action == .Confirm { .Some(.Dismiss) } else { .None } }
-    let i = b.tool_cursor
+    let i = if b.tool_cursor < n { b.tool_cursor } else { 0 }
     if action == .Confirm {
         return .Some(match b.shelf {
             .Moves => if i == 0 && b.variation.is_some() { .MainLine } else { .Seek { ply: i } }
             .History => .Open { index: i }
             .Tools => STUDY_TOOLS[i]
             .Drills => if i < b.drills.len() { .StartDrill { id: b.drills[i].id } } else { .Dismiss }
+            .Palette => {
+                let tools = b.palette_tools()
+                if i < tools.len() { tools[i] } else { .Dismiss }
+            }
             .Shortcuts | .Closed => .Dismiss
         })
     }
     if left || right {
-        let step: u64 = if b.shelf == .Moves && (action == .UpArrow || action == .DownArrow) { 2 } else { 1 }
+        let two_col = b.shelf == .Moves || (b.shelf == .History && b.history_window)
+        let step: u64 = if two_col && (action == .UpArrow || action == .DownArrow) { 2 } else { 1 }
         return .Some(.Focus { index: if left { (i + n - step % n) % n } else { (i + step) % n } })
     }
     .None
@@ -354,6 +391,15 @@ fn Board.study(mut b: Board, tool: Tool) {
         .NextDrill => b.advance_drill()
         .SaveDrill => b.save_current_moment_drill()
         .Shortcuts => if b.shelf == .Shortcuts { b.dismiss() } else { b.show_shelf(.Shortcuts, 0) }
+        .Palette => if b.shelf == .Palette { b.dismiss() } else { b.show_shelf(.Palette, 0) }
+        .Options => {
+            if b.review.is_some() { b.leave_review() } else { b.dismiss() }
+            b.game.open_panel(.Options)
+        }
+        .SetTheme { set } => {
+            b.display.set = set
+            b.game.panel_focus += 1
+        }
         .Dismiss => if b.drill_session.is_some() { b.leave_review() } else { b.dismiss() }
         .EnableGuard => {
             b.guard_prompt = false
@@ -405,6 +451,9 @@ fn Board.study(mut b: Board, tool: Tool) {
             if b.game.practice() { b.rotated = false }
         }
         .Rematch => {
+            if b.review.is_some() && b.source().position.outcome != .Playing {
+                b.leave_review()
+            }
             if b.review.is_none() && b.game.rematch() {
                 b.clear_marks()
                 b.clear_premove()
@@ -462,6 +511,9 @@ fn Board.study(mut b: Board, tool: Tool) {
             b.stop_preview()
             b.hint_search = .None
             b.hint_generation += 1
+            if b.advice.is_some() && !b.analyzing && !b.hint_nudged {
+                b.advice = .None
+            }
             let opp = if b.game.mode == .Computer && b.game.position.layout.turn == b.game.human {
                 "Rook"
             } else { "" }

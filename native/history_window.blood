@@ -9,9 +9,9 @@ struct HistoryWindow {
     focus: u64 = 0
 }
 
-const HISTORY_WIDTH: f32 = 352.0
-const HISTORY_HEIGHT: f32 = 502.0
-priv const HISTORY_PAGE: u64 = 5
+const HISTORY_WIDTH: f32 = 640.0
+const HISTORY_HEIGHT: f32 = 540.0
+priv const HISTORY_PAGE: u64 = 6
 
 fn HistoryWindow.open() -> Option<HistoryWindow> needs { ui.WindowHost } {
     let height = HISTORY_HEIGHT + title_height()
@@ -19,14 +19,85 @@ fn HistoryWindow.open() -> Option<HistoryWindow> needs { ui.WindowHost } {
         min_w_pt: HISTORY_WIDTH, min_h_pt: height
     })
     if !window.is_open() { return .None }
-    let .Some(images) = Pieces.load(mut window, 1.0) else { window.close(); return .None }
+    let scale = if window.window_display() is .Some(display) { display.scale.to_f64() } else { 1.0 }
+    let .Some(images) = Pieces.load(mut window, scale) else { window.close(); return .None }
     let scene = ui.Scene.open_in<Msg>(3, CAPACITY, HISTORY_WIDTH, height)
     .Some(HistoryWindow { window: move window, scene: move scene, images: move images })
 }
 
+priv fn status_cue_color(entry: Recent) -> u32 {
+    match entry.game.position.outcome {
+        .Won { side, .. } => {
+            if entry.game.mode == .Computer && side != entry.game.human { 0xFF9792 } else { ACCENT }
+        }
+        .Drawn { .. } => 0x8ECAE6
+        .Playing => 0x8CD8A0
+    }
+}
+
+priv fn history_archive_card(mut v: ui.View<Msg>, b: Board, images: Pieces, entry: Recent, i: u64, x: f64, y: f64) {
+    let p = entry.game.position
+    let title = if entry.game.mode == .Local { "Two players" } else { "Rook · ${entry.game.level.label()}" }
+    if entry.id == b.game_id { title.push(" · Current") }
+    let last = if p.ply == 0 { "Start" } else { p.notation() }
+    let date = if entry.timestamp <= 9223372036 {
+        std.time.format_date(std.time.utc(std.time.Timestamp { ns: entry.timestamp.to_i64() * 1000000000 }).date)
+    } else { "" }
+    let info = if date.is_empty() { last } else { "$date · $last" }
+    let selected = b.study_focus(i)
+    let card_w: f64 = 292.0
+    let card_h: f64 = 136.0
+    let tx: f64 = 102.0
+    let tw: f64 = card_w - tx - 12.0
+    let opening = if p.opening_info() is .Some(eco) {
+        fit_eco_line(mut v, eco, ui.Font.sized(12.0, ui.FACE_MEDIUM), tw)
+    } else if p.ply == 0 {
+        "Starting position"
+    } else {
+        let moves = (p.ply + 1) / 2
+        if moves == 1 { "1 move played" } else { "$moves moves played" }
+    }
+    let cue = status_cue_color(entry)
+    let status_txt = p.status()
+    v.stack("game$i", at(x, y)) { mut v =>
+        let style = v.style(ui.Style {
+            bg: .Some(ui.Color.from_rgb(if selected > 0 { 0x35393F } else { 0x24272B }, 1.0)),
+            hover_bg: .Some(ui.Color.from_rgb(0x32363C, 1.0)),
+            radius: 10.0,
+            border: .Some(if selected > 0 { ui.Color.from_rgb(ACCENT, 1.0) } else { ui.Color.from_rgb(LABEL, 0.10) }),
+            border_w: 1.0
+        })
+        v.button_box("open", "", .Fixed { pt: card_w.to_f32() }, .Fixed { pt: card_h.to_f32() }, style, .Tool { tool: .Open { index: i } })
+        v.describe_label("Open $title, $opening, $status_txt, $info")
+        if selected > 0 { v.request_a11y_focus(selected) }
+        let bezel = v.style(ui.Style {
+            bg: .Some(ui.Color.from_rgb(b.display.set.palette().strip, 1.0)),
+            border: .Some(ui.Color.from_rgb(LABEL, 0.14)),
+            border_w: 1.0,
+            radius: 4.0
+        })
+        block(mut v, "frame", 12.0, 20.0, 76.0, 76.0, bezel)
+        miniature_sized(mut v, images, b.display.set, p.layout, 14.0, 22.0, 9.0)
+        let mv_count = (p.ply + 1) / 2
+        let mv_txt = if mv_count == 1 { "1 move" } else { "$mv_count moves" }
+        let mv_w = v.measure_text(mv_txt, ui.Font.sized(10.5, ui.FACE_MONO)).to_f64().ceil()
+        label(mut v, "plies", 12.0 + (76.0 - mv_w) * 0.5, 104.0, mv_txt, text_style(mut v, 10.5, ui.FACE_MONO, 0xBCBFB9))
+        let title_size: f32 = if v.measure_text(title, ui.Font.sized(14.0, ui.FACE_SEMIBOLD)).to_f64() > tw { 12.5 } else { 14.0 }
+        let info_size: f32 = if v.measure_text(info, ui.Font.sized(11.0, ui.FACE_MONO)).to_f64() > tw { 10.0 } else { 11.0 }
+        label(mut v, "opponent", tx, 16.0, title, text_style(mut v, title_size, ui.FACE_SEMIBOLD, LABEL))
+        label(mut v, "opening", tx, 38.0, opening, text_style(mut v, 12.0, ui.FACE_MEDIUM, 0xD5D8D3))
+        v.stack("status-box", at(tx, 62.0)) { mut v =>
+            v.text_box("state", status_txt, .Fixed { pt: tw.to_f32() }, .Hug,
+                text_style(mut v, 12.0, ui.FACE_SEMIBOLD, cue))
+        }
+        label(mut v, "date", tx, 104.0, info, text_style(mut v, info_size, ui.FACE_MONO, 0xBCBFB9))
+        v.decorative()
+    }
+}
+
 priv fn history_view(mut v: ui.View<Msg>, board: Board, images: Pieces) {
     let inset = title_height().to_f64()
-    let x = (v.width().to_f64() - 320.0) / 2.0
+    let x = (v.width().to_f64() - HISTORY_WIDTH.to_f64()) / 2.0
     let y = (v.height().to_f64() - HISTORY_HEIGHT.to_f64() + inset) / 2.0
     let start = board.tool_cursor / HISTORY_PAGE * HISTORY_PAGE
     let n = board.recent.len()
@@ -44,19 +115,47 @@ priv fn history_view(mut v: ui.View<Msg>, board: Board, images: Pieces) {
             block(mut v, "rule", 0.0, inset - 1.0, v.width().to_f64(), 1.0, solid(mut v, 0x383D43))
         }
         v.stack("rows", at(x, y)) { mut v =>
-            label(mut v, "heading", 12.0, 14.0, title, text_style(mut v, 16.0, ui.FACE_SEMIBOLD, LABEL))
+            label(mut v, "heading", 20.0, 16.0, title, text_style(mut v, 17.0, ui.FACE_SEMIBOLD, LABEL))
             if !board.drills.is_empty() {
                 let (_, due, _) = drill_counts(board.drills, board.clock_sec)
-                let lbl = if due > 0 { "Drills ($due)" } else { "Drills" }
-                study_button(mut v, "open-drills", 132.0, 8.0, 96.0, lbl, .Drills, 0, due > 0, "Open mistake notebook")
+                let lbl = if due > 0 { "Warm up ($due due)" } else { "Mistake notebook" }
+                let tool: Tool = if due > 0 { .PracticeDrills } else { .Drills }
+                let w_btn: f64 = 140.0
+                let btn_x: f64 = if n > HISTORY_PAGE { 398.0 } else { 480.0 }
+                study_button(mut v, "open-drills", btn_x, 12.0, w_btn, lbl, tool, 0, due > 0, "Open mistake journal")
             }
             if start > 0 {
-                study_button(mut v, "previous", 236.0, 8.0, 32.0, "←", .Focus { index: start - 1 }, 0, false, "Newer games")
+                study_button(mut v, "previous", 548.0, 12.0, 32.0, "←", .Focus { index: start - 1 }, 0, false, "Newer games")
             }
             if start + HISTORY_PAGE < n {
-                study_button(mut v, "next", 276.0, 8.0, 32.0, "→", .Focus { index: start + HISTORY_PAGE }, 0, false, "Older games")
+                study_button(mut v, "next", 588.0, 12.0, 32.0, "→", .Focus { index: start + HISTORY_PAGE }, 0, false, "Older games")
             }
-            history_rows(mut v, board, images, start, HISTORY_PAGE)
+            if board.recent.is_empty() {
+                let empty_card = v.style(ui.Style {
+                    bg: .Some(ui.Color.from_rgb(0x24272B, 1.0)),
+                    border: .Some(ui.Color.from_rgb(LABEL, 0.10)),
+                    border_w: 1.0,
+                    radius: 10.0
+                })
+                block(mut v, "empty-card", 20.0, 62.0, 600.0, 108.0, empty_card)
+                label(mut v, "empty", 40.0, 96.0, "Your games will appear here after a move.",
+                    text_style(mut v, 14.0, ui.FACE_MEDIUM, 0xB6BDC5))
+            } else {
+                for i in start..std.num.min(n, start + HISTORY_PAGE) {
+                    let slot = i - start
+                    let cx = 20.0 + (slot % 2).to_f64() * 308.0
+                    let cy = 62.0 + (slot / 2).to_f64() * 148.0
+                    history_archive_card(mut v, board, images, board.recent[i], i, cx, cy)
+                }
+            }
+            if n > HISTORY_PAGE {
+                let page_num = start / HISTORY_PAGE + 1
+                let page_total = (n + HISTORY_PAGE - 1) / HISTORY_PAGE
+                let page_txt = "Page $page_num of $page_total"
+                let pw = v.measure_text(page_txt, ui.Font.sized(11.5, ui.FACE_MEDIUM)).to_f64().ceil()
+                label(mut v, "page", (HISTORY_WIDTH.to_f64() - pw) * 0.5, 508.0, page_txt,
+                    text_style(mut v, 11.5, ui.FACE_MEDIUM, 0xB6BDC5))
+            }
         }
     }
     let grid = Grid.fit(WIDTH.to_f64(), HEIGHT.to_f64(), 1.0)

@@ -7,47 +7,63 @@ import { sets } from './pieces.mjs';
 import { downloads } from './downloads.mjs';
 import { desktopPlatform, storedAdaptiveRating } from './platform.mjs';
 
-const help = document.querySelector('#instructions');
-const shortcutsDialog = document.querySelector('#shortcuts');
-const shortcutsBtn = document.querySelector('#shortcuts-btn');
-const download = document.querySelector('#download');
-const downloadDialog = document.querySelector('#downloads');
+const $ = (s, root = document) => root.querySelector(s);
+const on = (n, e, f, o) => n?.addEventListener(e, f, o);
+const attr = (n, k, v) => n.setAttribute(k, v);
+const el = (tag, cls, text) => {
+  const n = document.createElement(tag);
+  if (tag === 'button') n.type = 'button';
+  if (cls) n.className = cls;
+  if (text != null) n.textContent = text;
+  return n;
+};
+const storeSet = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+const help = $('#instructions');
+const shortcutsDialog = $('#shortcuts');
+const shortcutsBtn = $('#shortcuts-btn');
+const paletteDialog = $('#palette');
+const paletteBtn = $('#palette-btn');
+const paletteInput = $('#palette-input');
+const paletteList = $('#palette-list');
+const studioToggle = $('#studio-toggle');
+const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
+const download = $('#download');
+const downloadDialog = $('#downloads');
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const preferences = { set: 'Graphite', hints: true, coordinates: true, animate: true, sounds: true, blunderGuard: false };
 let adaptiveRating = 500;
 let blunderPrompted = false;
-const announcement = document.querySelector('#announce');
-const restart = document.querySelector('#new');
-const instructions = document.querySelector('#help');
-const gameDialog = document.querySelector('#open-game');
-const gameFile = document.querySelector('#game-file');
-const gameText = document.querySelector('#game-text');
-const gameFileError = document.querySelector('#game-file-error');
-const loadGame = document.querySelector('#load-game');
-const games = document.querySelector('#games');
-const library = document.querySelector('#library');
-const drillsBtn = document.querySelector('#drills-btn');
-const drillsBadge = document.querySelector('#drills-badge');
-const drillsDialog = document.querySelector('#drills');
-const copyDialog = document.querySelector('#copy-position');
-const review = document.querySelector('#review');
-const finish = document.querySelector('#finish');
-const guardPrompt = document.querySelector('#guard-prompt');
-const enableGuardBtn = document.querySelector('#enable-guard');
-const dismissGuardBtn = document.querySelector('#dismiss-guard');
-const advice = document.querySelector('#advice');
+const announcement = $('#announce');
+const restart = $('#new');
+const instructions = $('#help');
+const gameDialog = $('#open-game');
+const gameFile = $('#game-file');
+const gameText = $('#game-text');
+const gameFileError = $('#game-file-error');
+const loadGame = $('#load-game');
+const games = $('#games');
+const library = $('#library');
+const drillsBtn = $('#drills-btn');
+const drillsBadge = $('#drills-badge');
+const drillsDialog = $('#drills');
+const copyDialog = $('#copy-position');
+const review = $('#review');
+const finish = $('#finish');
+const guardPrompt = $('#guard-prompt');
+const enableGuardBtn = $('#enable-guard');
+const dismissGuardBtn = $('#dismiss-guard');
+const advice = $('#advice');
 
 function linkDesktopRequirements(platform) {
-  const link = document.querySelector('#get-rook');
+  const link = $('#get-rook');
   if (!link || !platform) return;
-  const row = document.querySelector(`#desktop [data-platform="${platform}"]`);
+  const row = $(`#desktop [data-platform="${platform}"]`);
   link.href = `#${row.id}`;
   link.querySelector('span').textContent = `${row.querySelector('dt').textContent} requirements`;
 }
 
 function releaseLink(name, { platform, format, arch, url, bytes, version }) {
-  const link = document.createElement('a');
-  link.className = 'tool release';
+  const link = el('a', 'tool release');
   link.href = url;
   // Cross-origin hosts control whether a file downloads or opens in a tab.
   link.target = '_blank';
@@ -57,9 +73,8 @@ function releaseLink(name, { platform, format, arch, url, bytes, version }) {
     ? `${arch === 'arm64' ? 'Apple silicon' : 'Intel'} · .${format}`
     : `${kind[format]} · ${arch} · .${format}`;
   const size = bytes < 1e6 ? `${Math.ceil(bytes / 1000)} KB` : `${(bytes / 1e6).toFixed(1)} MB`;
-  const details = document.createElement('span');
-  details.textContent = `${version} · ${size}`;
-  link.setAttribute('aria-label', `Download Rook for ${name}, ${label}, ${details.textContent}`);
+  const details = el('span', '', `${version} · ${size}`);
+  attr(link, 'aria-label', `Download Rook for ${name}, ${label}, ${details.textContent}`);
   link.append(label, details, download.querySelector('svg').cloneNode(true));
   return link;
 }
@@ -73,13 +88,11 @@ function prepareDownloads(current) {
     const releases = downloads.filter(file => file.platform === platform);
     if (!releases.length) continue;
     if (platform === 'windows') releases.sort((a, b) => Number(b.format === 'exe') - Number(a.format === 'exe'));
-    const section = document.createElement('section');
-    const title = document.createElement('h3');
-    title.textContent = name;
-    section.append(title, ...releases.map(file => releaseLink(name, file)));
+    const section = el('section');
+    section.append(el('h3', '', name), ...releases.map(file => releaseLink(name, file)));
     downloadDialog.append(section);
   }
-  const desktop = document.querySelector('#desktop');
+  const desktop = $('#desktop');
   if (desktop) {
     desktop.querySelector('#build-note').hidden = true;
     desktop.querySelector('dl').after(download);
@@ -87,14 +100,18 @@ function prepareDownloads(current) {
   download.hidden = false;
 }
 
-function connectDialog(button, dialog) {
-  button.addEventListener('click', () => dialog.showModal());
-  dialog.addEventListener('click', event => {
+function closeOnBackdrop(dialog) {
+  on(dialog, 'click', event => {
     if (event.target !== dialog) return;
     const bounds = dialog.getBoundingClientRect();
     if (event.clientX < bounds.left || event.clientX > bounds.right ||
         event.clientY < bounds.top || event.clientY > bounds.bottom) dialog.close();
   });
+}
+
+function connectDialog(button, dialog) {
+  on(button, 'click', () => dialog.showModal());
+  closeOnBackdrop(dialog);
 }
 
 function loadPreferences() {
@@ -107,6 +124,9 @@ function loadPreferences() {
     }
     adaptiveRating = storedAdaptiveRating(localStorage.getItem('rook.adaptive'), adaptiveRating);
     blunderPrompted = preferences.blunderGuard || localStorage.getItem('rook.blunderPrompted') === '1';
+    if (!$('.site') && localStorage.getItem('rook.posture') === 'focus') {
+      document.body.dataset.posture = 'focus';
+    }
   } catch {
     // Local files and private tabs can disallow storage. Play still works.
   }
@@ -114,27 +134,18 @@ function loadPreferences() {
 
 function saveBlunderPrompted() {
   blunderPrompted = true;
-  try {
-    localStorage.setItem('rook.blunderPrompted', '1');
-  } catch {
-    // Storage may be disabled in private tabs or local files.
-  }
+  storeSet('rook.blunderPrompted', '1');
 }
 
 function saveAdaptive(next) {
   adaptiveRating = Math.max(0, Math.min(1000, Math.round(next)));
-  try {
-    localStorage.setItem('rook.adaptive', String(adaptiveRating));
-  } catch {
-    // Storage may be disabled in private tabs or local files.
-  }
+  storeSet('rook.adaptive', String(adaptiveRating));
 }
 
 function miniature(board) {
-  const grid = document.createElement('span');
-  grid.className = 'miniature';
+  const grid = el('span', 'miniature');
   grid.dataset.set = preferences.set;
-  grid.setAttribute('aria-hidden', 'true');
+  attr(grid, 'aria-hidden', 'true');
   for (const [index, piece] of [...board].entries()) {
     if (piece === '.') continue;
     const image = new Image();
@@ -147,10 +158,10 @@ function miniature(board) {
 }
 
 function start(engine) {
-  const board = createBoard(document.querySelector('#board'), play);
-  const strip = createStrip(document.querySelector('#strip'), action, preview);
-  const openings = document.querySelector('#openings');
-  const moveHistory = document.querySelector('#history');
+  const board = createBoard($('#board'), play);
+  const strip = createStrip($('#strip'), action, preview);
+  const openings = $('#openings');
+  const moveHistory = $('#history');
   const scrub = review.querySelector('#scrub');
   const ribbon = review.querySelector('#ribbon');
   const openingBanner = review.querySelector('#opening-banner');
@@ -159,6 +170,7 @@ function start(engine) {
   const gameArc = finish.querySelector('#game-arc');
   const sparkLine = review.querySelector('#spark-line');
   const sparkFill = review.querySelector('#spark-fill');
+  const sparkBlack = review.querySelector('#spark-black');
   const scanProgress = review.querySelector('#scan-progress');
   const reviewMomentsBtn = review.querySelector('#review-moments');
   const momentPips = review.querySelector('#moment-pips');
@@ -176,7 +188,21 @@ function start(engine) {
   const playAnywayBtn = advice.querySelector('#play-anyway');
   const adviceReturn = advice.querySelector('[data-action="return"]');
   const adviceDismiss = advice.querySelector('[data-action="dismiss"]:not(#take-back)');
-  const gallery = document.querySelector('#sets');
+  const folio = $('#folio');
+  const folioWarmup = $('#folio-warmup');
+  const folioTerrain = $('#folio-terrain');
+  const folioExplore = $('#folio-explore');
+  const terrainPlot = $('.terrain-plot');
+  const ftWhite = $('#ft-w');
+  const ftBlack = $('#ft-b');
+  const ftLine = $('#ft-l');
+  const ftPlay = $('#ft-play');
+  const ftPips = $('#ft-pips');
+  const folioScoresheet = $('#folio-moves ol');
+  const blunderPill = $('#blunder-pill');
+  const bpTitle = $('#bp-title');
+  const bpPrev = $('#bp-prev');
+  const gallery = $('#sets');
   const picker = gallery && setPicker(set => {
     if (state.panel !== 'Closed') return;
     action('save', { set });
@@ -184,10 +210,7 @@ function start(engine) {
   if (gallery) {
     const materials = { Graphite: 'Ivory & matte ink', Prism: 'Tinted resin', Atelier: 'Porcelain & walnut' };
     for (const radio of picker.group.children) {
-      const material = document.createElement('span');
-      material.className = 'material';
-      material.textContent = materials[radio.dataset.set];
-      radio.append(material);
+      radio.append(el('span', 'material', materials[radio.dataset.set]));
     }
     gallery.append(picker.group);
     gallery.hidden = false;
@@ -205,6 +228,7 @@ function start(engine) {
   let fileRequest = 0;
   let tip = null;
   let threatActive = false;
+  let threatKeyDown = 0;
   let adviceContent;
   let adviceBeforeThreat = null;
   let insight = null;
@@ -217,6 +241,7 @@ function start(engine) {
   let harvestedNotice = '';
   let drillSession = null;
   let renderedMomentsKey = '';
+  let renderedFolioPipsKey = '';
   let retryMoment = null;
   let retryRefutationLine = null;
   let storyIndex = null;
@@ -242,6 +267,56 @@ function start(engine) {
     reviewFrame = null;
   }
 
+  function positionBlunderPill() {
+    if (!blunderPill) return;
+    const show = Boolean(pendingBlunder && !threatActive && !previewState && !study.active && state?.panel === 'Closed');
+    blunderPill.hidden = !show;
+    if (!show) return;
+    const bw = boardEl.clientWidth;
+    const bh = boardEl.clientHeight;
+    if (!bw || !bh) return;
+    const cw = bw / 8;
+    const ch = bh / 8;
+    const pw = blunderPill.offsetWidth;
+    const ph = blunderPill.offsetHeight;
+    const pad = 6;
+    const gap = 6;
+    const minX = pad;
+    const maxX = Math.max(minX, bw - pw - pad);
+    const minY = pad;
+    const maxY = Math.max(minY, bh - ph - pad);
+    const tSq = flipped ? 63 - pendingBlunder.to : pendingBlunder.to;
+    const oSq = flipped ? 63 - pendingBlunder.from : pendingBlunder.from;
+    const tCol = tSq % 8, tRow = Math.floor(tSq / 8);
+    const oCol = oSq % 8, oRow = Math.floor(oSq / 8);
+    const hits = (x, y, c, r) => x < (c + 1) * cw && x + pw > c * cw && y < (r + 1) * ch && y + ph > r * ch;
+    const clear = (x, y) => !hits(x, y, tCol, tRow) && !hits(x, y, oCol, oRow);
+    const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+    const cx = clamp((tCol + 0.5) * cw - pw / 2, minX, maxX);
+    const candidates = [
+      [cx, tRow * ch - ph - gap],
+      [cx, (tRow + 1) * ch + gap],
+      [clamp(tCol * cw - pw - gap, minX, maxX), clamp((tRow + 0.5) * ch - ph / 2, minY, maxY)],
+      [clamp((tCol + 1) * cw + gap, minX, maxX), clamp((tRow + 0.5) * ch - ph / 2, minY, maxY)],
+      [cx, oRow * ch - ph - gap],
+      [cx, (oRow + 1) * ch + gap],
+    ];
+    let pos = candidates.find(([x, y]) => x >= minX && x <= maxX && y >= minY && y <= maxY && clear(x, y));
+    if (!pos) {
+      for (let step = 1; step <= 7 && !pos; step++) {
+        for (const dir of [-1, 1]) {
+          const row = tRow + dir * step;
+          if (row < 0 || row >= 8) continue;
+          const py = clamp((row + 0.5) * ch - ph / 2, minY, maxY);
+          if (clear(cx, py)) { pos = [cx, py]; break; }
+        }
+      }
+    }
+    const [x, y] = pos || [cx, clamp(tRow * ch - ph - gap, minY, maxY)];
+    blunderPill.style.left = `${Math.round(x)}px`;
+    blunderPill.style.top = `${Math.round(y)}px`;
+  }
+
   function stopPreview(restore = true) {
     if (previewTimer) {
       clearTimeout(previewTimer);
@@ -251,7 +326,7 @@ function start(engine) {
     previewState = null;
     previewLineBtn.textContent = 'Preview';
     previewLineBtn.classList.toggle('primary', threatActive);
-    previewLineBtn.setAttribute('aria-label', threatActive ? 'Preview threat line' : 'Preview tactical line');
+    attr(previewLineBtn, 'aria-label', threatActive ? 'Preview threat line' : 'Preview tactical line');
     if (savedAdviceDetail) {
       advice.querySelector('span').textContent = savedAdviceDetail;
       savedAdviceDetail = '';
@@ -259,6 +334,7 @@ function start(engine) {
     if (restore && state) {
       board.render(state, { ...preferences, flipped, animate: false, moved: false, tip });
     }
+    positionBlunderPill();
   }
 
   function previewMovesForCurrent() {
@@ -267,10 +343,10 @@ function start(engine) {
       if (Array.isArray(pendingBlunder.line) && pendingBlunder.line.length >= 2) {
         return pendingBlunder.line;
       }
-      if (tip?.refutation) {
+      if (pendingBlunder.refutation) {
         return [
           { from: pendingBlunder.from, to: pendingBlunder.to, promotion: pendingBlunder.promotion || null },
-          tip.refutation,
+          pendingBlunder.refutation,
         ];
       }
     }
@@ -300,9 +376,10 @@ function start(engine) {
     if (!frames.length) return;
     savedAdviceDetail = advice.querySelector('span').textContent;
     previewState = { step: 0 };
+    positionBlunderPill();
     previewLineBtn.textContent = 'Stop';
     previewLineBtn.classList.remove('primary');
-    previewLineBtn.setAttribute('aria-label', 'Stop preview');
+    attr(previewLineBtn, 'aria-label', 'Stop preview');
     function advance() {
       if (!previewState) return;
       if (previewState.step === frames.length) return stopPreview(true);
@@ -325,12 +402,24 @@ function start(engine) {
     advance();
   }
 
+  function renderFolioWarmup() {
+    if (!folioWarmup) return;
+    const { due } = drills.counts();
+    if (folioWarmup.hidden = !due || !!drillSession) return;
+    $('#folio-wtext').textContent = `${due} ${due === 1 ? 'moment' : 'moments'} ready to revisit`;
+    const top = drills.topMotifs(1)[0]?.name || '';
+    const motifEl = $('#folio-wmotif');
+    motifEl.textContent = top;
+    motifEl.hidden = !top;
+  }
+
   function updateDrillsBadge() {
     const { total, due } = drills.counts();
     drillsBadge.textContent = String(due);
     drillsBadge.hidden = due === 0;
     drillsBtn.title = due > 0 ? `Mistake notebook (${due} due) (D)` : 'Mistake notebook (D)';
-    drillsBtn.setAttribute('aria-label', due > 0 ? `Mistake notebook, ${due} due` : `Mistake notebook, ${total} saved`);
+    attr(drillsBtn, 'aria-label', due > 0 ? `Mistake notebook, ${due} due` : `Mistake notebook, ${total} saved`);
+    renderFolioWarmup();
   }
 
   function resetReview() {
@@ -347,9 +436,13 @@ function start(engine) {
     solvedBaseFen = null;
     solvedLine = null;
     renderedMomentsKey = '';
+    renderedFolioPipsKey = '';
     momentPips.replaceChildren();
-    sparkLine.setAttribute('points', '');
-    sparkFill.setAttribute('points', '');
+    ftPips?.replaceChildren();
+    if (folioTerrain) folioTerrain.hidden = true;
+    attr(sparkLine, 'points', '');
+    attr(sparkFill, 'points', '');
+    attr(sparkBlack, 'points', '');
     scanProgress.hidden = true;
     reviewMomentsBtn.hidden = true;
   }
@@ -357,11 +450,11 @@ function start(engine) {
   function scheduleReview() {
     cancelReview();
     if (!reviewRecord || reviewData?.finished || state?.bot ||
-        document.querySelector('dialog[open]') || document.hidden) return;
+        $('dialog[open]') || document.hidden) return;
     function step() {
       reviewFrame = null;
       if (!reviewRecord || reviewData?.finished || state?.bot ||
-          document.querySelector('dialog[open]') || document.hidden) return;
+          $('dialog[open]') || document.hidden) return;
       const status = engine.reviewStep(1, 8000);
       reviewData = engine.reviewData();
       if (reviewData?.finished && harvestPending) {
@@ -375,6 +468,7 @@ function start(engine) {
         }
       }
       if (study.active) renderTimeline(study.moves ?? state.moves);
+      renderFolio(study.moves ?? state.moves);
       if (!finish.hidden) renderResult();
       if (status === 1) reviewFrame = requestAnimationFrame(step);
     }
@@ -416,7 +510,7 @@ function start(engine) {
     saveDrillBtn.hidden = !canSaveDrill;
     previewLineBtn.hidden = !canPreview;
     previewLineBtn.textContent = 'Preview';
-    previewLineBtn.setAttribute('aria-label', threat ? 'Preview threat line' : 'Preview tactical line');
+    attr(previewLineBtn, 'aria-label', threat ? 'Preview threat line' : 'Preview tactical line');
     previewLineBtn.classList.toggle('primary', !!threat);
     practiceDrillBtn.hidden = !canPracticeDrill;
     prevMomentBtn.hidden = !hasPrev;
@@ -429,7 +523,7 @@ function start(engine) {
     adviceReturn.textContent = donePrimary ? 'Done' : 'Return';
     adviceReturn.hidden = !!threat;
     adviceDismiss.hidden = !!blunder;
-    adviceDismiss.setAttribute('aria-label', threat ? 'Dismiss threat' : 'Dismiss tip');
+    attr(adviceDismiss, 'aria-label', threat ? 'Dismiss threat' : 'Dismiss tip');
     advice.hidden = false;
     advice.scrollIntoView({ block: 'nearest' });
   }
@@ -488,50 +582,41 @@ function start(engine) {
 
   function showDrills() {
     pauseForDialog();
-    const listEl = document.querySelector('#drill-list');
-    const summaryEl = document.querySelector('#drills-summary');
-    const motifsEl = document.querySelector('#drills-motifs');
-    const practiceBtn = document.querySelector('#practice-drills');
-    const noteEl = document.querySelector('#drills-note');
+    const listEl = $('#drill-list');
+    const summaryEl = $('#drills-summary');
+    const motifsEl = $('#drills-motifs');
+    const practiceBtn = $('#practice-drills');
+    const noteEl = $('#drills-note');
     const items = drills.entries();
     const { total, due, mastered } = drills.counts();
     summaryEl.textContent = total
       ? `${due} due · ${total} saved${mastered ? ` · ${mastered} mastered` : ''}`
       : 'On this device · Spaced practice from your games';
+    const meterEl = $('#drills-meter');
+    meterEl.hidden = !total;
+    if (total) {
+      const masteredPct = (mastered / total) * 100;
+      const duePct = Math.min(100 - masteredPct, (due / total) * 100);
+      $('#drills-mastered').style.width = `${masteredPct}%`;
+      $('#drills-due').style.width = `${duePct}%`;
+    }
     const motifs = drills.topMotifs(3);
-    motifsEl.replaceChildren(...motifs.map(({ name, count }) => {
-      const chip = document.createElement('span');
-      chip.className = 'motif-chip';
-      chip.textContent = `${name} · ${count}`;
-      return chip;
-    }));
+    motifsEl.replaceChildren(...motifs.map(({ name, count }) => el('span', 'motif-chip', `${name} · ${count}`)));
     motifsEl.hidden = !motifs.length;
     practiceBtn.hidden = !total;
-    practiceBtn.textContent = due > 0 ? `Practice ${due} due` : `Practice all (${total})`;
+    practiceBtn.textContent = due > 0 ? `Warm up (${due} due)` : `Practice all (${total})`;
     noteEl.textContent = drills.message || (total ? '' : 'Missed tactics and blunders from games against Rook collect here for spaced practice.');
     listEl.replaceChildren(...items.map(drill => {
-      const row = document.createElement('div');
-      row.className = 'drill-row';
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'tool record';
-      const title = document.createElement('strong');
-      title.textContent = drill.motif;
-      const summary = document.createElement('span');
-      summary.textContent = drill.playedSan ? `Played ${drill.playedSan}` : `${drill.side === 'white' ? 'White' : 'Black'} to move`;
-      const status = document.createElement('span');
-      status.className = 'drill-status';
-      const label = drills.statusLabel(drill);
-      status.textContent = label;
-      status.dataset.state = label === 'Due now' ? 'due' : label === 'Mastered' ? 'mastered' : 'scheduled';
-      btn.append(miniature(drill.board), title, summary, status);
-      btn.addEventListener('click', () => startDrills(drill.id));
-      const del = document.createElement('button');
-      del.type = 'button';
-      del.className = 'tool drill-remove';
-      del.textContent = '×';
-      del.setAttribute('aria-label', `Remove ${drill.motif} drill`);
-      del.addEventListener('click', () => {
+      const row = el('div', 'drill-row');
+      const btn = el('button', 'tool record');
+      const status = el('span', 'drill-status', drills.statusLabel(drill));
+      status.dataset.state = status.textContent === 'Due now' ? 'due' : status.textContent === 'Mastered' ? 'mastered' : 'scheduled';
+      btn.append(miniature(drill.board), el('strong', '', drill.motif),
+        el('span', '', drill.playedSan ? `Played ${drill.playedSan}` : `${drill.side === 'white' ? 'White' : 'Black'} to move`), status);
+      on(btn, 'click', () => startDrills(drill.id));
+      const del = el('button', 'tool drill-remove', '×');
+      attr(del, 'aria-label', `Remove ${drill.motif} drill`);
+      on(del, 'click', () => {
         drills.remove(drill.id);
         updateDrillsBadge();
         showDrills();
@@ -585,6 +670,7 @@ function start(engine) {
     const hasStory = idx !== null && moments.length > 1;
     const hasNext = hasStory && idx + 1 < moments.length;
     board.render(state, { ...preferences, flipped, animate: false, moved: false, tip });
+    positionBlunderPill();
     showAdviceBox({
       title: hasStory
         ? `${idx + 1}/${moments.length} · ${moment.title}`
@@ -673,6 +759,7 @@ function start(engine) {
   }
 
   function preview(settings) {
+    document.body.dataset.set = settings.set;
     board.render(state, { ...settings, flipped, animate: false, moved: false, tip });
     picker?.select(settings.set);
   }
@@ -680,11 +767,105 @@ function start(engine) {
   function renderSidebar(moves) {
     openings.hidden = study.active || state.human === 'black' || state.over || state.moves.length > 0 || engine.fen() !== initial;
     moveHistory.hidden = !openings.hidden;
-    document.querySelector('#side-review').hidden = !moves.length || study.active || state.over;
+    $('#side-review').hidden = !moves.length || study.active || state.over;
     const scoresheet = moveHistory.querySelector('ol');
     scoreMoves(scoresheet, moves, state.moves.length, action);
     const selected = scoresheet.querySelector('[aria-current]');
     if (selected) scoresheet.scrollTop = selected.offsetTop - scoresheet.clientHeight / 2;
+  }
+
+  function winSeriesPoints(winPct, end, height, pad) {
+    const span = height - 2 * pad;
+    const mid = height / 2;
+    const pts = winPct.map((wp, i) => [
+      Math.min(100, (i / end) * 100),
+      (height - pad) - (Math.max(0, Math.min(100, wp)) / 100) * span,
+    ]);
+    const line = pts.map(([x, y]) => `${x.toFixed(2)},${y.toFixed(2)}`).join(' ');
+    return { line, area: `0,${mid} ${line} ${pts[pts.length - 1][0].toFixed(2)},${mid}` };
+  }
+
+  function buildMomentPip(moment, idx, end, moves, yPct = 50) {
+    const pip = el('button', 'moment-pip');
+    pip.dataset.kind = moment.kind;
+    pip.dataset.ply = String(moment.ply);
+    pip.dataset.index = String(idx);
+    pip.style.left = `${(moment.ply / end) * 100}%`;
+    if (yPct !== 50) pip.style.top = `${yPct.toFixed(1)}%`;
+    const moveText = moves[moment.ply] || `Move ${Math.floor(moment.ply / 2) + 1}`;
+    const delta = (moment.winAfter ?? 50) - (moment.winBefore ?? 50);
+    const swing = delta ? ` (${delta > 0 ? '+' : ''}${delta}%)` : '';
+    const label = `${moveText} · ${moment.title}${swing}`;
+    attr(pip, 'aria-label', `Key moment ${idx + 1} of ${reviewData?.moments?.length ?? 0}: ${label}`);
+    pip.title = label;
+    on(pip, 'click', () => {
+      if (moment.kind === 'ResourcefulSave') revealMoment(moment, idx);
+      else exploreMoment(moment, idx);
+    });
+    return pip;
+  }
+
+  function renderFolio(moves) {
+    if (!folio) return;
+    const mode = state.level === 'Local' ? 'Two players' : `Rook · ${state.level}`;
+    const style = state.level === 'Local' ? 'Local board' : (state.style || 'Balanced');
+    const op = state.opening ? `${state.opening.eco} · ${state.opening.name}` : '';
+    $('#folio-opening').textContent = drillSession ? 'Mistake notebook' : op || mode;
+    $('#folio-meta').textContent = drillSession
+      ? `Drill ${drillSession.index + 1} of ${drillSession.queue.length}`
+      : op ? `${mode} · ${style}` : style;
+    const cal = $('#folio-cal');
+    if (!(cal.hidden = !!drillSession || state.level !== 'Adaptive')) {
+      cal.style.setProperty('--rating', `${Math.max(0, Math.min(100, Math.round((state.adaptive ?? adaptiveRating) / 10)))}%`);
+    }
+    renderFolioWarmup();
+    const end = moves.length;
+    const winPct = !study.variation && !drillSession ? reviewData?.winPct : null;
+    const showTerrain = Boolean(folioTerrain && end > 0 && winPct?.length >= 2);
+    if (folioTerrain) folioTerrain.hidden = !showTerrain;
+    const moments = !study.variation && !drillSession && end > 0 ? (reviewData?.moments ?? []) : [];
+    if (showTerrain) {
+      const ply = state.moves.length;
+      const { line, area } = winSeriesPoints(winPct, end, 28, 2);
+      attr(ftLine, 'points', line);
+      attr(ftWhite, 'points', area);
+      attr(ftBlack, 'points', area);
+      const px = Math.max(0.6, Math.min(99.4, (ply / end) * 100)).toFixed(2);
+      attr(ftPlay, 'x1', px);
+      attr(ftPlay, 'x2', px);
+      attr(terrainPlot, 'aria-valuemax', String(end));
+      attr(terrainPlot, 'aria-valuenow', String(ply));
+      attr(terrainPlot, 'aria-valuetext', moves[ply - 1] || 'Starting position');
+      folioExplore.hidden = !reviewData?.finished || !moments.length;
+      const fKey = `${end}:${moments.map(m => `${m.ply}:${m.kind}`).join('|')}`;
+      if (fKey !== renderedFolioPipsKey) {
+        renderedFolioPipsKey = fKey;
+        ftPips.replaceChildren(...moments.map((m, idx) => {
+          const wp = winPct[Math.min(winPct.length - 1, m.ply)] ?? 50;
+          const yPct = ((26 - (Math.max(0, Math.min(100, wp)) / 100) * 24) / 28) * 100;
+          return buildMomentPip(m, idx, end, moves, yPct);
+        }));
+      }
+      for (const pip of ftPips.children) {
+        attr(pip, 'aria-current', String(Number(pip.dataset.ply) === ply));
+        pip.dataset.solved = String(storySolved.has(Number(pip.dataset.index)));
+      }
+    }
+    $('#folio-var').hidden = $('#folio-main').hidden = !study.variation;
+    $('#folio-empty').hidden = moves.length > 0;
+    folioScoresheet.hidden = !moves.length;
+    scoreMoves(folioScoresheet, moves, state.moves.length, action);
+    if (folioScoresheet.children.length) {
+      const byPly = moments.length ? new Map(moments.map(m => [m.ply, m.kind])) : null;
+      for (let i = 0; i < folioScoresheet.children.length; i++) {
+        const btn = folioScoresheet.children[i].firstChild;
+        const kind = byPly?.get(i);
+        if (kind) btn.dataset.moment = kind;
+        else delete btn.dataset.moment;
+      }
+    }
+    const current = folioScoresheet.querySelector('[aria-current]');
+    if (current) folioScoresheet.scrollTop = current.offsetTop - folioScoresheet.clientHeight / 2;
   }
 
   function renderTimeline(moves) {
@@ -699,8 +880,8 @@ function start(engine) {
     reviewArc.textContent = arcText;
     reviewArc.hidden = !arcText;
     openingBanner.hidden = !openingText && !arcText;
-    document.querySelector('#line-name').textContent = study.practice ? 'Practice' : study.variation ? 'Variation' : 'Review';
-    document.querySelector('#progress').textContent = `${ply} / ${end}`;
+    $('#line-name').textContent = study.practice ? 'Practice' : study.variation ? 'Variation' : 'Review';
+    $('#progress').textContent = `${ply} / ${end}`;
     for (const button of review.querySelectorAll('[data-action="first"], [data-action="previous"]')) button.disabled = !ply;
     for (const button of review.querySelectorAll('[data-action="last"], [data-action="next"]')) button.disabled = ply === end;
     review.querySelector('[data-action="main"]').hidden = !study.variation;
@@ -708,23 +889,19 @@ function start(engine) {
     scrub.max = end;
     scrub.disabled = !end;
     scrub.value = ply;
-    scrub.setAttribute('aria-valuetext', moves[ply - 1] || 'Starting position');
+    attr(scrub, 'aria-valuetext', moves[ply - 1] || 'Starting position');
     scrub.style.setProperty('--played', `${end ? 100 * ply / end : 0}%`);
 
     const winPct = !study.variation && !study.practice ? reviewData?.winPct : null;
     if (end > 0 && winPct?.length >= 2) {
-      const pts = winPct.map((wp, i) => {
-        const x = Math.min(100, (i / end) * 100);
-        const y = 21 - (Math.max(0, Math.min(100, wp)) / 100) * 20;
-        return [x, y];
-      });
-      const line = pts.map(([x, y]) => `${x.toFixed(2)},${y.toFixed(2)}`).join(' ');
-      const lastX = pts[pts.length - 1][0];
-      sparkLine.setAttribute('points', line);
-      sparkFill.setAttribute('points', `0,22 ${line} ${lastX.toFixed(2)},22`);
+      const { line, area } = winSeriesPoints(winPct, end, 22, 1);
+      attr(sparkLine, 'points', line);
+      attr(sparkFill, 'points', area);
+      attr(sparkBlack, 'points', area);
     } else {
-      sparkLine.setAttribute('points', '');
-      sparkFill.setAttribute('points', '');
+      attr(sparkLine, 'points', '');
+      attr(sparkFill, 'points', '');
+      attr(sparkBlack, 'points', '');
     }
 
     const scanning = !study.variation && !study.practice && reviewData && !reviewData.finished && reviewData.total > 0;
@@ -741,26 +918,10 @@ function start(engine) {
     const momentsKey = moments.map(m => `${m.ply}:${m.kind}`).join('|');
     if (momentsKey !== renderedMomentsKey) {
       renderedMomentsKey = momentsKey;
-      momentPips.replaceChildren(...moments.map((moment, idx) => {
-        const pip = document.createElement('button');
-        pip.type = 'button';
-        pip.className = 'moment-pip';
-        pip.dataset.kind = moment.kind;
-        pip.dataset.ply = String(moment.ply);
-        pip.dataset.index = String(idx);
-        pip.style.left = `${(moment.ply / end) * 100}%`;
-        const label = moves[moment.ply] ? `${moves[moment.ply]} · ${moment.title}` : moment.title;
-        pip.setAttribute('aria-label', `Key moment ${idx + 1} of ${moments.length}: ${label}`);
-        pip.title = label;
-        pip.addEventListener('click', () => {
-          if (moment.kind === 'ResourcefulSave') revealMoment(moment, idx);
-          else exploreMoment(moment, idx);
-        });
-        return pip;
-      }));
+      momentPips.replaceChildren(...moments.map((moment, idx) => buildMomentPip(moment, idx, end, moves)));
     }
     for (const pip of momentPips.children) {
-      pip.setAttribute('aria-current', String(Number(pip.dataset.ply) === ply));
+      attr(pip, 'aria-current', String(Number(pip.dataset.ply) === ply));
       pip.dataset.solved = String(storySolved.has(Number(pip.dataset.index)));
     }
 
@@ -786,21 +947,37 @@ function start(engine) {
     if (moments.length >= 2) {
       explore.hidden = false;
       explore.textContent = `Explore ${moments.length} moments`;
-      explore.setAttribute('aria-label', `Explore ${moments.length} key moments from this game`);
+      attr(explore, 'aria-label', `Explore ${moments.length} key moments from this game`);
     } else if (insight) {
       explore.hidden = false;
       const number = state.moves[insight.ply].split('.')[0];
       explore.textContent = `Explore ${number}`;
-      explore.setAttribute('aria-label', `Explore move ${number}: ${insight.title}`);
+      attr(explore, 'aria-label', `Explore move ${number}: ${insight.title}`);
     } else if (moments.length === 1) {
       explore.hidden = false;
       const m = moments[0];
       const number = (state.moves[m.ply] ?? '').split('.')[0] || String(Math.floor(m.ply / 2) + 1);
       explore.textContent = `Explore ${number}`;
-      explore.setAttribute('aria-label', `Explore move ${number}: ${m.title}`);
+      attr(explore, 'aria-label', `Explore move ${number}: ${m.title}`);
     } else {
       explore.hidden = true;
     }
+  }
+
+  function clearAdviceState() {
+    cancelHint();
+    stopPreview(false);
+    advice.hidden = true;
+    advice.classList.remove('blunder', 'threat');
+    for (const n of [showIdea, showThreatBtn, showMoveBtn, playHintBtn, saveDrillBtn,
+        previewLineBtn, practiceDrillBtn, prevMomentBtn, nextMomentBtn, nextDrillBtn, takeBackBtn, playAnywayBtn]) {
+      n.hidden = true;
+    }
+    adviceDismiss.hidden = false;
+    retryRefutationLine = pendingBlunder = tip = null;
+    threatActive = false;
+    threatKeyDown = 0;
+    positionBlunderPill();
   }
 
   function render({ dragged = false, replaced = false, fresh = false } = {}) {
@@ -823,28 +1000,8 @@ function start(engine) {
     const changed = !previous || replaced || fresh || changedSeat || state.moves.length !== previous.moves.length ||
       state.over !== previous.over || state.level !== previous.level || state.style !== previous.style || state.offered !== previous.offered;
     if (changed || (threatActive && state.panel !== 'Closed')) {
-      cancelHint();
-      stopPreview(false);
-      advice.hidden = true;
-      advice.classList.remove('blunder', 'threat');
-      retryRefutationLine = null;
-      showIdea.hidden = true;
-      showThreatBtn.hidden = true;
-      showMoveBtn.hidden = true;
-      playHintBtn.hidden = true;
-      saveDrillBtn.hidden = true;
-      previewLineBtn.hidden = true;
-      practiceDrillBtn.hidden = true;
-      prevMomentBtn.hidden = true;
-      nextMomentBtn.hidden = true;
-      nextDrillBtn.hidden = true;
-      takeBackBtn.hidden = true;
-      playAnywayBtn.hidden = true;
-      adviceDismiss.hidden = false;
-      pendingBlunder = null;
+      clearAdviceState();
       adviceBeforeThreat = null;
-      threatActive = false;
-      tip = null;
     }
     if (changed) {
       if (study.active && !replaced) study.advance();
@@ -861,6 +1018,7 @@ function start(engine) {
           const delta = isDraw ? 15 : humanWon ? 85 : -75;
           saveAdaptive(adaptiveRating + delta);
           engine.setAdaptive(adaptiveRating);
+          state.adaptive = adaptiveRating;
         }
         if (state.level !== 'Local' && !isDraw && !humanWon &&
             !preferences.blunderGuard && !blunderPrompted && engine.hasGuardableBlunder()) {
@@ -875,6 +1033,7 @@ function start(engine) {
       const canSave = !!engine.save() && !engine.pgn().includes('[SetUp "1"]');
       strip.renderGameSave({ canSave, message: history.message });
     }
+    document.body.dataset.set = preferences.set;
     board.render(state, { ...preferences, flipped, animate, moved, tip, study: study.active });
     strip.render(state, {
       ...preferences, flipped, moves, study: study.active, practice: study.practice, replaced,
@@ -882,6 +1041,7 @@ function start(engine) {
     });
     picker?.select(preferences.set);
     if (openings && changed) renderSidebar(moves);
+    renderFolio(moves);
     restart.hidden = state.over || study.active;
     finish.hidden = !state.over || study.active;
     if (!finish.hidden) renderResult();
@@ -897,6 +1057,7 @@ function start(engine) {
     }
     schedule(animate ? 110 : 0);
     scheduleReview();
+    positionBlunderPill();
   }
 
   function cancelReply() {
@@ -911,7 +1072,7 @@ function start(engine) {
 
   function schedule(delay) {
     cancelReply();
-    if (!state.bot || state.panel !== 'Closed' || document.querySelector('dialog[open]') || document.hidden) {
+    if (!state.bot || state.panel !== 'Closed' || $('dialog[open]') || document.hidden) {
       engine.suspend();
       return;
     }
@@ -959,17 +1120,22 @@ function start(engine) {
           from: warn.from,
           to: warn.to,
           promotion: warn.promotion || '',
+          refutation: warn.refutation || null,
           line: Array.isArray(warn.line) ? warn.line : null,
           gesture,
         };
-        tip = { from: warn.from, to: warn.to, refutation: warn.refutation, focal: [], blunder: true };
+        const canPreview = Boolean(warn.refutation) || (Array.isArray(warn.line) && warn.line.length >= 2);
+        tip = { from: warn.from, to: warn.to, promotion: warn.promotion || '', focal: [], blunder: true };
         board.render(state, { ...preferences, flipped, animate: false, moved: false, tip });
         showAdviceBox({
           title: warn.title,
           detail: warn.detail,
           blunder: true,
-          canPreview: Boolean(warn.refutation) || (Array.isArray(warn.line) && warn.line.length >= 2),
+          canPreview,
         });
+        if (bpTitle) bpTitle.textContent = warn.title;
+        if (bpPrev) bpPrev.hidden = !canPreview;
+        positionBlunderPill();
         return;
       }
     }
@@ -1012,8 +1178,8 @@ function start(engine) {
 
   function showHistory() {
     pauseForDialog();
-    const records = document.querySelector('#records');
-    const note = document.querySelector('#library-note');
+    const records = $('#records');
+    const note = $('#library-note');
     const entries = history.entries();
     records.replaceChildren();
     note.textContent = history.message || (entries.length ? '' : 'Your games will appear here after your first move.');
@@ -1024,10 +1190,10 @@ function start(engine) {
       shown += batch.length;
       older.hidden = shown === entries.length;
     }
-    const older = document.querySelector('#older');
+    const older = $('#older');
     older.onclick = showMore;
     showMore();
-    const libDrills = document.querySelector('#library-drills');
+    const libDrills = $('#library-drills');
     const { total, due } = drills.counts();
     libDrills.hidden = total === 0;
     libDrills.textContent = due > 0 ? `Mistake notebook (${due} due)` : 'Mistake notebook';
@@ -1036,21 +1202,17 @@ function start(engine) {
   }
 
   function historyButton(entry, note) {
-    const item = document.createElement('button');
-    item.className = 'tool record';
-    const title = document.createElement('strong');
-    title.textContent = entry.players;
-    const summary = document.createElement('span');
+    const item = el('button', 'tool record');
+    const title = el('strong', '', entry.players);
     const count = Math.ceil(entry.ply / 2);
-    summary.textContent = `${entry.over ? entry.status : 'In progress'} · ${count} ${count === 1 ? 'move' : 'moves'}`;
-    const date = document.createElement('time');
-    date.textContent = new Date(entry.date).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+    const summary = el('span', '', `${entry.over ? entry.status : 'In progress'} · ${count} ${count === 1 ? 'move' : 'moves'}`);
+    const date = el('time', '', new Date(entry.date).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }));
     if (history.current?.key === entry.key) {
-      item.setAttribute('aria-current', 'true');
+      attr(item, 'aria-current', 'true');
       title.append(' · Current');
     }
     item.append(miniature(entry.board), title, summary, date);
-    item.addEventListener('click', () => {
+    on(item, 'click', () => {
       if (history.load(entry)) replaceGame(false);
       else note.textContent = 'This game could not be opened. Your board is unchanged.';
     });
@@ -1062,7 +1224,7 @@ function start(engine) {
     if (!data) return;
     const type = pgn ? 'application/x-chess-pgn' : 'application/octet-stream';
     const url = URL.createObjectURL(new Blob([data], { type }));
-    const link = document.createElement('a');
+    const link = el('a');
     link.href = url;
     link.download = pgn ? 'Rook.pgn' : 'Rook.rook';
     link.hidden = true;
@@ -1088,10 +1250,10 @@ function start(engine) {
     }
   }
 
-  document.querySelector('#copy-fen').addEventListener('click', copyFen);
-  gameFile.addEventListener('change', () => { if (gameFile.files.length) gameText.value = ''; });
-  gameText.addEventListener('input', () => { if (gameText.value) gameFile.value = ''; });
-  loadGame.addEventListener('click', async () => {
+  on($('#copy-fen'), 'click', copyFen);
+  on(gameFile, 'change', () => { if (gameFile.files.length) gameText.value = ''; });
+  on(gameText, 'input', () => { if (gameText.value) gameFile.value = ''; });
+  on(loadGame, 'click', async () => {
     const file = gameFile.files[0];
     const binary = /\.rook$/i.test(file?.name);
     if (!file && !gameText.value.trim()) {
@@ -1155,8 +1317,9 @@ function start(engine) {
       });
     }
     const step = review.querySelector('.steps button:enabled');
-    if (step && !review.contains(document.activeElement)) step.focus({ preventScroll: true });
-    if (entering) document.querySelector('#game').scrollIntoView({ block: 'nearest' });
+    const keepFocus = review.contains(document.activeElement) || folio?.contains(document.activeElement);
+    if (step && !keepFocus) step.focus({ preventScroll: true });
+    if (entering) $('#game').scrollIntoView({ block: 'nearest' });
     return true;
   }
 
@@ -1164,6 +1327,7 @@ function start(engine) {
     if (!tip || !tip.nudgeOnly) return;
     tip = { ...tip, nudgeOnly: false };
     board.render(state, { ...preferences, flipped, animate: false, moved: false, tip });
+    positionBlunderPill();
     showAdviceBox({
       title: tip.title,
       detail: tip.detail,
@@ -1188,6 +1352,7 @@ function start(engine) {
     threatActive = true;
     tip = result && { ...result, threat: true };
     board.render(state, { ...preferences, flipped, animate: false, moved: false, tip });
+    positionBlunderPill();
     showAdviceBox({
       title: result?.title ?? (state.check ? 'Already in check' : 'No immediate threat'),
       detail: result?.detail ?? (state.check ? 'The king is already in check.'
@@ -1199,6 +1364,7 @@ function start(engine) {
   }
 
   function dismissThreat() {
+    threatKeyDown = 0;
     if (!threatActive) return false;
     stopPreview(false);
     threatActive = false;
@@ -1208,6 +1374,7 @@ function start(engine) {
     tip = saved?.tip ?? null;
     if (saved) showAdviceBox(saved.content);
     board.render(state, { ...preferences, flipped, animate: false, moved: false, tip });
+    positionBlunderPill();
     return true;
   }
 
@@ -1334,18 +1501,23 @@ function start(engine) {
               from: warn.from,
               to: warn.to,
               promotion: promoLetter,
+              refutation: warn.refutation || null,
               line: Array.isArray(warn.line) ? warn.line : null,
               gesture: savedPromo.gesture,
             };
-            tip = { from: warn.from, to: warn.to, refutation: warn.refutation, focal: [], blunder: true };
+            const canPreview = Boolean(warn.refutation) || (Array.isArray(warn.line) && warn.line.length >= 2);
+            tip = { from: warn.from, to: warn.to, promotion: promoLetter, focal: [], blunder: true };
             render();
             board.render(state, { ...preferences, flipped, animate: false, moved: false, tip });
             showAdviceBox({
               title: warn.title,
               detail: warn.detail,
               blunder: true,
-              canPreview: Boolean(warn.refutation) || (Array.isArray(warn.line) && warn.line.length >= 2),
+              canPreview,
             });
+            if (bpTitle) bpTitle.textContent = warn.title;
+            if (bpPrev) bpPrev.hidden = !canPreview;
+            positionBlunderPill();
             return;
           }
           engine.move(savedPromo.from, savedPromo.to, promoLetter);
@@ -1368,6 +1540,7 @@ function start(engine) {
       case 'play-anyway': {
         const saved = pendingBlunder;
         pendingBlunder = null;
+        positionBlunderPill();
         advice.hidden = true;
         takeBackBtn.hidden = true;
         playAnywayBtn.hidden = true;
@@ -1461,31 +1634,8 @@ function start(engine) {
       case 'dismiss':
         if (dismissThreat()) { board.focus(); return; }
         if (drillSession) return action('return');
-        cancelHint();
-        stopPreview(false);
-        advice.hidden = true;
-        advice.classList.remove('blunder', 'threat');
-        showIdea.hidden = true;
-        showThreatBtn.hidden = true;
-        showMoveBtn.hidden = true;
-        playHintBtn.hidden = true;
-        saveDrillBtn.hidden = true;
-        previewLineBtn.hidden = true;
-        practiceDrillBtn.hidden = true;
-        prevMomentBtn.hidden = true;
-        nextMomentBtn.hidden = true;
-        nextDrillBtn.hidden = true;
-        takeBackBtn.hidden = true;
-        playAnywayBtn.hidden = true;
-        adviceDismiss.hidden = false;
-        retryMoment = null;
-        retryRefutationLine = null;
-        storyIndex = null;
-        solvedBaseFen = null;
-        solvedLine = null;
-        pendingBlunder = null;
-        threatActive = false;
-        tip = null;
+        clearAdviceState();
+        retryMoment = storyIndex = solvedBaseFen = solvedLine = null;
         render();
         board.focus();
         return;
@@ -1554,15 +1704,75 @@ function start(engine) {
     render();
   }
 
-  restart.disabled = instructions.disabled = shortcutsBtn.disabled = games.disabled = drillsBtn.disabled = false;
+  restart.disabled = instructions.disabled = shortcutsBtn.disabled = paletteBtn.disabled = games.disabled = drillsBtn.disabled = false;
+  if (!isMac) {
+    paletteBtn.title = 'Commands (Ctrl+K)';
+    paletteBtn.querySelector('kbd').textContent = 'Ctrl+K';
+  }
+  function syncPosture() {
+    const focus = document.body.dataset.posture === 'focus';
+    attr(studioToggle, 'aria-pressed', String(focus));
+    studioToggle.title = focus ? 'Studio view' : 'Focus view';
+  }
+  function togglePosture() {
+    const focus = document.body.dataset.posture !== 'focus';
+    if (focus) document.body.dataset.posture = 'focus';
+    else delete document.body.dataset.posture;
+    syncPosture();
+    storeSet('rook.posture', focus ? 'focus' : 'studio');
+  }
+  syncPosture();
+  on(studioToggle, 'click', togglePosture);
+  on(folioWarmup, 'click', () => startDrills(null));
   updateDrillsBadge();
-  scrub.addEventListener('input', () => seek(scrub.valueAsNumber));
-  const boardEl = document.querySelector('#board');
+  on(scrub, 'input', () => seek(scrub.valueAsNumber));
+  const boardEl = $('#board');
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(positionBlunderPill).observe(boardEl);
+  if (terrainPlot) {
+    let terrainDrag = null;
+    const seekTerrain = clientX => {
+      const end = (study.moves ?? state.moves).length;
+      const rect = terrainPlot.getBoundingClientRect();
+      if (!end || !rect.width) return;
+      const target = Math.max(0, Math.min(end, Math.round(((clientX - rect.left) / rect.width) * end)));
+      if (!study.active || target !== state.moves.length) seek(target);
+    };
+    on(terrainPlot, 'pointerdown', event => {
+      if (event.button !== 0 || event.target.closest('.moment-pip')) return;
+      event.preventDefault();
+      terrainDrag = event.pointerId;
+      try { terrainPlot.setPointerCapture(terrainDrag); } catch {}
+      seekTerrain(event.clientX);
+    });
+    on(terrainPlot, 'pointermove', event => {
+      if (terrainDrag === event.pointerId) seekTerrain(event.clientX);
+    });
+    for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+      on(terrainPlot, ev, event => {
+        if (terrainDrag !== event.pointerId) return;
+        if (terrainPlot.hasPointerCapture?.(terrainDrag)) terrainPlot.releasePointerCapture(terrainDrag);
+        terrainDrag = null;
+      });
+    }
+    on(terrainPlot, 'keydown', event => {
+      if (event.altKey || event.metaKey || event.ctrlKey) return;
+      const end = (study.moves ?? state.moves).length;
+      if (!end) return;
+      let target = null;
+      if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') target = Math.max(0, state.moves.length - 1);
+      else if (event.key === 'ArrowRight' || event.key === 'ArrowUp') target = Math.min(end, state.moves.length + 1);
+      else if (event.key === 'Home') target = 0;
+      else if (event.key === 'End') target = end;
+      if (target === null) return;
+      event.preventDefault();
+      seek(target);
+    });
+  }
   let wheelAccum = 0;
   let wheelTime = 0;
-  boardEl.addEventListener('wheel', event => {
+  on(boardEl, 'wheel', event => {
     const canScrub = (study.active || (state.over && state.moves.length > 0)) &&
-      state.panel === 'Closed' && !document.querySelector('dialog[open]');
+      state.panel === 'Closed' && !$('dialog[open]');
     if (!canScrub || event.ctrlKey || event.metaKey) return;
     const raw = event.deltaMode === 1 ? event.deltaY * 24 : event.deltaMode === 2 ? event.deltaY * 120 : event.deltaY;
     if (!raw) return;
@@ -1585,25 +1795,129 @@ function start(engine) {
       seek(nextPly);
     }
   }, { passive: false });
-  drillsDialog.addEventListener('click', event => {
-    if (event.target !== drillsDialog) return;
-    const bounds = drillsDialog.getBoundingClientRect();
-    if (event.clientX < bounds.left || event.clientX > bounds.right ||
-        event.clientY < bounds.top || event.clientY > bounds.bottom) drillsDialog.close();
+  closeOnBackdrop(drillsDialog);
+  closeOnBackdrop(paletteDialog);
+
+  let paletteItems = [];
+  let paletteIndex = 0;
+  let paletteReturn = null;
+  let paletteRan = false;
+
+  function paletteCommands() {
+    const { due } = drills.counts();
+    const canUndo = !(state.panel === 'Promotion' ||
+      (study.active && !study.practice ? !state.moves.length : !state.undo));
+    return [
+      due > 0 && [`Warm up due drills (${due})`, '', () => startDrills(null)],
+      ['Mistake notebook', 'D', showDrills],
+      !state.bot && !state.over && ['Show hint', 'H', 'hint'],
+      !state.bot && !state.over && ['Show threat', 'T', 'threat'],
+      ['Flip board', 'F', 'flip'],
+      canUndo && ['Undo move', isMac ? '⌘Z' : 'Ctrl+Z', 'undo'],
+      ...Object.keys(sets).map(s => [`Theme: ${s}`, '', () => action('save', { set: s }), preferences.set === s]),
+      [study.active ? 'Review options' : 'Play options', 'P', () => $('#strip .mode')?.click()],
+      ['Settings', ',', () => $('#strip .settings')?.click()],
+      ['Games archive', 'G', showHistory],
+      ['Open game…', '', showGameDialog],
+      ['Copy FEN', '', copyFen],
+      ['Export PGN', '', () => downloadGame(true)],
+      studioToggle.offsetWidth > 0 &&
+        [document.body.dataset.posture === 'focus' ? 'Switch to Studio view' : 'Switch to Focus view', '', togglePosture],
+      ['Keyboard shortcuts', '?', () => { pauseForDialog(); shortcutsDialog.showModal(); }],
+    ].filter(Boolean);
+  }
+
+  function runPaletteItem(i) {
+    const item = paletteItems[i];
+    if (!item) return;
+    paletteRan = true;
+    paletteDialog.close();
+    typeof item[2] === 'string' ? action(item[2]) : item[2]();
+  }
+
+  function renderPalette() {
+    const q = paletteInput.value.trim().toLowerCase();
+    paletteItems = paletteCommands().filter(([label]) => !q || label.toLowerCase().includes(q));
+    if (paletteIndex >= paletteItems.length) paletteIndex = 0;
+    paletteList.replaceChildren(...paletteItems.map(([label, kbd, , active], i) => {
+      const btn = el('button', 'tool palette-item');
+      btn.id = `pal-${i}`;
+      btn.tabIndex = -1;
+      attr(btn, 'role', 'option');
+      attr(btn, 'aria-selected', String(i === paletteIndex));
+      const left = el('span');
+      if (active) left.append(el('span', 'palette-check', '✓'));
+      left.append(label);
+      btn.append(left);
+      if (kbd) btn.append(el('kbd', '', kbd));
+      btn.onclick = () => runPaletteItem(i);
+      return btn;
+    }));
+    if (paletteItems.length) {
+      attr(paletteInput, 'aria-activedescendant', `pal-${paletteIndex}`);
+      paletteList.children[paletteIndex]?.scrollIntoView({ block: 'nearest' });
+    } else {
+      paletteInput.removeAttribute('aria-activedescendant');
+      paletteList.append(el('p', 'empty', 'No matching commands.'));
+    }
+  }
+
+  function openPalette() {
+    if (!state || state.panel === 'Promotion' || paletteDialog.open || $('dialog[open]')) return;
+    paletteReturn = document.activeElement;
+    paletteRan = false;
+    if (state.panel !== 'Closed') action('command', 'Cancel');
+    pauseForDialog();
+    paletteInput.value = '';
+    paletteIndex = 0;
+    renderPalette();
+    paletteDialog.showModal();
+    paletteInput.focus();
+  }
+
+  on(paletteDialog, 'close', () => {
+    const target = paletteReturn;
+    paletteReturn = null;
+    if (!paletteRan) {
+      if (target?.isConnected && target !== document.body && !boardEl.contains(target)) {
+        target.focus({ preventScroll: true });
+      } else board.focus();
+    } else if (!$('dialog[open]') && state?.panel === 'Closed' && document.activeElement === document.body) {
+      board.focus();
+    }
   });
-  games.addEventListener('click', showHistory);
-  drillsBtn.addEventListener('click', showDrills);
-  document.querySelector('#practice-drills').addEventListener('click', () => startDrills(null));
-  document.querySelector('#library-drills').addEventListener('click', () => {
+  paletteBtn.onclick = openPalette;
+  paletteInput.oninput = () => { paletteIndex = 0; renderPalette(); };
+  paletteInput.onkeydown = event => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      return paletteDialog.close();
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      if (paletteItems.length) runPaletteItem(paletteIndex);
+      return;
+    }
+    if (!paletteItems.length) return;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      paletteIndex = (paletteIndex + (event.key === 'ArrowDown' ? 1 : -1) + paletteItems.length) % paletteItems.length;
+      renderPalette();
+    }
+  };
+  on(games, 'click', showHistory);
+  on(drillsBtn, 'click', showDrills);
+  on($('#practice-drills'), 'click', () => startDrills(null));
+  on($('#library-drills'), 'click', () => {
     library.close();
     showDrills();
   });
-  document.querySelector('#library-import').addEventListener('click', () => {
+  on($('#library-import'), 'click', () => {
     library.close();
     showGameDialog();
   });
   for (const control of document.querySelectorAll('[data-action]')) {
-    control.addEventListener('click', () => action(control.dataset.action));
+    on(control, 'click', () => action(control.dataset.action));
   }
   function dismissGuardPrompt() {
     saveBlunderPrompted();
@@ -1611,37 +1925,41 @@ function start(engine) {
     guardPrompt.hidden = true;
     board.focus();
   }
-  enableGuardBtn.addEventListener('click', () => {
+  on(enableGuardBtn, 'click', () => {
     preferences.blunderGuard = true;
     saveBlunderPrompted();
     guardPromptVisible = false;
     guardPrompt.hidden = true;
-    try {
-      localStorage.setItem('rook.display', JSON.stringify(preferences));
-    } catch {
-      // Retain the preference for this page when storage is disabled.
-    }
+    storeSet('rook.display', JSON.stringify(preferences));
     announcement.textContent = 'Blunder guard is on. Change it anytime in Settings.';
     board.focus();
   });
-  dismissGuardBtn.addEventListener('click', dismissGuardPrompt);
-  document.addEventListener('keydown', event => {
-    if (event.defaultPrevented || event.isComposing || event.altKey ||
-        event.metaKey || event.ctrlKey || event.target.closest('input, textarea, select, [role="radio"]')) return;
+  on(dismissGuardBtn, 'click', dismissGuardPrompt);
+  on(document, 'keydown', event => {
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k') {
+      if (event.isComposing || event.repeat) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (paletteDialog.open) paletteDialog.close();
+      else if (!$('dialog[open]')) openPalette();
+      return;
+    }
+    if (event.defaultPrevented || event.isComposing || event.altKey || event.metaKey || event.ctrlKey ||
+        event.target.isContentEditable || event.target.closest?.('input, textarea, select, [role="radio"]')) return;
     if (event.key === '?' && !event.repeat) {
       if (shortcutsDialog.open) {
         event.preventDefault();
         shortcutsDialog.close();
         return;
       }
-      if (!document.querySelector('dialog[open]')) {
+      if (!$('dialog[open]')) {
         event.preventDefault();
         pauseForDialog();
         shortcutsDialog.showModal();
         return;
       }
     }
-    if (state.panel !== 'Closed' || event.target.closest('dialog')) return;
+    if (state.panel !== 'Closed' || $('dialog[open]')) return;
     if (event.key === 'Escape' && threatActive) {
       event.preventDefault();
       action('dismiss');
@@ -1676,10 +1994,13 @@ function start(engine) {
       action('hint');
       return;
     }
-    if (lower === 't' && !event.repeat && !state.bot && !state.over) {
+    if (lower === 't' && !state.bot && !state.over) {
       event.preventDefault();
       event.stopPropagation();
-      action('threat');
+      if (!event.repeat) {
+        threatKeyDown = threatActive ? 0 : performance.now();
+        action('threat');
+      }
       return;
     }
     if (lower === 'f' && !event.repeat) {
@@ -1713,7 +2034,7 @@ function start(engine) {
       return;
     }
     if (study.active && (event.key === 'Home' || event.key === 'End' || event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
-      if (event.target.closest('#history ol, #ribbon, #board')) return;
+      if (event.target.closest('#history ol, .scoresheet, #ribbon, #board, .terrain-plot')) return;
       event.preventDefault();
       event.stopPropagation();
       const end = (study.moves ?? state.moves).length;
@@ -1721,48 +2042,58 @@ function start(engine) {
       return;
     }
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-    if (event.target.closest('#history ol, #ribbon') || (event.target.closest('#board') && !event.shiftKey && !state.over)) return;
+    if (event.target.closest('#history ol, .scoresheet, #ribbon, .terrain-plot') || (event.target.closest('#board') && !event.shiftKey && !state.over)) return;
     const ply = state.moves.length + (event.key === 'ArrowLeft' ? -1 : 1);
     if (ply < 0 || ply > (study.moves ?? state.moves).length || (!study.active && !state.moves.length)) return;
     event.preventDefault();
     event.stopPropagation();
     seek(ply);
   }, true);
+  on(document, 'keyup', event => {
+    if (!threatKeyDown || (event.code !== 'KeyT' && event.key.toLowerCase() !== 't')) return;
+    const heldMs = performance.now() - threatKeyDown;
+    threatKeyDown = 0;
+    if (heldMs >= 220 && threatActive) action('dismiss');
+  }, true);
+  on(window, 'blur', () => {
+    if (threatKeyDown && threatActive && performance.now() - threatKeyDown >= 220) action('dismiss');
+    threatKeyDown = 0;
+  });
   if (openings) {
     for (const button of openings.querySelectorAll('button')) {
       button.disabled = false;
-      button.addEventListener('click', () => {
+      on(button, 'click', () => {
         if (state.human === 'black' || state.moves.length || state.over || state.panel !== 'Closed') return;
         board.cancel();
         play(Number(button.dataset.from), Number(button.dataset.to));
         board.focus();
-        document.querySelector('main').scrollIntoView({ block: 'nearest' });
+        $('main').scrollIntoView({ block: 'nearest' });
       });
     }
-    window.addEventListener('hashchange', () => {
+    on(window, 'hashchange', () => {
       if (location.hash === '#play') board.focus();
     });
   }
-  restart.addEventListener('click', () => {
+  on(restart, 'click', () => {
     board.cancel();
     action('command', 'New');
   });
-  for (const button of [instructions, shortcutsBtn, download]) button.addEventListener('click', pauseForDialog);
-  for (const dialog of document.querySelectorAll('dialog')) dialog.addEventListener('close', () => {
+  for (const button of [instructions, shortcutsBtn, download]) on(button, 'click', pauseForDialog);
+  for (const dialog of document.querySelectorAll('dialog')) on(dialog, 'close', () => {
     schedule(0);
     scheduleReview();
   });
-  document.addEventListener('visibilitychange', () => {
+  on(document, 'visibilitychange', () => {
     schedule(0);
     scheduleReview();
   });
-  window.addEventListener('pageshow', event => {
+  on(window, 'pageshow', event => {
     if (event.persisted) {
       schedule(0);
       scheduleReview();
     }
   });
-  window.addEventListener('pagehide', event => {
+  on(window, 'pagehide', event => {
     suspendReply();
     cancelReview();
     if (!event.persisted) {
@@ -1774,10 +2105,10 @@ function start(engine) {
   render({ replaced: !!history.current });
 }
 
-const expand = document.querySelector('#expand');
+const expand = $('#expand');
 if (document.fullscreenEnabled) {
   expand.hidden = false;
-  expand.addEventListener('click', async () => {
+  on(expand, 'click', async () => {
     try {
       if (document.fullscreenElement) await document.exitFullscreen();
       else await document.documentElement.requestFullscreen();
@@ -1785,11 +2116,11 @@ if (document.fullscreenEnabled) {
       announcement.textContent = 'Full screen is unavailable in this browser.';
     }
   });
-  document.addEventListener('fullscreenchange', () => {
+  on(document, 'fullscreenchange', () => {
     const full = !!document.fullscreenElement;
     expand.title = full ? 'Exit full screen' : 'Full screen';
-    expand.setAttribute('aria-label', expand.title);
-    expand.querySelector('path').setAttribute('d', full
+    attr(expand, 'aria-label', expand.title);
+    attr($('path', expand), 'd', full
       ? 'M4 9h5V4m6 0v5h5m0 6h-5v5m-6 0v-5H4'
       : 'M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5');
   });
@@ -1798,8 +2129,9 @@ connectDialog(instructions, help);
 connectDialog(shortcutsBtn, shortcutsDialog);
 connectDialog(download, downloadDialog);
 loadPreferences();
+document.body.dataset.set = preferences.set;
 unpackEngine(wasm).then(createEngine).then(start).catch(error => {
-  document.querySelector('#problem').hidden = false;
+  $('#problem').hidden = false;
   console.error('Could not start Rook', error);
 });
 const platform = desktopPlatform(navigator);

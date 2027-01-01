@@ -153,7 +153,9 @@ pub fn rook_restore(handle: u64, data: [u8]) -> bool {
     let loaded = Game.restore(data)
     let .Some(game) = move loaded else { return false }
     std.hot.with_box_mut<WebGame, bool>(handle) { mut s =>
+        let adaptive = s.game.adaptive
         s.game = move game
+        s.game.adaptive = adaptive
         s.search = .None
         s.bot_tt = .None
         s.deadline_ms = 0.0
@@ -194,7 +196,9 @@ pub fn rook_import(handle: u64, kind: u32, data: [u8]) -> bool {
     }
     let .Some(game) = move loaded else { return false }
     std.hot.with_box_mut<WebGame, bool>(handle) { mut s =>
+        let adaptive = s.game.adaptive
         s.game = move game
+        s.game.adaptive = adaptive
         s.search = .None
         s.deadline_ms = 0.0
         s.hint = .None
