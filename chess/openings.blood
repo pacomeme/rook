@@ -312,7 +312,7 @@ fn Position.opening_info(p: Position) -> Option<OpeningInfo> {
     best
 }
 
-fn book_move(p: Position, seed: u64, style: Style) -> Option<Move> {
+priv fn lookup_book_span(p: Position) -> Option<(u64, u64)> {
     if p.outcome != .Playing || p.ply >= 16 { return .None }
     if p.ply > 0 {
         if p.root_fen is .Some(rf) {
@@ -331,36 +331,7 @@ fn book_move(p: Position, seed: u64, style: Style) -> Option<Move> {
         let entry = BOOK_KEYS[mid]
         let k = entry >> 16
         if k == target {
-            let start = (entry >> 5) & 0x7FF
-            let count = entry & 0x1F
-            let moves: [Option<Move>; 32] = [.None; 32]
-            let weights: [u64; 32] = [0; 32]
-            let n: u64 = 0
-            let total: u64 = 0
-            let s_bit = style_bit(style)
-            for i in 0..count {
-                if n >= 32 { break }
-                let edge = BOOK_EDGES[start + i].to_u64()
-                let .Some(m) = unpack_move((edge & 0xFFFF).to_u16()) else { continue }
-                if p.layout.after(m).is_none() { continue }
-                let base_w = (edge >> 16) & 0xF
-                let style_mask = (edge >> 20) & 0xF
-                let w = base_w * (if (style_mask & s_bit) != 0 { 3u64 } else { 1u64 })
-                if w == 0 { continue }
-                moves[n] = .Some(m)
-                weights[n] = w
-                n += 1
-                total += w
-            }
-            if total == 0 { return .None }
-            let rng = std.rand.seeded(seed)
-            let pick = rng.below(total)
-            let seen: u64 = 0
-            for i in 0..n {
-                seen += weights[i]
-                if pick < seen { return moves[i] }
-            }
-            return moves[n - 1]
+            return .Some(((entry >> 5) & 0x7FF, entry & 0x1F))
         } else if k < target {
             lo = mid + 1
         } else {
@@ -368,4 +339,64 @@ fn book_move(p: Position, seed: u64, style: Style) -> Option<Move> {
         }
     }
     .None
+}
+
+fn is_book_move(p: Position, m: Move) -> bool {
+    let .Some((start, count)) = lookup_book_span(p) else { return false }
+    for i in 0..count {
+        let edge = BOOK_EDGES[start + i].to_u64()
+        if unpack_move((edge & 0xFFFF).to_u16()) == .Some(m) {
+            return p.layout.after(m).is_some()
+        }
+    }
+    false
+}
+
+fn best_book_move(p: Position) -> Option<Move> {
+    let .Some((start, count)) = lookup_book_span(p) else { return .None }
+    let best: Option<Move> = .None
+    let best_w: u64 = 0
+    for i in 0..count {
+        let edge = BOOK_EDGES[start + i].to_u64()
+        let .Some(m) = unpack_move((edge & 0xFFFF).to_u16()) else { continue }
+        if p.layout.after(m).is_none() { continue }
+        let base_w = (edge >> 16) & 0xF
+        if base_w > best_w {
+            best_w = base_w
+            best = .Some(m)
+        }
+    }
+    best
+}
+
+fn book_move(p: Position, seed: u64, style: Style) -> Option<Move> {
+    let .Some((start, count)) = lookup_book_span(p) else { return .None }
+    let moves: [Option<Move>; 32] = [.None; 32]
+    let weights: [u64; 32] = [0; 32]
+    let n: u64 = 0
+    let total: u64 = 0
+    let s_bit = style_bit(style)
+    for i in 0..count {
+        if n >= 32 { break }
+        let edge = BOOK_EDGES[start + i].to_u64()
+        let .Some(m) = unpack_move((edge & 0xFFFF).to_u16()) else { continue }
+        if p.layout.after(m).is_none() { continue }
+        let base_w = (edge >> 16) & 0xF
+        let style_mask = (edge >> 20) & 0xF
+        let w = base_w * (if (style_mask & s_bit) != 0 { 3u64 } else { 1u64 })
+        if w == 0 { continue }
+        moves[n] = .Some(m)
+        weights[n] = w
+        n += 1
+        total += w
+    }
+    if total == 0 { return .None }
+    let rng = std.rand.seeded(seed)
+    let pick = rng.below(total)
+    let seen: u64 = 0
+    for i in 0..n {
+        seen += weights[i]
+        if pick < seen { return moves[i] }
+    }
+    moves[n - 1]
 }

@@ -167,13 +167,21 @@
   cursor: grabbing;
 }
 
-#board.dragging [aria-selected="true"] img {
+#board.dragging [aria-selected="true"] img:not(.ghost),
+#board.dragging .premove-selected img:not(.ghost) {
   z-index: 3;
   --lift: translateY(0);
 }
 
+#board img.ghost {
+  opacity: 0.28;
+  z-index: 1;
+  pointer-events: none;
+}
+
 @media (prefers-reduced-motion: no-preference) {
-  #board.dragging.lifted [aria-selected="true"] img {
+  #board.dragging.lifted [aria-selected="true"] img:not(.ghost),
+  #board.dragging.lifted .premove-selected img:not(.ghost) {
     --lift: translateY(-8%) scale(1.065);
     filter: drop-shadow(0 1cqw 0.65cqw rgb(16 19 22 / 29%));
   }
@@ -182,5 +190,37 @@
 #board .drop > span {
   box-shadow: inset 0 0 0 var(--line) currentColor;
   background: rgb(255 252 244 / 16%);
+}
+
+#board :is(.premove-from, .premove-to) {
+  --prewash: rgb(142 202 230 / 24%);
+  background-image: linear-gradient(var(--prewash), var(--prewash));
+}
+
+#board :is(.premove-from, .premove-to, .premove-selected) > span::before {
+  content: "";
+  position: absolute;
+  inset: 1px;
+  border: 2px solid #8ecae6;
+}
+
+#board .premove-selected {
+  --prewash: rgb(142 202 230 / 16%);
+  background-image: linear-gradient(var(--prewash), var(--prewash));
+}
+
+#board .pretarget > span::before {
+  content: "";
+  box-sizing: border-box;
+  width: 15%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: rgb(142 202 230 / 70%);
+  border: 1.5px solid rgb(16 19 22 / 65%);
+}
+
+#board .premove-own {
+  cursor: grab;
+  touch-action: pinch-zoom;
 }
 

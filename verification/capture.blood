@@ -138,6 +138,10 @@ priv fn computer_finish(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mu
     assert board.game.position.notation() == "1... b1=N#"
     assert board.game.position.outcome == .Won { side: .Black, reason: .Mate }
     snapshot(mut window, mut scene, board, "build/computer-mate.png")
+    resize(mut window, mut scene, mut board, rook.MIN_WIDTH, rook.MIN_HEIGHT)
+    snapshot(mut window, mut scene, board, "build/computer-mate-minimum.png")
+    resize(mut window, mut scene, mut board, rook.WIDTH, rook.HEIGHT)
+    let _ = scene.step_host(board, mut window)
     click(mut scene, mut board, 410.0, 648.0)
     assert board.game.position.ply == 0
     assert board.game.mode == .Computer
@@ -282,6 +286,15 @@ priv fn study(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: r
     click(mut scene, mut board, 396.0, 396.0)
     assert board.game.position.notation() == "2. Nf3"
     snapshot(mut window, mut scene, board, "build/variation.png")
+    click(mut scene, mut board, 464.0, 652.0)
+    assert board.variation.is_none() && board.review.is_some()
+    assert board.game.position.notation() == "2. Nc3"
+    scene.input(mut board, .Key { key: .Left })
+    let _ = scene.step_host(board, mut window)
+    click(mut scene, mut board, 468.0, 540.0)
+    click(mut scene, mut board, 396.0, 396.0)
+    assert board.game.position.notation() == "2. Nf3"
+    let _ = scene.step_host(board, mut window)
     click(mut scene, mut board, 410.0, 600.0)
     assert board.game.mode == .Computer && board.game.human == .Black
     snapshot(mut window, mut scene, board, "build/practice.png")
@@ -289,8 +302,21 @@ priv fn study(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: r
     assert board.game.record() == original && board.review.is_none()
     let _ = scene.step_host(board, mut window)
     click(mut scene, mut board, 130.0, 648.0)
+    if board.hint_search.is_some() {
+        let empty = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
+        let events: [ui.engine.HostEvent; 32] = [empty; 32]
+        for _ in 0..120 {
+            let frame = scene.step_host(board, mut window)
+            let _ = window.present(mut scene, frame, scene.wants_frame())
+            if board.advice.is_some() { break }
+            assert window.poll_inputs(20, mut events, mut scene, mut board, ui.OutlineText {})
+        }
+    }
     assert board.game.panel == .Closed && board.advice.is_some()
     snapshot(mut window, mut scene, board, "build/hint.png")
+    click(mut scene, mut board, 486.0, 600.0)
+    assert !board.hint_nudged && board.advice.is_some()
+    snapshot(mut window, mut scene, board, "build/hint-revealed.png")
     scene.input(mut board, .Key { key: .Escape })
     for i in 0..4 {
         let g = board.game.clone()

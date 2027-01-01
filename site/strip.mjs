@@ -615,6 +615,7 @@ export function createStrip(root, action, preview) {
     options.setAttribute('aria-label', label)
     options.title = `${label} (P)`
     marker.hidden = game.over
+    marker.classList.toggle('snap', Boolean(prefs.replaced))
     marker.classList.toggle('right', game.turn === right)
 
     const next = game.panel === 'More' && subview ? subview : game.panel

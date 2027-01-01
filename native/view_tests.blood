@@ -64,3 +64,93 @@ test "native click promotion waits for release and survives focus entering its c
     assert board.game.position.notation() == "1. a8=N"
     assert board.game.panel == .Closed
 }
+
+test "right-click thinking marks toggle, recolor and clear cleanly before exiting review" {
+    let board = bot_board(true)
+    assert board.game.position.play(52, 36)
+    assert board.game.position.play(12, 28)
+    let cmds = ui.Cmds.new<Msg>()
+    let grid = Grid.fit(576.0, 624.0, 1.0)
+    // Right-click e4 adds an Apricot circle
+    board.update(.Mark { action: .Down, point: grid.center(36), grid, color: .Apricot }, mut cmds, 0)
+    board.update(.Mark { action: .Up, point: grid.center(36), grid, color: .Apricot }, mut cmds, 0)
+    assert board.marks.len() == 1
+    assert board.marks[0] == BoardMark { origin: Square(36), target: Square(36), color: .Apricot }
+    // Re-marking same square with Coral recolors it; same color removes it
+    board.update(.Mark { action: .Down, point: grid.center(36), grid, color: .Coral }, mut cmds, 0)
+    board.update(.Mark { action: .Up, point: grid.center(36), grid, color: .Coral }, mut cmds, 0)
+    assert board.marks.len() == 1 && board.marks[0].color == .Coral
+    board.update(.Mark { action: .Down, point: grid.center(36), grid, color: .Coral }, mut cmds, 0)
+    board.update(.Mark { action: .Up, point: grid.center(36), grid, color: .Coral }, mut cmds, 0)
+    assert board.marks.is_empty()
+    // Right-drag g1 -> f3 draws a Sage arrow in Review; first Escape clears marks, second exits Review
+    board.update(.Tool { tool: .Review }, mut cmds, 0)
+    assert board.review.is_some()
+    board.update(.Mark { action: .Down, point: grid.center(62), grid, color: .Sage }, mut cmds, 0)
+    board.update(.Mark { action: .Move, point: grid.center(45), grid, color: .Sage }, mut cmds, 0)
+    assert board.mark_drag == .Some((Square(62), Square(45), .Sage))
+    board.update(.Mark { action: .Up, point: grid.center(45), grid, color: .Sage }, mut cmds, 0)
+    assert board.marks.len() == 1
+    assert board.marks[0] == BoardMark { origin: Square(62), target: Square(45), color: .Sage }
+    board.update(.Input { action: .Cancel, point: grid.center(0), grid }, mut cmds, 0)
+    assert board.marks.is_empty() && board.review.is_some()
+    board.update(.Input { action: .Cancel, point: grid.center(0), grid }, mut cmds, 0)
+    assert board.review.is_none()
+}
+
+test "premove queues on Rook's turn, cancels on right-click and auto-plays when legal" {
+    let board = bot_board(true)
+    let cmds = ui.Cmds.new<Msg>()
+    let grid = Grid.fit(576.0, 624.0, 1.0)
+    // White plays 1. e4 -> now Rook's turn (ply == 1)
+    bot_click(mut board, 52, mut cmds, 100)
+    bot_click(mut board, 36, mut cmds, 100)
+    assert board.game.bot_turn() && board.game.position.ply == 1
+    // Queue premove Nf3 (62 -> 45)
+    bot_click(mut board, 62, mut cmds, 200)
+    assert board.premove_selected == .Some(Square(62))
+    bot_click(mut board, 45, mut cmds, 200)
+    assert board.premove == .Some((Square(62), Square(45)))
+    assert board.premove_selected.is_none()
+    // Right-click cancels premove without drawing a stray mark
+    board.update(.Mark { action: .Down, point: grid.center(36), grid, color: .Apricot }, mut cmds, 250)
+    board.update(.Mark { action: .Up, point: grid.center(36), grid, color: .Apricot }, mut cmds, 250)
+    assert board.premove.is_none() && board.marks.is_empty()
+    // Re-queue Nf3 via drag and let Rook finish thinking
+    board.update(.Input { action: .Down, point: grid.center(62), grid }, mut cmds, 300)
+    board.update(.Input { action: .Drag, point: grid.center(45), grid }, mut cmds, 310)
+    assert board.premove_drag.is_some()
+    board.update(.Input { action: .Up, point: grid.center(45), grid }, mut cmds, 320)
+    assert board.premove == .Some((Square(62), Square(45)))
+    let gen = board.generation
+    board.update_with_search(.Think { generation: gen, ply: 1 }, mut cmds, 400) { mut _s, _now => true }
+    assert board.premove.is_none()
+    assert board.game.position.ply == 3
+    assert board.game.position.notation() == "2. Nf3"
+}
+
+test "wheel scrubbing steps review moves and shortcuts shelf toggles via ?" {
+    let board = bot_board(true)
+    let none = ui.ImageId.none()
+    board.images.pieces = Vec.filled(36, (none, none))
+    assert board.load_document("1. f3 e5 2. g4 Qh4# 0-1", false)
+    let cmds = ui.Cmds.new<Msg>()
+    // Scrolling up on finished board enters review at ply 3
+    board.update(.Wheel { dy: -20.0, precise: false }, mut cmds, 1000000000)
+    assert board.review.is_some() && board.game.position.ply == 3
+    // Precise trackpad events accumulate to 36pt before stepping
+    board.update(.Wheel { dy: -20.0, precise: true }, mut cmds, 1010000000)
+    assert board.game.position.ply == 3
+    board.update(.Wheel { dy: -20.0, precise: true }, mut cmds, 1020000000)
+    assert board.game.position.ply == 2
+    board.update(.Wheel { dy: 40.0, precise: true }, mut cmds, 1030000000)
+    assert board.game.position.ply == 3
+    // Toggle shortcuts shelf open and closed
+    board.update(.Tool { tool: .Shortcuts }, mut cmds, 1040000000)
+    assert board.shelf == .Shortcuts
+    let scene = ui.Scene.open<Msg>(CAPACITY, WIDTH, HEIGHT + title_height())
+    let window = ui.Window.headless(.Dark)
+    let _ = scene.step_outline(board, mut window, ui.OutlineText {})
+    board.update(.Tool { tool: .Shortcuts }, mut cmds, 1050000000)
+    assert board.shelf == .Closed
+}

@@ -20,7 +20,7 @@ test('coach arrows identify a playable move in the exact position shown', async 
   const result = game.record();
   const tactic = game.advice(true);
   assert.deepEqual([tactic.ply, tactic.from, tactic.to], [3, 3, 39]);
-  assert.ok(tactic.nudge.length > 0);
+  assert.equal(tactic.nudge, 'Black to move. Can you find checkmate in one?');
   assert.ok(Array.isArray(tactic.line) && tactic.line.length >= 1);
   assert.ok(study.seek(tactic.ply));
   assert.ok(game.move(tactic.from, tactic.to));
@@ -64,6 +64,62 @@ test('retry distinguishes promotion choices without committing them', async t =>
   const result = game.checkRetry(move, move);
   assert.equal(result.title, 'Found the idea');
   assert.equal(game.record(), record);
+});
+
+test('async hints, blunder guard line, and promotion refutation serialize cleanly via Wasm', async t => {
+  const { game } = await tab(t);
+  // Book hint finishes synchronously in hintStart.
+  assert.equal(game.hintStart(), 2);
+  const bookHint = game.hintResult();
+  assert.equal(bookHint.title, 'Take the center');
+  assert.match(bookHint.detail, /center/);
+  assert.doesNotMatch(bookHint.nudge, /\b[de]4\b/);
+  assert.ok(game.state().legal.some(([a, b]) => a === bookHint.from && b === bookHint.to));
+
+  // Non-book middlegame steps across multiple frames via hintStep.
+  assert.ok(game.importFen('r1bq1rk1/ppp2ppp/2np1n2/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQ1RK1 w - - 0 7'));
+  let status = game.hintStart();
+  let steps = 0;
+  while (status === 1 && steps < 32) {
+    status = game.hintStep(4096);
+    steps++;
+  }
+  assert.equal(status, 2);
+  assert.ok(steps >= 1);
+  const deepHint = game.hintResult();
+  assert.ok(deepHint && game.state().legal.some(([a, b]) => a === deepHint.from && b === deepHint.to));
+  game.hintCancel();
+  assert.equal(game.hintResult(), null);
+
+  // Blunder guard includes verified PV line and promotion refutation when opponent promotes.
+  assert.ok(game.importFen('4k3/8/8/8/8/8/R6p/4K3 w - - 0 1'));
+  // Ra3?? allows h1=Q+ (55 -> 63, promotion: 'Q') instead of Rxa2/Rh2.
+  const warn = game.checkBlunder(48, 40);
+  assert.ok(warn);
+  assert.ok(Array.isArray(warn.line) && warn.line.length >= 2);
+  assert.equal(warn.refutation?.from, 55);
+  assert.equal(warn.refutation?.to, 63);
+  assert.equal(warn.refutation?.promotion, 'Q');
+  const before = game.fen();
+  const frames = game.previewLine(warn.line);
+  assert.equal(frames[1].cells[63], 'q');
+  assert.equal(frames[1].check, true);
+  assert.match(frames[1].moves[1], /h1=Q\+/);
+  assert.deepEqual(game.previewLine([warn.line[0], { from: 55, to: 63 }]), []);
+  assert.deepEqual(game.previewLine([warn.line[0], { from: 55, to: 47 }]), []);
+  assert.equal(game.fen(), before);
+});
+
+test('Sicilian hint teaches central control before revealing the knight move', async t => {
+  const { game } = await tab(t);
+  assert.ok(game.importPgn('1. e4 c5 *'));
+  const hint = game.advice(false);
+  assert.deepEqual([hint.from, hint.to], [62, 45]);
+  assert.equal(hint.title, 'Develop a knight');
+  assert.match(hint.nudge, /g1/);
+  assert.doesNotMatch(hint.nudge, /f3/);
+  assert.match(hint.detail, /Nf3.*d4.*e5/);
+  assert.deepEqual(hint.focal, [35, 28]);
 });
 
 async function tab(t) {

@@ -146,3 +146,38 @@ fn Game.input(mut g: Game, action: Action, grid: Grid, point: Point, now: f64, r
         .Drag | .Up => {}
     }
 }
+
+// Geometric reachability for queueing a premove before the opponent replies.
+// Allows speculative captures (e.g. pawn diagonals) and king-onto-rook castling.
+fn premove_target(piece: Piece, origin: u64, target: u64) -> Option<Square> {
+    if origin >= 64 || target >= 64 || origin == target { return .None }
+    let ox = (origin % 8).to_i64()
+    let oy = (origin / 8).to_i64()
+    let tx = (target % 8).to_i64()
+    let ty = (target / 8).to_i64()
+    let dx = (tx - ox).abs()
+    let dy = (ty - oy).abs()
+    match piece.kind {
+        .Pawn => {
+            let forward: i64 = if piece.side == .White { -1 } else { 1 }
+            let step = ty - oy
+            if step == forward && dx <= 1 { return Square.check(target) }
+            let home_rank: i64 = if piece.side == .White { 6 } else { 1 }
+            if oy == home_rank && step == forward * 2 && dx == 0 { return Square.check(target) }
+            .None
+        }
+        .Knight => if dx * dy == 2 { Square.check(target) } else { .None }
+        .Bishop => if dx == dy { Square.check(target) } else { .None }
+        .Rook => if dx == 0 || dy == 0 { Square.check(target) } else { .None }
+        .Queen => if dx == dy || dx == 0 || dy == 0 { Square.check(target) } else { .None }
+        .King => {
+            if dx <= 1 && dy <= 1 { return Square.check(target) }
+            let home_rank: i64 = if piece.side == .White { 7 } else { 0 }
+            if oy == home_rank && ty == home_rank && ox == 4 {
+                if tx == 6 || tx == 7 { return Square.check((home_rank * 8 + 6).to_u64()) }
+                if tx == 2 || tx == 0 { return Square.check((home_rank * 8 + 2).to_u64()) }
+            }
+            .None
+        }
+    }
+}

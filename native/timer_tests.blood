@@ -176,7 +176,7 @@ impl verify.Sut<TimerState, TimerAction> for TimerReplay {
             let valid = match msg {
                 .Frame { ply: at, .. } => delay_ns == 8000000 && at == ply
                 .Think { ply: at, .. } => delay_ns == 1000000 && at == 1 && ply == 1
-                .Tool { .. } | .Input { .. } | .Choose { .. } | .Settings { .. } | .Update { .. } | .Continue | .ReviewTick { .. } | .PreviewStep { .. } => false
+                .Tool { .. } | .Input { .. } | .Mark { .. } | .Wheel { .. } | .Choose { .. } | .Settings { .. } | .Update { .. } | .Continue | .HintTick { .. } | .ReviewTick { .. } | .PreviewStep { .. } => false
             }
             if !valid { fail verify.Refused {} }
             r.timers.push(QueuedTimer { msg, due: r.now + delay_ns })
@@ -190,7 +190,7 @@ impl verify.Sut<TimerState, TimerAction> for TimerReplay {
                 .Frame { ply: 1, .. } => issued.push(.HumanFrame)
                 .Frame { ply: 2, .. } => issued.push(.ReplyFrame)
                 .Think { .. } => issued.push(.Think)
-                .Tool { .. } | .Input { .. } | .Choose { .. } | .Settings { .. } | .Update { .. } | .Continue | .Frame { .. } | .ReviewTick { .. } | .PreviewStep { .. } => issued.push(.Invalid)
+                .Tool { .. } | .Input { .. } | .Mark { .. } | .Wheel { .. } | .Choose { .. } | .Settings { .. } | .Update { .. } | .Continue | .Frame { .. } | .HintTick { .. } | .ReviewTick { .. } | .PreviewStep { .. } => issued.push(.Invalid)
             }
         }
         let panel: TimerPanel = match r.board.game.panel {

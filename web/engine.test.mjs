@@ -199,7 +199,7 @@ test('advice returns null or structured advice', async t => {
   const game = await opening(t, 'Two players');
   const openingHint = game.advice(false);
   assert.equal(openingHint.ply, 0);
-  assert.ok(openingHint.title === 'Develop a piece' || openingHint.title === 'Take the center');
+  assert.ok(openingHint.title === 'Opening book' || openingHint.title === 'Develop a piece' || openingHint.title === 'Take the center');
   assert.ok(openingHint.detail.length > 0);
   assert.equal(game.advice(true), null);
   assert.ok(game.importFen('4k3/8/8/8/8/8/4q3/4R1K1 w - - 0 1'));

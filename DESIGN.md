@@ -225,7 +225,7 @@ Keep both colors uncropped on transparent 64 × 64 artboards. Reuse the playing 
 
 - **Select e2.** Immediately outline the square with an inset ink stroke. Mark e3 and e4 with centered dots. Use a ring around a capturable piece. Show these cues on the first input frame.
 - **Move to e4.** On tap, click or keyboard confirmation, lift the pawn through a shallow arc over `move` (110 ms). On drag, track the pointer directly and settle on release. Tint e2 and e4 gently and underline the destination. Show `1. e4`, “Rook thinking” and the marker under Black together. Keep the marks until the next move.
-- **Make contact.** A captured piece yields late in the glide, on its own square even for en passant. In castling the rook slides beneath the king. For promotion, wait for the choice, then let the pawn become the chosen piece as it lands.
+- **Make contact.** Let knights lift a little higher on the same 110 ms beat. A captured piece yields late in the glide, on its own square even for en passant. In castling the rook slides beneath the king. For promotion, wait for the choice, then let the pawn become the chosen piece as it lands.
 - **Interrupt.** Escape clears selection. An illegal drop returns the piece and leaves its legal targets visible. A new input finishes any in-flight glide immediately. Hit testing always uses the current position.
 - **Open a tool.** Use `reveal` (80 ms). Pause Rook while a menu or dialog needs attention. Say “Rook to move” while paused. Dismiss immediately, return focus to the opener and resume only if the same game still awaits a reply. Nothing pulses while waiting.
 - **Reduce motion.** System Reduce Motion takes precedence. Show the final position, marker, notation and last-move marks immediately. Scrubbing a scoresheet never queues a procession of glides.
@@ -266,7 +266,7 @@ Lead native **More** with **Moves / Games / Tools**. Moves is this scoresheet, G
 
 **Review** borrows the board. Pause the live opponent. Let the player drag through the line, jump to either end, step one move at a time or select a move by its notation. Keep the current move visible and the rest of the line intact. Show the mode, progress, **Play Rook** when available and **Return to game**. Replace the native strip with the timeline. In the browser, keep turn information above the timeline and move review controls beside the board in short landscape windows.
 
-**Variation** begins when the player tries another move. Let either color move in turn. Stepping back preserves the moves ahead. A different move replaces only the variation’s continuation. **Main line** restores the original score for review. On desktop, choose it in Moves to see the corresponding turn, or the end of the game if the variation ran longer. The browser returns to the fork.
+**Variation** begins when the player tries another move. Let either color move in turn. Stepping back preserves the moves ahead. A different move replaces only the variation’s continuation. Keep **Main line** visible beside the timeline. On desktop it restores the corresponding turn in the original score, or the end of the game if the variation ran longer. The browser returns to the fork.
 
 **Practice** gives the player the side to move and lets Rook answer. From a finished position, step back to a playable one first.
 
@@ -274,7 +274,9 @@ Lead native **More** with **Moves / Games / Tools**. Moves is this scoresheet, G
 
 ### Coaching
 
-**Hint** suggests one legal move in the displayed position. Mark its origin, draw an arrow to the destination and explain the idea below the board. Keep every legal move playable. Remove the arrow on a move, dismissal or change of position.
+**Hint** marks a piece and gives a clue. Corner marks can point out relevant squares while the destination stays hidden. **Show move** reveals the arrow and explains what the move achieves. Keep every legal move playable. Remove the arrow on a move, dismissal or change of position.
+
+**Blunder guard** shows the attempted move in muted apricot. Show the opponent’s reply in red only during **Preview**, after the attempted move has landed. Keep the final position clear when offering to enable the guard.
 
 **Explore** returns to the position just before a tactic. Let the player try a move before revealing the arrow and explanation with **Show idea**. If no tactic qualifies, omit Explore. Keep the evaluation chart and key moments on the review timeline, away from live play.
 

@@ -134,3 +134,25 @@ test "keyboard underpromotion can be cancelled and chosen without a partial move
     assert g.position.outcome == .Drawn { reason: .Dead }
     assert g.panel == .Closed
 }
+
+test "premove reachability covers pawns, sliders, knights and king-on-rook castling" {
+    let wp = Piece { side: .White, kind: .Pawn }
+    let bp = Piece { side: .Black, kind: .Pawn }
+    assert premove_target(wp, 52, 44) == .Some(Square(44)) // e2->e3
+    assert premove_target(wp, 52, 36) == .Some(Square(36)) // e2->e4 double push
+    assert premove_target(wp, 52, 43) == .Some(Square(43)) // e2xd3 speculative capture
+    assert premove_target(wp, 44, 28).is_none()            // e3->e5 disallowed
+    assert premove_target(wp, 44, 52).is_none()            // backward disallowed
+    assert premove_target(bp, 12, 28) == .Some(Square(28)) // e7->e5
+    assert premove_target(bp, 12, 19) == .Some(Square(19)) // e7xd6
+
+    let wn = Piece { side: .White, kind: .Knight }
+    assert premove_target(wn, 62, 45) == .Some(Square(45)) // g1->f3
+    assert premove_target(wn, 62, 46).is_none()
+
+    let wk = Piece { side: .White, kind: .King }
+    assert premove_target(wk, 60, 62) == .Some(Square(62)) // e1->g1
+    assert premove_target(wk, 60, 63) == .Some(Square(62)) // e1->h1 normalizes to g1
+    assert premove_target(wk, 60, 56) == .Some(Square(58)) // e1->a1 normalizes to c1
+    assert premove_target(wk, 52, 54).is_none()            // non-home rank cannot castle
+}

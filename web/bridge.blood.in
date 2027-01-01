@@ -4,8 +4,10 @@ namespace rook
 priv struct WebGame {
     game: Game
     search: Option<Search> = .None
+    bot_tt: Option<TranspositionTable> = .None
     deadline_ms: f64 = 0.0
     review: Option<GameReview> = .None
+    hint: Option<HintSearch> = .None
 }
 
 @export("rook_create")
@@ -153,8 +155,10 @@ pub fn rook_restore(handle: u64, data: [u8]) -> bool {
     std.hot.with_box_mut<WebGame, bool>(handle) { mut s =>
         s.game = move game
         s.search = .None
+        s.bot_tt = .None
         s.deadline_ms = 0.0
         s.review = .None
+        s.hint = .None
         true
     }
 }
@@ -193,8 +197,12 @@ pub fn rook_import(handle: u64, kind: u32, data: [u8]) -> bool {
         s.game = move game
         s.search = .None
         s.deadline_ms = 0.0
+        s.hint = .None
         // Study reloads records while analysis continues on its own snapshot.
-        if kind != 0 { s.review = .None }
+        if kind != 0 {
+            s.review = .None
+            s.bot_tt = .None
+        }
         true
     }
 }
@@ -205,6 +213,34 @@ priv fn MomentKind.web_name(k: MomentKind) -> str {
         .TurningPoint => "TurningPoint"
         .MissedChance => "MissedChance"
         .ResourcefulSave => "ResourcefulSave"
+    }
+}
+
+priv fn write_refutation(mut w: std.json.Writer, opt: Option<Move>) {
+    if opt is .Some(r) {
+        w.field_object("refutation") { mut ref_obj =>
+            ref_obj.field_u64("from", r.origin)
+            ref_obj.field_u64("to", r.target)
+            if r.promotion is .Some(rp) {
+                ref_obj.field_str("promotion", rp.kind().letter())
+            }
+        }
+    } else {
+        w.field_null("refutation")
+    }
+}
+
+priv fn write_line(mut w: std.json.Writer, moves: Vec<Move>) {
+    w.field_array("line") { mut line =>
+        for lm in moves {
+            line.begin_object()
+            line.field_u64("from", lm.origin)
+            line.field_u64("to", lm.target)
+            if lm.promotion is .Some(lp) {
+                line.field_str("promotion", lp.kind().letter())
+            } else { line.field_null("promotion") }
+            line.end_object()
+        }
     }
 }
 
@@ -220,30 +256,13 @@ priv fn write_advice(mut w: std.json.Writer, a: Advice) {
     w.field_str("detail", a.detail)
     w.field_str("nudge", a.nudge)
     w.field_str("kind", a.kind.web_name())
-    w.field_array("line") { mut line =>
-        for lm in a.line {
-            line.begin_object()
-            line.field_u64("from", lm.origin)
-            line.field_u64("to", lm.target)
-            if lm.promotion is .Some(lp) {
-                line.field_str("promotion", lp.kind().letter())
-            } else { line.field_null("promotion") }
-            line.end_object()
-        }
-    }
+    write_line(mut w, a.line)
     w.field_array("focal") { mut focal =>
         for sq in a.focal {
             if sq is .Some(s) { focal.u64(s) }
         }
     }
-    if a.refutation is .Some(r) {
-        w.field_object("refutation") { mut ref_obj =>
-            ref_obj.field_u64("from", r.origin)
-            ref_obj.field_u64("to", r.target)
-        }
-    } else {
-        w.field_null("refutation")
-    }
+    write_refutation(mut w, a.refutation)
     w.field_u64("winBefore", a.win_before)
     w.field_u64("winAfter", a.win_after)
     w.end_object()
@@ -266,11 +285,64 @@ pub fn rook_advice(handle: u64, turning: bool, mut out: [u8]) -> u32 {
     bytes.len().to_u32()
 }
 
+@export("rook_hint_start")
+pub fn rook_hint_start(handle: u64) -> u32 {
+    std.hot.with_box_mut<WebGame, u32>(handle) { mut s =>
+        if s.game.position.outcome != .Playing || s.game.bot_turn() {
+            s.hint = .None
+            return 0
+        }
+        let hs = HintSearch.start(s.game.position, std.u64.MAX, std.u64.MAX, 36_000)
+        let done = hs.advance(std.u64.MAX, 4096)
+        s.hint = .Some(move hs)
+        if done { 2 } else { 1 }
+    }
+}
+
+@export("rook_hint_step")
+pub fn rook_hint_step(handle: u64, nodes: u32) -> u32 {
+    std.hot.with_box_mut<WebGame, u32>(handle) { mut s =>
+        let pending = s.hint.take()
+        let .Some(hs) = move pending else { return 0 }
+        let done = hs.advance(std.u64.MAX, nodes.to_u64())
+        s.hint = .Some(move hs)
+        if done { 2 } else { 1 }
+    }
+}
+
+@export("rook_hint_result")
+pub fn rook_hint_result(handle: u64, mut out: [u8]) -> u32 {
+    let bytes = std.hot.with_box<WebGame, std.bytes.Bytes>(handle) { s =>
+        let advice: Option<Advice> = if s.hint is .Some(hs) && hs.is_finished() {
+            hs.result()
+        } else { .None }
+        let .Some(a) = move advice else {
+            let empty = std.bytes.Bytes.new()
+            empty.push_str("null")
+            return empty
+        }
+        let w = std.json.Writer.with_capacity(256)
+        write_advice(mut w, a)
+        w.finish_bytes()
+    }
+    if bytes.len() <= out.len() { let _ = std.slice.copy_from(mut out, bytes) }
+    bytes.len().to_u32()
+}
+
+@export("rook_hint_cancel")
+pub fn rook_hint_cancel(handle: u64) {
+    let _ = std.hot.with_box_mut<WebGame, bool>(handle) { mut s =>
+        s.hint = .None
+        true
+    }
+}
+
 @export("rook_review_start")
 pub fn rook_review_start(handle: u64) -> bool {
     std.hot.with_box_mut<WebGame, bool>(handle) { mut s =>
         if s.game.position.played.is_empty() { return false }
-        s.review = .Some(GameReview.start(s.game.position))
+        let focus: Option<Side> = if s.game.mode == .Computer { .Some(s.game.human) } else { .None }
+        s.review = .Some(GameReview.start(s.game.position, focus))
         true
     }
 }
@@ -363,14 +435,7 @@ pub fn rook_check_retry(
         w.field_bool("accepted", outcome.accepted)
         w.field_str("title", outcome.title)
         w.field_str("detail", outcome.detail)
-        if outcome.refutation is .Some(r) {
-            w.field_object("refutation") { mut ref_obj =>
-                ref_obj.field_u64("from", r.origin)
-                ref_obj.field_u64("to", r.target)
-            }
-        } else {
-            w.field_null("refutation")
-        }
+        write_refutation(mut w, outcome.refutation)
         w.end_object()
         w.finish_bytes()
     }
@@ -415,14 +480,8 @@ pub fn rook_check_blunder(
         if bw.move_played.promotion is .Some(promotion) {
             w.field_str("promotion", promotion.kind().letter())
         } else { w.field_null("promotion") }
-        if bw.refutation is .Some(r) {
-            w.field_object("refutation") { mut ref_obj =>
-                ref_obj.field_u64("from", r.origin)
-                ref_obj.field_u64("to", r.target)
-            }
-        } else {
-            w.field_null("refutation")
-        }
+        write_refutation(mut w, bw.refutation)
+        write_line(mut w, bw.line)
         w.end_object()
         w.finish_bytes()
     }
@@ -445,8 +504,12 @@ pub fn rook_action(handle: u64, kind: u32, ply: u32) -> bool {
         } else if kind == 2 { s.game.rematch() } else { false }
         if ok {
             s.search = .None
+            s.hint = .None
             s.deadline_ms = 0.0
-            if kind == 2 { s.review = .None }
+            if kind == 2 {
+                s.review = .None
+                s.bot_tt = .None
+            }
         }
         ok
     }
@@ -454,14 +517,17 @@ pub fn rook_action(handle: u64, kind: u32, ply: u32) -> bool {
 
 priv fn WebGame.command(mut s: WebGame, c: Command) {
     s.search = .None
+    s.hint = .None
     s.game.command(c)
     if (c == .New || c == .Restart || c == .ConfirmMode) && s.game.panel == .Closed {
         s.review = .None
+        s.bot_tt = .None
     }
 }
 
 priv fn WebGame.place(mut s: WebGame, origin: u64, target: u64, letter: u32) -> bool {
     if s.game.panel != .Closed || s.game.bot_turn() || !s.game.position.owns(origin) { return false }
+    s.hint = .None
     let resolved: u64 = if s.game.position.castle_target(origin, target) is .Some(dest) { dest } else { target }
     let promotion: Option<Promotion> = .None
     if letter != 0 {
@@ -494,9 +560,11 @@ pub fn rook_choose(handle: u64, index: u32, random: u32) -> bool {
         if index.to_u64() >= choices.len() { return false }
         let chosen = choices[index.to_u64()]
         s.search = .None
+        s.hint = .None
         s.game.command(chosen, if random % 2 == 0 { .White } else { .Black })
         if s.game.panel == .Closed && s.game.position.played.is_empty() && chosen != .Cancel {
             s.review = .None
+            s.bot_tt = .None
         }
         true
     }
@@ -522,7 +590,10 @@ pub fn rook_command(handle: u64, id: u32) -> bool {
 pub fn rook_undo(handle: u64) -> bool {
     std.hot.with_box_mut<WebGame, bool>(handle) { mut s =>
         let ok = s.game.undo()
-        if ok { s.search = .None }
+        if ok {
+            s.search = .None
+            s.hint = .None
+        }
         ok
     }
 }
@@ -534,7 +605,9 @@ priv fn WebGame.step(mut s: WebGame, now_ms: f64) -> u32 {
     if s.search.is_none() {
         let (_, duration) = s.game.level.limits_for(s.game.adaptive)
         s.deadline_ms = now_ms + duration.to_f64() / 1000000.0
-        s.search = .Some(Search.start_styled(s.game.position, s.game.level, s.game.style, s.game.adaptive, std.perf.now_ns(), (now_ms * 1000.0).to_u64()))
+        let started = Search.start_styled(s.game.position, s.game.level, s.game.style, s.game.adaptive, std.perf.now_ns(), (now_ms * 1000.0).to_u64())
+        if s.bot_tt.take() is .Some(tt) { started.reuse_tt(move tt) }
+        s.search = .Some(move started)
     }
     let pending = s.search.take()
     let .Some(search) = move pending else { return 0 }
@@ -543,10 +616,12 @@ priv fn WebGame.step(mut s: WebGame, now_ms: f64) -> u32 {
         return 1
     }
     let best = search.best()
+    s.bot_tt = .Some(search.take_tt())
     assert best.is_some()
     let .Some(reply) = best else { return 0 }
     let played = s.game.bot_move(reply, now_ms / 1000.0)
     assert played
+    s.hint = .None
     2
 }
 

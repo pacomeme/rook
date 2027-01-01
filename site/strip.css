@@ -531,7 +531,7 @@
   #strip.animate .panel { animation: rook-reveal 80ms ease-out; }
   #strip.animate [role="switch"]::after { transition: background-position 80ms ease-out, background-color 80ms ease-out; }
   #strip.animate button { transition: background-color 80ms ease-out; }
-  #strip.animate .turn-marker { transition: transform 110ms ease-out; }
+  #strip.animate .turn-marker:not(.snap) { transition: transform 110ms cubic-bezier(.333,.667,.667,1); }
 }
 @keyframes rook-reveal { from { opacity: 0; } }
 
@@ -568,6 +568,9 @@
 @container strip (width < 275px) {
   #strip .mode .compact { display: none; }
   #strip .bar { grid-template-columns: 1fr auto auto; }
+}
+@container strip (width < 255px) {
+  #strip .controls .caption { position: absolute; clip-path: inset(50%); }
 }
 @container strip (width < 390px) {
   #strip [data-view="Options"] { padding-block: 5px; }

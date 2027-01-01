@@ -97,15 +97,17 @@ fn Board.feedback(mut b: Board, before: Layout, previous_ply: u64, msg: Msg) nee
             b.landing = .None
         } else if b.game.glide.is_none() { b.landing = .None }
     }
-    if b.game.position.ply != previous_ply + 1 { return }
+    let premoved = b.game.position.ply == previous_ply + 2 && msg is .Think { .. }
+    if b.game.position.ply != previous_ply + 1 && !premoved { return }
     // A restore, review step or return to live play can also advance one ply.
     let human = match msg {
         .Input { .. } | .Choose { command: .Promote { .. } } | .Tool { tool: .PlayAnyway } | .Tool { tool: .PlayHint } => true
-        .Think { .. } => false
-        .Choose { .. } | .Continue | .Tool { .. } | .Frame { .. } | .ReviewTick { .. } | .PreviewStep { .. } | .Settings { .. } | .Update { .. } => return
+        .Think { .. } => premoved
+        .Choose { .. } | .Continue | .Tool { .. } | .Mark { .. } | .Wheel { .. } | .Frame { .. } | .HintTick { .. } | .ReviewTick { .. } | .PreviewStep { .. } | .Settings { .. } | .Update { .. } => return
     }
     let .Some(m) = b.game.position.last else { return }
-    let effect = contact(before, m, b.game.position.check, b.game.position.outcome)
+    let origin_layout = if premoved { b.prior ?? before } else { before }
+    let effect = contact(origin_layout, m, b.game.position.check, b.game.position.outcome)
     if b.game.glide.is_some() {
         b.landing = .Some(Landing { effect, human, variation: previous_ply })
         return

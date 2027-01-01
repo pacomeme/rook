@@ -138,6 +138,12 @@ test "blunder guard intercepts fatal move, supports take back and play anyway, a
     board.update(.Input { action: .Up, point: grid.center(38), grid }, mut cmds, 0)
     assert board.blunder.is_some()
     assert board.game.position.ply == 2
+    // Verify narrow-width blunder strip renders cleanly at MIN_WIDTH without overlapping.
+    let none = ui.ImageId.none()
+    board.images.pieces = Vec.filled(36, (none, none))
+    let narrow_scene = ui.Scene.open<Msg>(CAPACITY, MIN_WIDTH, MIN_HEIGHT + title_height())
+    let narrow_win = ui.Window.headless(.Dark)
+    let _ = narrow_scene.step_outline(board, mut narrow_win, ui.OutlineText {})
 
     // Take back clears warning and keeps turn
     board.update(.Tool { tool: .Dismiss }, mut cmds, 0)
@@ -196,9 +202,12 @@ test "gentle blunder guard prompt appears once after a blundered loss against Ro
     assert !board.display.blunder_guard
     assert !board.display.blunder_prompted
 
-    // Click "Turn on" button on the guard prompt banner (x=396..470, y=523..553)
+    // The last rank remains part of the board even with the invitation open.
     scene.invalidate()
     press_control(mut scene, mut window, mut board, 433.0, 538.0)
+    assert board.guard_prompt
+    assert !board.display.blunder_guard
+    press_control(mut scene, mut window, mut board, 472.0, 602.0)
     assert !board.guard_prompt
     assert board.display.blunder_guard
     assert board.display.blunder_prompted
@@ -217,7 +226,7 @@ test "gentle blunder guard prompt appears once after a blundered loss against Ro
     }
     assert board2.guard_prompt
     scene.invalidate()
-    press_control(mut scene, mut window, mut board2, 488.0, 538.0)
+    press_control(mut scene, mut window, mut board2, 550.0, 602.0)
     assert !board2.guard_prompt
     assert !board2.display.blunder_guard
     assert board2.display.blunder_prompted

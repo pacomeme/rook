@@ -101,8 +101,20 @@ fn TranspositionTable.store(mut tt: TranspositionTable, key: u64, score: i64, de
     let existing_bound = (existing.bound_age.to_u64() & 3).to_u8()
     let existing_age = (existing.bound_age.to_u64() >> 2).to_u8()
     let same_key = existing_bound != TT_NONE && existing.key32 == key32
-    if !(existing_bound == TT_NONE || same_key || existing_age != tt.age ||
-        depth >= existing.depth.to_i64() - 2) {
+    let replace = if existing_bound == TT_NONE || existing_age != tt.age {
+        true
+    } else if same_key {
+        depth >= existing.depth.to_i64() ||
+            (existing_bound != TT_EXACT && depth >= existing.depth.to_i64() - 2)
+    } else {
+        depth >= existing.depth.to_i64() - 2
+    }
+    if !replace {
+        if same_key && existing.best_move == 0u16 {
+            if best is .Some(m) {
+                tt.entries[idx].best_move = pack_move(m)
+            }
+        }
         return
     }
     let p = ply.to_i64()
