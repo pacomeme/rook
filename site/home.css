@@ -83,11 +83,6 @@ nav .brand { color: #fffcf4; margin-right: auto; font-size: 1.75rem; font-weight
 body:has(#play:target) { display: grid; background: #0c0c0e; }
 .site:has(#play:target) > :not(#play) { display: none; }
 #play:target { grid-template-columns: min(60%, max(340px, 100svh - 224px)) 1fr; padding-bottom: 18px; }
-@media (min-width: 901px) {
-  #play:target:has(:is(#review, #finish):not([hidden])) {
-    grid-template-columns: min(60%, max(340px, 100svh - 304px)) 1fr;
-  }
-}
 #play:target > .back { display: block; grid-column: 1 / -1; width: fit-content; padding: 18px 0; font-size: 1.15rem; }
 main {
   width: 100%;
@@ -238,7 +233,6 @@ aside h2, #desktop h2 { margin: 0; font-size: 2.6rem; font-weight: 570; line-hei
   .site:has(#play:target) { margin-block: 0; align-self: start; }
   #play, #play:target { grid-template-columns: minmax(0, 1fr); }
   #play:target { max-width: max(320px, 100svh - 216px); margin: auto; }
-  #play:target:has(:is(#review, #finish):not([hidden])) { max-width: max(320px, 100svh - 296px); }
   aside { margin-top: 32px; }
   aside h2, #desktop h2, #sets h2 { font-size: 2rem; }
   #openings p { margin-bottom: 14px; }
@@ -270,21 +264,70 @@ aside h2, #desktop h2 { margin: 0; font-size: 2.6rem; font-weight: 570; line-hei
   .actions svg { display: none; }
   .actions a { font-size: 1rem; }
 }
+/* Anchor the board independently of the height of the score and timeline.
+   Keep room for review under it, using the space above the score for Back. */
+@media (min-width: 700px) and (min-height: 561px) {
+  .site:has(#play:target) {
+    width: min(92%, 1104px);
+    align-self: start;
+    margin-block: max(0px, (100svh - min(55.2vw, 662px) - 224px) / 2) 0;
+  }
+  #play:target {
+    max-width: none;
+    grid-template-columns: min(60%, max(344px, 100svh - 216px)) minmax(0, 1fr);
+    grid-template-rows: 40px auto;
+    column-gap: 6%;
+    align-items: start;
+    padding-bottom: 0;
+  }
+  #play:target main { grid-area: 1 / 1 / 3; }
+  #play:target :is(header, footer) { height: 40px; }
+  #play:target :is(header, footer) .tool { min-height: 40px; }
+  #play:target > .back { grid-area: 1 / 2; align-self: center; padding: 10px 0; color: var(--muted); }
+  #play:target > .back:hover { color: var(--accent); }
+  #play:target aside { grid-area: 2 / 2; margin-top: 24px; }
+  #play:target aside h2 { font-size: clamp(1.8rem, 3vw, 2.4rem); }
+  #play:target #history ol { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #history ol button { font-size: clamp(1rem, 1.5vw, 1.15rem); }
+}
+@container game-window (width < 430px) {
+  #play #shortcuts-btn span { display: none; }
+}
 @media (display-mode: fullscreen) {
   body { display: grid; background: #0c0c0e; }
   .site, .site:not(:has(#play:target)) { width: auto; display: block; }
-  .site:has(#play:target) { margin: auto; align-self: center; }
+  .site:has(#play:target) { width: auto; margin: max(0px, (100svh - 100vw - 224px) / 2) auto 0; align-self: start; }
   .site > :not(#play), #play:target > .back, aside, footer { display: none; }
-  #play, #play:target, #play:target:has(:is(#review, #finish):not([hidden])) { display: block; padding: 0; max-width: none; }
-  main { display: block; width: min(100vw, max(260px, 100svh - 144px)); }
-  main:has(:is(#review, #finish):not([hidden])) { width: min(100vw, max(260px, 100svh - 228px)); }
+  #play, #play:target { display: block; padding: 0; max-width: none; }
+  main { display: block; width: min(100vw, max(260px, 100svh - 224px)); }
   header { justify-content: flex-end; border-radius: 12px 12px 0 0; }
 }
 @media (max-height: 560px) and (min-width: 560px) and (orientation: landscape) {
-  #play:target:has(:is(#review, #finish):not([hidden])) {
-    max-width: min(100%, max(410px, 100svh + 26px));
+  .site:has(#play:target) { width: 100%; margin-block: 0; align-self: start; }
+  #play:target {
+    display: grid;
+    max-width: min(100%, var(--side) + 300px);
+    margin: auto;
+    grid-template-columns: var(--side) 1fr;
+    grid-template-rows: 40px calc(var(--side) + 16px) 40px;
+    gap: 0;
+    padding: 0;
   }
-  #play:target main:has(:is(#review, #finish):not([hidden])) { width: 100%; }
-  #play:target > .back { padding: 6px 0; }
-  #play:target:has(:is(#review, #finish):not([hidden])) :is(header, footer) { height: 34px; }
+  #play:target main { grid-area: 1 / 1 / 4 / 3; }
+  #play:target > .back { grid-area: 3 / 2; justify-self: end; position: relative; z-index: 1; padding: 8px; font-size: 1rem; }
+  #play:target footer { padding-right: 108px; }
+  #play:target #help svg { display: none; }
+  #play:target footer .tool { padding-inline: 4px; }
+  #play:target aside {
+    grid-area: 2 / 2;
+    position: relative;
+    margin: 0;
+    padding: 12px;
+    max-height: 100%;
+    overflow: auto;
+  }
+  #play:target:has(.rail:not([hidden])) aside { display: none; }
+  #play:target aside h2 { font-size: 1.6rem; }
+  #play:target aside p, #play:target #openings button { font-size: 1rem; }
+  #play:target #openings button { grid-template-columns: 5ch 1fr auto; }
 }

@@ -342,27 +342,24 @@ export function createBoard(root, play) {
       if (showArrow) setArrow(guideSuggestion, move.from, move.to)
     }
 
-    guideFocal.replaceChildren()
     for (const sq of move.focal ?? []) {
       if (!Number.isInteger(sq) || sq < 0 || sq >= 64) continue
       // Stage-1 nudge must never highlight the destination square.
       if (move.nudgeOnly && sq === move.to) continue
       const s = orient(sq)
-      const ring = document.createElementNS(guide.namespaceURI, 'circle')
-      ring.setAttribute('cx', 100 * file(s) + 50)
-      ring.setAttribute('cy', 100 * row(s) + 50)
-      ring.setAttribute('r', '42')
-      ring.setAttribute('fill', '#ffb577')
-      ring.setAttribute('fill-opacity', '.12')
-      ring.setAttribute('stroke', '#ffb577')
-      ring.setAttribute('stroke-width', '4')
-      ring.setAttribute('stroke-opacity', '.75')
-      guideFocal.append(ring)
+      // Match the native corner marks. Keep the piece, file and rank readable.
+      const corners = document.createElementNS(guide.namespaceURI, 'path')
+      corners.setAttribute('transform', `translate(${100 * file(s)} ${100 * row(s)})`)
+      corners.setAttribute('d', 'M28 5H5V28 M72 5H95V28 M5 72V95H28 M95 72V95H72')
+      const outline = corners.cloneNode()
+      outline.setAttribute('stroke', '#101316')
+      outline.setAttribute('stroke-width', '5')
+      outline.setAttribute('stroke-opacity', '.55')
+      guideFocal.append(outline, corners)
     }
 
-    // Only draw the red refutation arrow alongside a blunder warning's attempted move;
-    // never draw a ply+1 refutation on a pre-blunder Advice or rewound Retry board.
-    const ref = move.blunder ? move.refutation : null
+    // The reply only makes sense on the board after the attempted move.
+    const ref = move.previewReply
     const hasRefutation = ref && Number.isInteger(ref.from) && ref.from >= 0 && ref.from < 64 &&
       Number.isInteger(ref.to) && ref.to >= 0 && ref.to < 64 && ref.from !== ref.to
     guideRefutation.setAttribute('opacity', '.88')
@@ -370,7 +367,8 @@ export function createBoard(root, play) {
     if (hasRefutation) setArrow(guideRefutation, ref.from, ref.to)
   }
   const cellAt = i => cells[orient(i)]
-  const playable = () => state && !state.bot && !state.over && state.panel === 'Closed'
+  let previewing = false
+  const playable = () => state && !previewing && !state.bot && !state.over && state.panel === 'Closed'
   const canPremove = () => Boolean(state && state.bot && !state.over && state.panel === 'Closed' && !studyMode)
   const owns = i => state.cells[i] !== '' && color(state.cells[i]) === state.turn
   const ownsHuman = i => state.cells[i] !== '' && color(state.cells[i]) === state.human
@@ -470,7 +468,7 @@ export function createBoard(root, play) {
         // Touch down at 72% of elapsed time (92% of eased travel).
         const t = Math.min(1, offset / 0.92)
         const lift = height * (drop ? 1 - t : 4 * t * (1 - t))
-        const compression = offset === 0.92 ? height : 0
+        const compression = offset === 0.92 ? Math.min(1, height) : 0
         const x = dx * (1 - offset)
         const y = dy * (1 - offset) - lift * 8 + compression
         return {
@@ -492,7 +490,10 @@ export function createBoard(root, play) {
       const middle = (from + to) / 2
       run(cellAt(middle).querySelector('img'), path(corner, middle, 0, 2))
     }
-    const frames = path(from, to, 1, 3)
+    const jump = !drop && piece.toUpperCase() === 'N'
+    const frames = path(from, to, jump ? 1.6 : 1, 3)
+    // Reveal the reply when settle() clears the attempted move's glide.
+    if (currentTip?.previewReply) run(guideRefutation, [{ opacity: 0 }, { opacity: 0 }])
     if (promotion) {
       for (const frame of frames) frame.opacity = Math.max(0, Math.min(1, (frame.offset - 0.74) / 0.24))
       run(extra(to, piece), frames.map(frame => ({ ...frame, opacity: 1 - frame.opacity })))
@@ -516,6 +517,7 @@ export function createBoard(root, play) {
     if (changed || flipped !== options.flipped || next.panel !== 'Closed' || !options.animate) settle()
     if (changed || flipped !== options.flipped || next.panel !== 'Closed' || next.over || (next.bot && !wasBot)) endHold()
     state = next
+    previewing = Boolean(options.preview)
     if (options.study !== undefined) studyMode = Boolean(options.study)
     const flipChanged = flipped !== options.flipped
     flipped = options.flipped

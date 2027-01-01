@@ -148,16 +148,30 @@ priv fn result_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
     let heading = p.status()
     if count > 0 { heading.push("  ·  $moves") }
     label(mut v, "result", 14.0, 5.0, heading, text_style(mut v, 14.0, ui.FACE_SEMIBOLD, LABEL), true)
-    let detail = if p.opening_info() is .Some(info) {
-        fit_eco_line(mut v, info, ui.Font.sized(if compact { 11.0 } else { 13.0 }, ui.FACE_MEDIUM), w - 28.0)
+    // Keep the invitation and its hit targets off the final position, even
+    // when the mating piece is on the bottom rank.
+    let detail_w = w - 28.0 - (if b.guard_prompt { 202.0 } else { 0.0 })
+    if b.guard_prompt {
+        let y: f64 = if compact { 18.0 } else { 9.0 }
+        study_button(mut v, "enable-guard", w - 206.0, y, 162.0, "Enable Blunder guard", .EnableGuard, 0, false,
+            "Turn on Blunder guard to warn before losing material or allowing mate")
+        study_button(mut v, "dismiss-guard", w - 40.0, y, 32.0, "×", .DismissGuard, 0, false,
+            "Dismiss Blunder guard suggestion")
+    }
+    let detail = if !b.notice.is_empty() && !b.guard_prompt {
+        b.notice.clone()
+    } else if p.opening_info() is .Some(info) {
+        fit_eco_line(mut v, info, ui.Font.sized(if compact { 11.0 } else { 13.0 }, ui.FACE_MEDIUM), detail_w)
     } else if p.ply > 0 { "Last move  ${p.notation()}" } else { "Starting position" }
     v.stack("detail", at(14.0, 24.0)) { mut v =>
-        v.text_box("message", detail, .Fixed { pt: (w - 28.0).to_f32() }, .Hug,
+        v.text_box("message", detail, .Fixed { pt: detail_w.to_f32() }, .Hug,
             text_style(mut v, if compact { 11.0 } else { 13.0 }, ui.FACE_MEDIUM, 0xBCBFB9))
+        if !b.notice.is_empty() && !b.guard_prompt { v.describe_live_polite() }
     }
     let rematch_width: f64 = if compact { 78.0 } else { 100.0 }
     let new_width: f64 = if compact { 82.0 } else { 100.0 }
     let new_x = w - rematch_width - new_width - 16.0
+    block(mut v, "divider", 14.0, 48.0, w - 28.0, 1.0, study_rule(mut v))
     study_button(mut v, "review", 6.0, 55.0, 62.0, "Review", .Review)
     let moment_count = b.story_count()
     if moment_count >= 2 {
@@ -235,7 +249,9 @@ fn strip(mut v: ui.View<Msg>, board: Board, w: f64) {
     notation_button(mut v, board, w, start, end)
     let marker = v.style(ui.Style {
         bg: .Some(ui.Color.from_rgb(ACCENT, 1.0)),
-        transition: if board.preview().animate { tool_transition(board) } else { .Snap }
+        transition: if board.preview().animate && !board.reduced {
+            .Curve(motion.Spring { duration: 0.110, bounce: 0.0 })
+        } else { .Snap }
     })
     block(mut v, "marker", if p.layout.turn == left { 15.0 } else { w - 33.0 }, 39.0, 18.0, 2.0, marker)
     toolbar(mut v, board, w, offered)

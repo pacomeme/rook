@@ -140,6 +140,9 @@ fn army(mut v: ui.View<Msg>, b: Board, grid: Grid) {
             lift = 4.0 * arc * (1.0 - arc)
             contact = ((t - 0.74) / 0.18).clamp(0.0, 1.0).min(((0.98 - t) / 0.06).max(0.0))
             if b.prior is .Some(before) {
+                // Let a jumping knight clear the intervening pieces without
+                // changing the landing time or the pointer's drag offset.
+                if before.cells[m.origin] is .Some(mover) && mover.kind == .Knight { lift *= 1.6 }
                 if before.capture(m.origin, m.target) {
                     // En passant removes the pawn on the moving pawn's original rank.
                     let i: u64 = if before.cells[m.target].is_some() { m.target } else { m.origin / 8 * 8 + m.target % 8 }
@@ -383,50 +386,6 @@ priv fn update_banner(mut v: ui.View<Msg>, info: ReleaseInfo, grid: Grid) {
     }
 }
 
-priv fn guard_prompt_banner(mut v: ui.View<Msg>, grid: Grid) {
-    let width = std.num.min(grid.side - 24.0, 444.0)
-    let show_summary = width >= 340.0
-    let height: f64 = if show_summary { 56.0 } else { 44.0 }
-    let x = grid.x + (grid.side - width) * 0.5
-    let y = grid.y + grid.side - height - 10.0
-    let btn_y = (height - 30.0) * 0.5
-    let primary = v.style(ui.Style {
-        bg: .Some(ui.Color.from_rgb(ACCENT, 1.0)),
-        hover_bg: .Some(ui.Color.from_rgb(0xFFC999, 1.0)),
-        color: .Some(ui.Color.from_rgb(INK, 1.0)),
-        radius: 6.0,
-        font: ui.Font.aligned(12.0, ui.FACE_SEMIBOLD, .Center)
-    })
-    let dismiss = v.style(ui.Style {
-        bg: .Some(ui.Color.from_rgb(LABEL, 0.0)),
-        hover_bg: .Some(ui.Color.from_rgb(LABEL, 0.10)),
-        color: .Some(ui.Color.from_rgb(0xBCBFB9, 1.0)),
-        radius: 6.0,
-        font: ui.Font.aligned(15.0, ui.FACE_MEDIUM, .Center)
-    })
-    v.stack("guard-prompt", at(x, y)) { mut v =>
-        block(mut v, "card", 0.0, 0.0, width, height, panel_style(mut v))
-        label(mut v, "title", 14.0, if show_summary { 10.0 } else { 13.0 },
-            "Try Blunder guard?", text_style(mut v, 13.0, ui.FACE_SEMIBOLD, LABEL), true)
-        if show_summary {
-            v.stack("summary", at(14.0, 31.0)) { mut v =>
-                v.text_box("line", "Warns before a move hangs a piece or allows mate.", .Fixed { pt: (width - 134.0).to_f32() }, .Hug,
-                    text_style(mut v, 11.0, ui.FACE_MEDIUM, 0xBCBFB9))
-            }
-        }
-        v.stack("enable", at(width - 114.0, btn_y)) { mut v =>
-            v.button_box("action", "Turn on", .Fixed { pt: 74.0 }, .Fixed { pt: 30.0 },
-                primary, .Tool { tool: .EnableGuard })
-            v.describe_label("Turn on Blunder guard")
-        }
-        v.stack("dismiss", at(width - 36.0, btn_y)) { mut v =>
-            v.button_box("close", "×", .Fixed { pt: 28.0 }, .Fixed { pt: 30.0 },
-                dismiss, .Tool { tool: .DismissGuard })
-            v.describe_label("Not now, dismiss Blunder guard suggestion")
-        }
-    }
-}
-
 priv fn paint(mut v: ui.View<Msg>, b: Board, grid: Grid) {
     let prefs = b.preview()
     let palette = prefs.set.palette()
@@ -507,13 +466,13 @@ priv fn paint(mut v: ui.View<Msg>, b: Board, grid: Grid) {
         }
     }
     army(mut v, b, grid)
-    if !previewing && b.game.panel == .Closed && !(b.game.gesture is .Dragging { .. }) && b.premove_drag.is_none() {
+    if previewing && b.preview_step == 1 && b.preview_moves.len() >= 2 &&
+        (b.blunder.is_some() || (b.retry_hidden && b.retry_feedback.is_some())) {
+        coaching_arrow(mut v, grid, b.preview_moves[1], 0xFF9792, 0.88, "refutation-tip")
+    } else if !previewing && b.game.panel == .Closed && !(b.game.gesture is .Dragging { .. }) && b.premove_drag.is_none() {
         user_marks(mut v, b, grid)
         if b.blunder is .Some(bw) {
             coaching_arrow(mut v, grid, bw.move_played, ACCENT, 0.55, "blunder-try")
-            if bw.refutation is .Some(ref_m) {
-                coaching_arrow(mut v, grid, ref_m, 0xFF9792, 0.88, "refutation-tip")
-            }
         } else if show_advice_marks {
             if b.advice is .Some(a) {
                 if !b.hint_nudged || b.analyzing {
@@ -526,14 +485,12 @@ priv fn paint(mut v: ui.View<Msg>, b: Board, grid: Grid) {
     if b.game.panel != .Closed {
         let reveal = v.style(ui.Style { fade_enter: !b.reduced, transition: tool_transition(b) })
         v.stack("popover", ui.Box { h: .Fill, style: reveal }) { mut v => popover(mut v, b, grid) }
-    } else if !b.notice.is_empty() {
+    } else if !b.notice.is_empty() && (b.game.position.outcome == .Playing || b.review.is_some() || b.guard_prompt) {
         let x = grid.x + grid.side / 2.0 - 160.0
         let y = grid.y + grid.side - 54.0
         block(mut v, "notice", x, y, 320.0, 42.0, panel_style(mut v))
         label(mut v, "message", x + 12.0, y + 12.0, b.notice, text_style(mut v, 13.0, ui.FACE_MEDIUM, LABEL), true)
-    } else if b.guard_prompt && b.review.is_none() {
-        guard_prompt_banner(mut v, grid)
-    } else if b.update.banner() is .Some(info) {
+    } else if b.game.position.outcome == .Playing && b.review.is_none() && b.update.banner() is .Some(info) {
         update_banner(mut v, info, grid)
     }
 }

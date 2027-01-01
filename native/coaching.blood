@@ -71,7 +71,9 @@ fn coaching_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
             if wide { "Moment ${story_idx + 1}/$total_moments · Move $number" }
             else { "${story_idx + 1}/$total_moments · Move $number" }
         } else if w < 380.0 { "Explore $number" } else { "Explore move $number" }
-        detail = if b.retry_feedback is .Some(rf) { rf.detail.clone() } else { "Try a stronger move on the board, or reveal the idea." }
+        detail = if b.retry_feedback is .Some(rf) { rf.detail.clone() }
+            else if !rm.nudge.is_empty() { rm.nudge.clone() }
+            else { "Try another move on the board." }
         if b.retry_feedback.is_some() { title_color = 0xFF9792 }
         if b.review.is_some() {
             let ret_w: f64 = if wide && !has_story { 114.0 } else { 58.0 }
@@ -246,8 +248,8 @@ fn coaching_arrow(mut v: ui.View<Msg>, grid: Grid, m: Move, color: u32 = ACCENT,
     let sq_dx = ((m.origin % 8).to_i64() - (m.target % 8).to_i64()).abs()
     let sq_dy = ((m.origin / 8).to_i64() - (m.target / 8).to_i64()).abs()
     let is_knight = sq_dx * sq_dy == 2
-    let head_len = cell * 0.28
-    let head_w = cell * 0.18
+    let head_len = cell * 0.20
+    let head_w = cell * 0.13
 
     let ex = if (zx - ax).abs() > (zy - ay).abs() { zx } else { ax }
     let ey = if (zx - ax).abs() > (zy - ay).abs() { ay } else { zy }
@@ -266,7 +268,7 @@ fn coaching_arrow(mut v: ui.View<Msg>, grid: Grid, m: Move, color: u32 = ACCENT,
     let start = ui.canvas.Pt.new(ax + u1 * cell * 0.30, ay + t1 * cell * 0.30)
     let tip = ui.canvas.Pt.new(zx - u2 * cell * 0.10, zy - t2 * cell * 0.10)
     let base = ui.canvas.Pt.new(tip.x - u2 * head_len, tip.y - t2 * head_len)
-    let r = cell * 0.24
+    let r = cell * 0.32
     let cin = ui.canvas.Pt.new(ex - u1 * r, ey - t1 * r)
     let cout = ui.canvas.Pt.new(ex + u2 * r, ey + t2 * r)
 
@@ -274,43 +276,25 @@ fn coaching_arrow(mut v: ui.View<Msg>, grid: Grid, m: Move, color: u32 = ACCENT,
         v.canvas_static("arrow", ui.Size.new(side, side)) { mut ctx =>
             for layer in 0..2 {
                 let c_rgb = if layer == 0 { INK } else { color }
-                let c_alpha = if layer == 0 { 0.35 } else { alpha }
+                let c_alpha = if layer == 0 { alpha * 0.85 } else { alpha }
                 let style = ui.canvas.StrokeStyle {
                     width: cell * (if layer == 0 { 0.115 } else { 0.068 }),
                     ink: ui.Color.from_rgb(c_rgb, c_alpha)
                 }
                 if is_knight {
                     ctx.line(start, cin, style)
-                    let prev = cin
-                    for s_ix in 1..=4 {
-                        let s = s_ix.to_f32() / 4.0
-                        let inv = 1.0 - s
-                        let px = inv * inv * cin.x + 2.0 * inv * s * ex + s * s * cout.x
-                        let py = inv * inv * cin.y + 2.0 * inv * s * ey + s * s * cout.y
-                        let cur = ui.canvas.Pt.new(px, py)
-                        ctx.line(prev, cur, style)
-                        prev = cur
-                    }
+                    ctx.quad_bezier(cin, ui.canvas.Pt.new(ex, ey), cout, style)
                     ctx.line(cout, base, style)
                 } else {
                     ctx.line(start, base, style)
                 }
-                let h_len = if layer == 0 { head_len + cell * 0.04 } else { head_len }
-                let h_w = if layer == 0 { head_w + cell * 0.03 } else { head_w }
-                let tip_pad = if layer == 0 { cell * 0.02 } else { 0.0 }
-                let slice_style = ui.canvas.StrokeStyle {
-                    width: h_len / 8.0 + 0.6,
-                    ink: ui.Color.from_rgb(c_rgb, c_alpha)
-                }
-                for k in 0..8 {
-                    let f = (k.to_f32() + 0.5) / 8.0
-                    let dist = h_len * f - tip_pad
-                    let cx = tip.x - u2 * dist
-                    let cy = tip.y - t2 * dist
-                    let hw = h_w * f
-                    ctx.line(ui.canvas.Pt.new(cx - t2 * hw, cy + u2 * hw),
-                        ui.canvas.Pt.new(cx + t2 * hw, cy - u2 * hw), slice_style)
-                }
+                let pad = if layer == 0 { cell * 0.02 } else { 0.0 }
+                let hw = head_w + 1.6 * pad
+                let cx = base.x - u2 * pad
+                let cy = base.y - t2 * pad
+                ctx.tri_solid(ui.canvas.Pt.new(tip.x + u2 * pad * 1.8, tip.y + t2 * pad * 1.8),
+                    ui.canvas.Pt.new(cx - t2 * hw, cy + u2 * hw),
+                    ui.canvas.Pt.new(cx + t2 * hw, cy - u2 * hw), style.ink, 0)
             }
         }
         v.decorative()

@@ -26,6 +26,15 @@ main {
   width: min(100vw, 576px, max(352px, 100svh - 224px));
   padding-block: 8px;
 }
+/* Reserve the same top inset while the study controls replace the toolbar. */
+@media (min-height: 561px) and (display-mode: browser) {
+  body > main {
+    align-self: start;
+    margin-top: max(0px, (100svh - min(100vw, 576px) - 224px) / 2);
+    padding-top: 0;
+  }
+  body > main header { height: 48px; }
+}
 header, footer, h1, .tool {
   display: flex;
   align-items: center;
@@ -210,10 +219,22 @@ h1 svg { width: 24px; height: 26px; }
 #ribbon button:hover { color: #fffcf4; }
 #ribbon button:focus-visible { outline: 2px solid #ffb577; outline-offset: -2px; }
 #ribbon [aria-current] { color: #fffcf4; box-shadow: inset 0 -2px #ffb577; }
+#ribbon .fork button::before {
+  content: "";
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 6px;
+  background: #ffb577;
+  clip-path: polygon(0 0, 20% 0, 20% 37%, 43% 37%, 80% 0, 100% 0, 100% 10%, 52% 58%, 20% 58%, 20% 100%, 0 100%);
+}
+#review:has([data-action="main"]:not([hidden])) #line-name { color: #ffb577; }
+#review #line-name { color: #fffcf4; }
+#review [data-action="main"] { color: #ffb577; }
 #progress { color: #bcbfb9; font-variant-numeric: tabular-nums; margin-right: auto; }
 #insight { color: #e3dfd2; padding: 4px 8px; width: 100%; text-wrap: pretty; }
 [data-action="dismiss"], #dismiss-guard, dialog form button:only-child { font-size: 18px; }
-#advice, #guard-prompt { padding-block: 10px; }
+#advice, #guard-prompt { padding-block: 8px; }
 #advice div, #guard-prompt div { flex: 1 1 160px; padding-inline: 4px; line-height: 1.5; }
 #advice strong, #guard-prompt strong { display: block; padding: 0; }
 #advice.blunder strong { color: #ff9792; }
@@ -234,6 +255,12 @@ h1 svg { width: 24px; height: 26px; }
 @container game-window (width < 385px) {
   #review .tool span { display: none; }
   #review .tool { padding-inline: 5px; }
+}
+@media (min-height: 561px) {
+  #review { padding-block: 3px; gap: 2px; }
+  #review .tool { min-height: 32px; }
+  #review .opening-banner { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #review #ribbon { scrollbar-width: none; }
 }
 footer {
   color: #b6bdc5;
@@ -369,7 +396,8 @@ kbd { font: 12px ui-monospace, Menlo, monospace; color: #fffcf4; }
   header, footer { height: 48px; }
 }
 @media (display-mode: fullscreen) {
-  main { width: min(100vw, max(280px, 100svh - 144px)); padding: 0; }
+  main { width: min(100vw, max(280px, 100svh - 224px)); padding: 0; }
+  body > main { align-self: start; margin-top: max(0px, (100svh - 100vw - 224px) / 2); }
   header { height: 48px; padding-inline: 12px; }
   footer { display: none; }
 }
@@ -379,33 +407,42 @@ kbd { font: 12px ui-monospace, Menlo, monospace; color: #fffcf4; }
   h1 { font-size: 18px; }
   h1 svg { width: 18px; height: 20px; }
 }
-@media (display-mode: fullscreen), (max-height: 560px) {
-  body > main:has(:is(#review, #finish):not([hidden])) { width: min(100vw, max(260px, 100svh - 226px)); }
-}
 @media (max-height: 560px) and (min-width: 560px) and (orientation: landscape) {
-  body > main:has(:is(#review, #finish):not([hidden])) { width: min(100vw, 100svh + 50px); }
-  :is(body > main, #play:target) #game:has(:is(#review, #finish):not([hidden])) {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 198px;
+  /* Keep the playing squares fixed. In landscape, give study the space
+     beside the board that normally holds the opening choices and score. */
+  body > main, #play:target {
+    --side: min(100vw - 232px, max(224px, 100svh - 96px));
+    align-self: start;
   }
-  #board, #strip { grid-column: 1; }
-  :is(#finish, #review) {
-    grid-area: 1 / 2 / 3;
-    flex-direction: column;
-    flex-wrap: nowrap;
+  body > main, #play:target main {
+    display: grid;
+    width: min(100vw, var(--side) + 300px);
+    grid-template-columns: var(--side) minmax(0, 1fr);
+    grid-template-rows: 40px calc(var(--side) - 80px) 40px 56px 40px;
+    position: relative;
+  }
+  :is(body > main, #play:target) #game { display: contents; }
+  :is(body > main, #play:target) #board { grid-area: 1 / 1 / 4; }
+  :is(body > main, #play:target) #strip { grid-area: 4 / 1 / 6; }
+  :is(body > main, #play:target) header { grid-area: 1 / 2; height: 40px; justify-content: space-between; }
+  :is(body > main, #play:target) footer { grid-area: 5 / 2; height: 40px; margin: 0; border-radius: 0; }
+  :is(body > main, #play:target) :is(header, footer) .tool { min-height: 40px; }
+  #games span, #shortcuts-btn span { display: none; }
+  body > main header { padding-inline: 10px; }
+  body > main h1 { font-size: 0; gap: 0; }
+  :is(body > main, #play:target) .rail {
+    grid-area: 2 / 2 / 5;
+    align-content: safe center;
     justify-content: center;
-    gap: 8px;
+    overflow-y: auto;
     border-top: none;
     border-left: 1px solid #ffffff1f;
   }
+  #game:has(#guard-prompt:not([hidden])) #finish { grid-row: 2; }
+  :is(body > main, #play:target) #guard-prompt { grid-row: 3 / 5; }
+  #advice div, #guard-prompt div { flex-basis: 100%; }
   .rail .primary { margin-left: 0; }
   .steps { flex-wrap: wrap; justify-content: center; }
   .scrub-wrap { order: 1; flex-basis: 100%; }
   #progress { margin-right: 0; }
-  #advice { grid-column: 1 / -1; }
-  #game:has(#review:not([hidden])) #advice {
-    grid-area: 1 / 2 / 3;
-    align-content: center;
-    border-top: 0;
-  }
 }

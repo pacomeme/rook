@@ -13,7 +13,10 @@ export async function createEngine(bytes) {
   const { instance } = await WebAssembly.instantiate(bytes)
   const wasm = instance.exports
   wasm.__wasm_call_ctors?.()
+  return createGame(wasm)
+}
 
+function createGame(wasm) {
   function allocate(size) {
     const pointer = wasm.blood_alloc(size, 16) >>> 0
     if (!pointer) throw new Error(`Could not allocate ${size} bytes for Rook state`)
@@ -98,6 +101,24 @@ export async function createEngine(bytes) {
     record() { return text(0) },
     pgn() { return text(1) },
     fen() { return text(2) },
+    // Validate the whole line before showing its first arrow. Use the same
+    // rules and notation as play, without disturbing the live game or search.
+    previewLine(moves, fen = text(2)) {
+      const preview = createGame(wasm)
+      try {
+        if (!preview.importFen(fen)) return []
+        const frames = []
+        for (const { from, to, promotion } of moves) {
+          if (!preview.move(from, to, promotion ?? '')) return []
+          const frame = preview.state()
+          if (frame.panel !== 'Closed' || frame.last?.to !== to) return []
+          frames.push(frame)
+        }
+        return frames
+      } finally {
+        preview.dispose()
+      }
+    },
     loadRecord(value) { return importText(0, value) },
     importPgn(value) { return importText(1, value) },
     importFen(value) { return importText(2, value) },

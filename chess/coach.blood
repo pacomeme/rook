@@ -153,7 +153,7 @@ priv fn preview_line(before: Layout, first: Move, pv: Vec<Move>) -> Vec<Move> {
     out
 }
 
-priv const NUDGE_TAILS: [(str, str); 30] = [
+priv const NUDGE_TAILS: [(str, str); 29] = [
     ("Mate in one", "can deliver checkmate in one."),
     ("Back-rank mate", "can deliver checkmate in one."),
     ("Smothered mate", "can deliver checkmate in one."),
@@ -181,7 +181,6 @@ priv const NUDGE_TAILS: [(str, str); 30] = [
     ("Passed pawn", "can push as a passed pawn."),
     ("Open file", "can claim an active file."),
     ("Develop a piece", "can develop off the back rank."),
-    ("Opening book", "follows opening theory."),
     ("King safety", "can improve king safety."),
     ("Improve position", "can move to a stronger square."),
 ]
@@ -818,15 +817,49 @@ fn classify_move(before: Layout, m: Move, pv: Vec<Move>, eval_cp: i64) -> (str, 
     ("Improve position", "$san repositions the ${piece_kind_name(piece.kind)} to $target.", [.None, .None])
 }
 
-priv fn book_advice(p: Position, bm: Move) -> Advice {
-    let san = format_san(p.layout, bm)
-    let detail = "$san follows opening theory."
-    if p.layout.after(bm) is .Some(after_l) {
-        if after_l.opening_name() is .Some((_, name)) {
-            let candidate = "$san follows the $name."
-            if candidate.len() <= 98 { detail = candidate }
+// Explain the book move from the actual position. The opening name belongs
+// on the scoresheet; the marked squares show what the player gains.
+priv fn opening_idea(before: Layout, m: Move) -> (str, str, str, [Option<Square>; 2]) {
+    let .Some(piece) = before.cells[m.origin] else { assert false }
+    let .Some(after) = before.after(m) else { assert false }
+    let san = format_san(before, m)
+    let origin = sq_name(m.origin)
+    let name = piece_kind_name(piece.kind)
+    let center: [Square; 4] = [35, 36, 27, 28]
+    if !before.capture(m.origin, m.target) && !after.checked(after.turn) {
+        if piece.kind == .Pawn {
+            for sq in center {
+                if !after.attacks(piece, m.target, sq) { continue }
+                let target = sq_name(sq)
+                if m.target == 27 || m.target == 28 || m.target == 35 || m.target == 36 {
+                    return ("Take the center", "How can the pawn on $origin claim space in the center?",
+                        "$san occupies the center and controls $target.", [.None, .None])
+                }
+                return ("Contest the center", "How can the pawn on $origin influence the center?",
+                    "$san puts $target under pawn control.", [.Some(sq), .None])
+            }
+        }
+        let home: u64 = if piece.side == .White { 7 } else { 0 }
+        if (piece.kind == .Knight || piece.kind == .Bishop) && m.origin / 8 == home && m.target / 8 != home {
+            let focal: [Option<Square>; 2] = [.None, .None]
+            for sq in center {
+                if !after.attacks(piece, m.target, sq) { continue }
+                if focal[0].is_none() { focal[0] = .Some(sq) }
+                else { focal[1] = .Some(sq); break }
+            }
+            if focal[0] is .Some(first) {
+                let squares = if focal[1] is .Some(second) { "${sq_name(first)} and ${sq_name(second)}" } else { sq_name(first) }
+                return ("Develop a $name", "Where can the $name on $origin help control the center?",
+                    "$san brings the $name into play and covers $squares.", focal)
+            }
         }
     }
+    let (title, detail, focal) = classify_move(before, m, [m], 0)
+    (title, nudge_for_move(before, m, title), detail, focal)
+}
+
+priv fn book_advice(p: Position, bm: Move) -> Advice {
+    let (title, nudge, detail, focal) = opening_idea(p.layout, bm)
     let line = Vec.with_capacity<Move>(4)
     let cur = p.clone()
     let next_m: Option<Move> = .Some(bm)
@@ -836,7 +869,6 @@ priv fn book_advice(p: Position, bm: Move) -> Advice {
         line.push(step)
         next_m = best_book_move(cur)
     }
-    let title = "Opening book"
     let wp = wp_rounded(FastBoard.from_layout(p.layout).evaluate())
     Advice {
         ply: p.ply,
@@ -844,11 +876,11 @@ priv fn book_advice(p: Position, bm: Move) -> Advice {
         detail,
         suggestion: bm,
         kind: .Hint,
-        focal: [.None, .None],
+        focal,
         refutation: .None,
         win_before: wp,
         win_after: wp,
-        nudge: nudge_for_move(p.layout, bm, title),
+        nudge,
         line
     }
 }
@@ -1108,7 +1140,7 @@ fn GameReview.finalize_moments(mut r: GameReview) {
                     refutation: .None,
                     win_before: w_before,
                     win_after: 100,
-                    nudge: nudge_for_move(before, played, "Mate in one"),
+                    nudge: "$who to move. Can you find checkmate in one?",
                     line: preview_line(before, played, [played])
                 })
             }
@@ -1131,7 +1163,7 @@ fn GameReview.finalize_moments(mut r: GameReview) {
                 refutation: ref_opt,
                 win_before: w_before,
                 win_after: w_after,
-                nudge: nudge_for_move(before, mm, "Mate in one"),
+                nudge: "$who to move. Can you find checkmate in one?",
                 line: preview_line(before, mm, [mm])
             })
             scores.push(focus_boost(r.focus_side, white_moved, 180))
@@ -1176,7 +1208,7 @@ fn GameReview.finalize_moments(mut r: GameReview) {
             if immediate_mate(after_played) is .Some(mate_reply) && w_before >= 10 {
                 let mate_san = format_san(after_played, mate_reply)
                 let best_san = format_san(before, best_m)
-                let (motif_title, _, focal) = classify_move(before, best_m, r.pvs[ply], mover_best_cp)
+                let (_, _, focal) = classify_move(before, best_m, r.pvs[ply], mover_best_cp)
                 cands.push(Advice {
                     ply,
                     title: "Allowed mate",
@@ -1187,7 +1219,7 @@ fn GameReview.finalize_moments(mut r: GameReview) {
                     refutation: .Some(mate_reply),
                     win_before: w_before,
                     win_after: w_after,
-                    nudge: nudge_for_move(before, best_m, motif_title),
+                    nudge: "$who to move. Can you avoid checkmate on the next move?",
                     line: preview_line(before, best_m, r.pvs[ply])
                 })
                 scores.push(focus_boost(r.focus_side, white_moved, drop + 80))
@@ -1473,7 +1505,7 @@ fn Position.turning_point(p: Position) -> Option<Advice> {
                     focal: [enemy_k, .None],
                     win_before: 100,
                     win_after: 50,
-                    nudge: nudge_for_move(layout, m, "Mate in one"),
+                    nudge: "$who to move. Can you find checkmate in one?",
                     line: preview_line(layout, m, [m])
                 })
             }
@@ -1491,7 +1523,7 @@ fn Position.turning_point(p: Position) -> Option<Advice> {
                     focal: [enemy_k, .None],
                     win_before: 50,
                     win_after: 100,
-                    nudge: nudge_for_move(layout, played, "Mate in one"),
+                    nudge: "$who to move. Can you find checkmate in one?",
                     line: preview_line(layout, played, [played])
                 })
             }

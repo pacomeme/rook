@@ -202,9 +202,12 @@ test "gentle blunder guard prompt appears once after a blundered loss against Ro
     assert !board.display.blunder_guard
     assert !board.display.blunder_prompted
 
-    // Click "Turn on" button on the guard prompt banner (x=396..470, y=523..553)
+    // The last rank remains part of the board even with the invitation open.
     scene.invalidate()
     press_control(mut scene, mut window, mut board, 433.0, 538.0)
+    assert board.guard_prompt
+    assert !board.display.blunder_guard
+    press_control(mut scene, mut window, mut board, 472.0, 602.0)
     assert !board.guard_prompt
     assert board.display.blunder_guard
     assert board.display.blunder_prompted
@@ -223,7 +226,7 @@ test "gentle blunder guard prompt appears once after a blundered loss against Ro
     }
     assert board2.guard_prompt
     scene.invalidate()
-    press_control(mut scene, mut window, mut board2, 488.0, 538.0)
+    press_control(mut scene, mut window, mut board2, 550.0, 602.0)
     assert !board2.guard_prompt
     assert !board2.display.blunder_guard
     assert board2.display.blunder_prompted

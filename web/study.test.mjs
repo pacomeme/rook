@@ -20,7 +20,7 @@ test('coach arrows identify a playable move in the exact position shown', async 
   const result = game.record();
   const tactic = game.advice(true);
   assert.deepEqual([tactic.ply, tactic.from, tactic.to], [3, 3, 39]);
-  assert.ok(tactic.nudge.length > 0);
+  assert.equal(tactic.nudge, 'Black to move. Can you find checkmate in one?');
   assert.ok(Array.isArray(tactic.line) && tactic.line.length >= 1);
   assert.ok(study.seek(tactic.ply));
   assert.ok(game.move(tactic.from, tactic.to));
@@ -71,7 +71,9 @@ test('async hints, blunder guard line, and promotion refutation serialize cleanl
   // Book hint finishes synchronously in hintStart.
   assert.equal(game.hintStart(), 2);
   const bookHint = game.hintResult();
-  assert.equal(bookHint.title, 'Opening book');
+  assert.equal(bookHint.title, 'Take the center');
+  assert.match(bookHint.detail, /center/);
+  assert.doesNotMatch(bookHint.nudge, /\b[de]4\b/);
   assert.ok(game.state().legal.some(([a, b]) => a === bookHint.from && b === bookHint.to));
 
   // Non-book middlegame steps across multiple frames via hintStep.
@@ -98,6 +100,26 @@ test('async hints, blunder guard line, and promotion refutation serialize cleanl
   assert.equal(warn.refutation?.from, 55);
   assert.equal(warn.refutation?.to, 63);
   assert.equal(warn.refutation?.promotion, 'Q');
+  const before = game.fen();
+  const frames = game.previewLine(warn.line);
+  assert.equal(frames[1].cells[63], 'q');
+  assert.equal(frames[1].check, true);
+  assert.match(frames[1].moves[1], /h1=Q\+/);
+  assert.deepEqual(game.previewLine([warn.line[0], { from: 55, to: 63 }]), []);
+  assert.deepEqual(game.previewLine([warn.line[0], { from: 55, to: 47 }]), []);
+  assert.equal(game.fen(), before);
+});
+
+test('Sicilian hint teaches central control before revealing the knight move', async t => {
+  const { game } = await tab(t);
+  assert.ok(game.importPgn('1. e4 c5 *'));
+  const hint = game.advice(false);
+  assert.deepEqual([hint.from, hint.to], [62, 45]);
+  assert.equal(hint.title, 'Develop a knight');
+  assert.match(hint.nudge, /g1/);
+  assert.doesNotMatch(hint.nudge, /f3/);
+  assert.match(hint.detail, /Nf3.*d4.*e5/);
+  assert.deepEqual(hint.focal, [35, 28]);
 });
 
 async function tab(t) {

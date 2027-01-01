@@ -213,7 +213,7 @@ function start(engine) {
   let retryRefutationLine = null;
   let storyIndex = null;
   const storySolved = new Set();
-  let solvedBaseCells = null;
+  let solvedBaseFen = null;
   let solvedLine = null;
   let previewTimer = null;
   let previewState = null;
@@ -252,32 +252,6 @@ function start(engine) {
     }
   }
 
-  function applyPreviewMove(cells, move) {
-    const next = cells.slice();
-    const piece = next[move.from];
-    if (!piece) return null;
-    const upper = piece.toUpperCase();
-    const isWhite = piece === upper;
-    // En passant capture clears the pawn on the origin rank.
-    if (upper === 'P' && (move.from % 8) !== (move.to % 8) && !next[move.to]) {
-      next[Math.floor(move.from / 8) * 8 + (move.to % 8)] = '';
-    }
-    // Castling slides the corner rook beside the king.
-    if (upper === 'K' && Math.abs(move.from - move.to) === 2) {
-      const rank = Math.floor(move.from / 8) * 8;
-      const rookFrom = move.to > move.from ? rank + 7 : rank;
-      const rookTo = (move.from + move.to) / 2;
-      next[rookTo] = next[rookFrom];
-      next[rookFrom] = '';
-    }
-    const promoted = move.promotion
-      ? (isWhite ? move.promotion.toUpperCase() : move.promotion.toLowerCase())
-      : piece;
-    next[move.to] = promoted;
-    next[move.from] = '';
-    return next;
-  }
-
   function previewMovesForCurrent() {
     if (pendingBlunder) {
       if (Array.isArray(pendingBlunder.line) && pendingBlunder.line.length >= 2) {
@@ -309,51 +283,32 @@ function start(engine) {
     }
     const moves = previewMovesForCurrent();
     if (moves.length < 2 || !state) return;
-    const baseCells = solvedBaseCells && !tip && !pendingBlunder ? solvedBaseCells : state.cells;
-    const firstCells = applyPreviewMove(baseCells, moves[0]);
-    if (!firstCells) return;
+    const solved = moves === solvedLine;
+    const frames = engine.previewLine(moves, solved ? solvedBaseFen : engine.fen());
+    if (!frames.length) return;
     savedAdviceDetail = advice.querySelector('span').textContent;
-    previewState = { baseCells: baseCells.slice(), cells: firstCells, moves, step: 1 };
+    previewState = { step: 0 };
     previewLineBtn.textContent = 'Stop';
     previewLineBtn.setAttribute('aria-label', 'Stop preview');
-    const stepBoard = (cells, move, stepIdx) => {
-      const synthetic = {
-        ...state,
-        cells,
-        last: { from: move.from, to: move.to },
-        moves: [...state.moves, ...Array(stepIdx).fill('...')],
-        check: false,
-      };
-      board.render(synthetic, {
+    function advance() {
+      if (!previewState) return;
+      if (previewState.step === frames.length) return stopPreview(true);
+      const frame = frames[previewState.step++];
+      const step = previewState.step;
+      const reply = step === 1 && (pendingBlunder || retryRefutationLine);
+      board.render({ ...frame, moves: state.moves.concat(frame.moves) }, {
         ...preferences,
         flipped,
         animate: preferences.animate && !reduced.matches,
-        moved: true,
+        moved: !solved || step > 1,
+        preview: true,
         sounds: false,
-        tip: null,
+        tip: reply ? { previewReply: frames[1].last } : null,
       });
-      advice.querySelector('span').textContent = `Previewing line · move ${stepIdx} of ${moves.length}`;
-    };
-    stepBoard(firstCells, moves[0], 1);
-    function advance() {
-      previewTimer = null;
-      if (!previewState) return;
-      if (previewState.step >= previewState.moves.length) {
-        stopPreview(true);
-        return;
-      }
-      const move = previewState.moves[previewState.step];
-      const nextCells = applyPreviewMove(previewState.cells, move);
-      if (!nextCells) {
-        stopPreview(true);
-        return;
-      }
-      previewState.cells = nextCells;
-      previewState.step += 1;
-      stepBoard(nextCells, move, previewState.step);
-      previewTimer = setTimeout(advance, previewState.step >= previewState.moves.length ? 950 : 650);
+      advice.querySelector('span').textContent = `Preview · ${frame.moves.join('  ')}`;
+      previewTimer = setTimeout(advance, step === frames.length ? 950 : 650);
     }
-    previewTimer = setTimeout(advance, 650);
+    advance();
   }
 
   function resetReview() {
@@ -363,7 +318,7 @@ function start(engine) {
     reviewData = null;
     storyIndex = null;
     storySolved.clear();
-    solvedBaseCells = null;
+    solvedBaseFen = null;
     solvedLine = null;
     renderedMomentsKey = '';
     momentPips.replaceChildren();
@@ -443,7 +398,7 @@ function start(engine) {
     stopPreview(false);
     if (!seek(moment.ply, study.variation)) return;
     storyIndex = idx;
-    solvedBaseCells = null;
+    solvedBaseFen = null;
     solvedLine = null;
     const moments = storyMoments();
     const hasStory = idx !== null && moments.length > 1;
@@ -458,7 +413,7 @@ function start(engine) {
     const moveNum = moveLabel ? moveLabel.split('.')[0] : String(Math.floor(moment.ply / 2) + 1);
     showAdviceBox({
       title: hasStory ? `Moment ${idx + 1}/${moments.length} · Move ${moveNum}` : `Explore move ${moveNum}`,
-      detail: 'Try finding a stronger move on the board.',
+      detail: moment.nudge || 'Try another move on the board.',
       reveal: true,
       hasPrev: hasStory && idx > 0,
       hasNext: hasStory && idx + 1 < moments.length,
@@ -474,7 +429,7 @@ function start(engine) {
     storyIndex = idx;
     retryMoment = null;
     retryRefutationLine = null;
-    solvedBaseCells = null;
+    solvedBaseFen = null;
     solvedLine = null;
     tip = { ...moment, nudgeOnly: false };
     const moments = storyMoments();
@@ -495,13 +450,13 @@ function start(engine) {
     board.focus();
   }
 
-  function handleRetryOutcome(outcome, priorCells = null, activeMoment = null, attempt = null) {
+  function handleRetryOutcome(outcome, priorFen = null, activeMoment = null, attempt = null) {
     const moments = storyMoments();
     const hasStory = storyIndex !== null && moments.length > 1;
     const hasNext = hasStory && storyIndex + 1 < moments.length;
     if (outcome.accepted) {
       if (storyIndex !== null) storySolved.add(storyIndex);
-      solvedBaseCells = priorCells;
+      solvedBaseFen = priorFen;
       solvedLine = activeMoment?.line ?? null;
       retryMoment = null;
       retryRefutationLine = null;
@@ -624,6 +579,8 @@ function start(engine) {
     }
 
     scoreMoves(ribbon, moves, ply, action);
+    ribbon.querySelector('.fork')?.classList.remove('fork');
+    if (study.variation) ribbon.children[study.fork]?.classList.add('fork');
     const current = ribbon.querySelector('[aria-current]');
     ribbon.scrollLeft = current ? current.offsetLeft + (current.offsetWidth - ribbon.clientWidth) / 2 : 0;
   }
@@ -720,7 +677,7 @@ function start(engine) {
       strip.renderGameSave({ canSave, message: history.message });
     }
     board.render(state, { ...preferences, flipped, animate, moved, tip, study: study.active });
-    strip.render(state, { ...preferences, flipped, moves, study: study.active, practice: study.practice });
+    strip.render(state, { ...preferences, flipped, moves, study: study.active, practice: study.practice, replaced });
     picker?.select(preferences.set);
     if (openings && changed) renderSidebar(moves);
     restart.hidden = state.over || study.active;
@@ -781,14 +738,14 @@ function start(engine) {
       state.legal.some(([a, b]) => a === from && b === to);
     if (retrying && !promotes) {
       const activeMoment = retryMoment;
-      const priorCells = state.cells.slice();
+      const priorFen = engine.fen();
       const attempt = { from, to, promotion: null };
       const outcome = engine.checkRetry(attempt, activeMoment);
       // Keep the same side to move so the player can immediately try again.
       if (outcome && !outcome.accepted) return handleRetryOutcome(outcome, null, activeMoment, attempt);
       if (!engine.move(from, to)) return;
       render(gesture);
-      if (outcome) handleRetryOutcome(outcome, priorCells, activeMoment, attempt);
+      if (outcome) handleRetryOutcome(outcome, priorFen, activeMoment, attempt);
       return;
     }
     if (!retrying && !promotes && preferences.blunderGuard && !study.active && !state.over && !state.bot) {
@@ -970,7 +927,7 @@ function start(engine) {
       retryMoment = null;
       storyIndex = null;
     }
-    solvedBaseCells = null;
+    solvedBaseFen = null;
     solvedLine = null;
     pendingPromotion = null;
     board.cancel();
@@ -982,7 +939,7 @@ function start(engine) {
       const moveNum = moveLabel ? moveLabel.split('.')[0] : String(Math.floor(retryMoment.ply / 2) + 1);
       showAdviceBox({
         title: hasStory ? `Moment ${storyIndex + 1}/${moments.length} · Move ${moveNum}` : `Explore move ${moveNum}`,
-        detail: 'Try finding a stronger move on the board.',
+        detail: retryMoment.nudge || 'Try another move on the board.',
         reveal: true,
         hasPrev: hasStory && storyIndex > 0,
         hasNext: hasStory && storyIndex + 1 < moments.length,
@@ -1040,7 +997,7 @@ function start(engine) {
     retryMoment = null;
     retryRefutationLine = null;
     storyIndex = null;
-    solvedBaseCells = null;
+    solvedBaseFen = null;
     solvedLine = null;
 
     function finishHint(result) {
@@ -1105,7 +1062,7 @@ function start(engine) {
           retryMoment && study.active && !study.practice && state.moves.length === retryMoment.ply;
         const promoLetters = ['Q', 'R', 'B', 'N'];
         const promoLetter = promoLetters[arg] ?? 'Q';
-        const priorCells = state.cells.slice();
+        const priorFen = retryPromo ? engine.fen() : null;
         const activeMoment = retryMoment;
         const outcome = retryPromo
           ? engine.checkRetry(
@@ -1150,7 +1107,7 @@ function start(engine) {
           return render({ fresh: true });
         }
         render();
-        if (outcome) handleRetryOutcome(outcome, priorCells, activeMoment, retryAttempt);
+        if (outcome) handleRetryOutcome(outcome, priorFen, activeMoment, retryAttempt);
         return;
       }
       case 'play-anyway': {
@@ -1223,7 +1180,7 @@ function start(engine) {
         retryMoment = null;
         retryRefutationLine = null;
         storyIndex = null;
-        solvedBaseCells = null;
+        solvedBaseFen = null;
         solvedLine = null;
         pendingBlunder = null;
         tip = null;
@@ -1245,7 +1202,7 @@ function start(engine) {
         if (!study.play()) return render();
         retryMoment = null;
         storyIndex = null;
-        solvedBaseCells = null;
+        solvedBaseFen = null;
         solvedLine = null;
         pendingPromotion = null;
         flipped = engine.state().human === 'black';
@@ -1258,7 +1215,7 @@ function start(engine) {
         if (!study.leave()) return;
         retryMoment = null;
         storyIndex = null;
-        solvedBaseCells = null;
+        solvedBaseFen = null;
         solvedLine = null;
         pendingPromotion = null;
         flipped = originalFlip;

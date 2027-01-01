@@ -633,6 +633,7 @@ test "turning_point ignores routine trades and GameReview attributes mate to the
     assert !moments.is_empty()
     assert moments[0].ply == 2
     assert moments[0].title == "Allowed mate"
+    assert moments[0].nudge.contains("avoid checkmate")
 
     // 4. check_retry rejects missing a forced mate even in an overwhelmingly winning (+800 cp) position.
     let .Some(win_mate) = Position.from_fen("6k1/5ppp/bn6/8/8/2Q5/P4PPP/3R2K1 w - - 0 1") else { assert false; return }
@@ -648,7 +649,9 @@ test "HintSearch steps asynchronously on non-book positions and hits opening boo
     let book_hs = HintSearch.start(open)
     assert book_hs.is_finished()
     let .Some(book_adv) = book_hs.result() else { assert false; return }
-    assert book_adv.title == "Opening book"
+    assert best_book_move(open) == .Some(book_adv.suggestion)
+    assert book_adv.title == "Take the center"
+    assert book_adv.detail.contains("center")
     assert book_adv.focal == [.None, .None]
 
     let .Some(mid) = Position.from_fen("r1bq1rk1/ppp2ppp/2np1n2/2b1p3/2B1P3/2NP1N2/PPP2PPP/R1BQ1RK1 w - - 0 7") else {
