@@ -70,11 +70,12 @@ def tool(name):
     return Path(path).absolute()
 
 
-def build_executable(output, env, *, symbols=False, flags=()):
+def build_executable(output, env, *, symbols=False):
     output.parent.mkdir(parents=True, exist_ok=True)
     # Fetch the lockfile's exact dependencies before the frozen build (also on a cold cache).
     blood = tool("blood")
     run(blood, "pkg", "fetch", env=env)
+    flags = ("--opt", "z", "--lto", "full")
     if symbols:
         flags = (*flags, "--symbols")
     run(blood, "--frozen", "build", "--release", *flags, "-o", output, env=env)

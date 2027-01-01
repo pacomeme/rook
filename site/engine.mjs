@@ -23,6 +23,11 @@ function isSquare(value) {
   return Number.isInteger(value) && value >= 0 && value < 64
 }
 
+export async function unpackEngine(compressed) {
+  const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream('gzip'))
+  return new Response(stream).arrayBuffer()
+}
+
 export async function createEngine(bytes) {
   const { instance } = await WebAssembly.instantiate(bytes)
   const wasm = instance.exports

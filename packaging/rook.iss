@@ -12,7 +12,7 @@ PrivilegesRequired=lowest
 SetupIconFile=rook.ico
 UninstallDisplayIcon={app}\Rook.exe
 OutputBaseFilename=Rook-windows-x64
-Compression=lzma2
+Compression=lzma2/max
 SolidCompression=yes
 
 [Files]

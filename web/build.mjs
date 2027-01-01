@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { downloadsModule } from './downloads.mjs';
 import { buildIdentity } from '../release/identity.mjs';
 
@@ -22,10 +23,9 @@ if (!notices) throw Error('THIRD-PARTY-NOTICES.txt must not be empty.');
 const license = readFileSync('LICENSE', 'utf8').trimEnd();
 if (!license) throw Error('LICENSE must not be empty.');
 
-// Allow for toolchain differences across hosts. The standalone page embeds
-// up to 512 KiB of base64 Wasm alongside the UI, artwork and notices.
-const MAX_WASM_BYTES = 384 * 1024;
-const MAX_HTML_BYTES = 704 * 1024;
+// Allow for LLVM differences across hosts. The page embeds gzipped Wasm.
+const MAX_WASM_BYTES = 344 * 1024;
+const MAX_HTML_BYTES = 432 * 1024;
 
 // Keep the Mac UI and its native FFI out of the freestanding Wasm package.
 const stage = mkdtempSync(join(tmpdir(), 'rook-web-'));
@@ -54,7 +54,12 @@ try {
   execFileSync('blood', ['check'], target);
   execFileSync('blood', ['lint'], target);
   execFileSync('blood', ['build', 'rook', '--emit', 'cdylib', '--target', 'wasm32-unknown-unknown',
-    '--opt', 'z', '--lto', 'full', '-o', 'rook.wasm'], target);
+    '--opt', 'z', '--lto', 'full', '-o', 'linked.wasm'], target);
+  // Blood strips the target-features section. Declare the instructions it uses
+  // so Binaryen can validate the module before and after optimization.
+  execFileSync('wasm-opt', ['linked.wasm', '--enable-bulk-memory', '--enable-sign-ext',
+    '--enable-simd', '--enable-nontrapping-float-to-int', '-Oz', '--merge-similar-functions',
+    '--reorder-functions', '--converge', '-o', 'rook.wasm'], { cwd: stage, stdio: 'inherit' });
   mkdirSync('build/site', { recursive: true });
   copyFileSync(join(stage, 'rook.wasm'), 'build/rook.wasm');
   const wasmBytes = statSync('build/rook.wasm').size;
@@ -72,7 +77,8 @@ try {
   for (const name of ['app', 'board', 'strip', 'engine', 'platform', 'study']) {
     copyFileSync(`site/${name}.mjs`, join(stage, `${name}.mjs`));
   }
-  const js = execFileSync('esbuild', ['app.mjs', '--bundle', '--loader:.wasm=binary', '--minify'],
+  writeFileSync(join(stage, 'rook.wasm.gz'), gzipSync(readFileSync(join(stage, 'rook.wasm')), { level: 9 }));
+  const js = execFileSync('esbuild', ['app.mjs', '--bundle', '--loader:.gz=binary', '--minify'],
     { cwd: stage, encoding: 'utf8' });
   const css = execFileSync('esbuild', ['site/page.css', '--bundle', '--minify'], { encoding: 'utf8' });
   const stamp = process.env.GITHUB_SHA ? `<!-- ${buildIdentity(process.env.GITHUB_SHA)} -->\n` : '';

@@ -214,7 +214,7 @@ def build_deb(stage, appdir, artifact, version, depends):
         "Description: Rook desktop chessboard\n Play a local game or play against the computer.\n",
         encoding="ascii",
     )
-    run("dpkg-deb", "--root-owner-group", "--build", appdir, artifact)
+    run("dpkg-deb", "-Zxz", "-z9", "--root-owner-group", "--build", appdir, artifact)
     fields = run(
         "dpkg-deb",
         "--field",
@@ -257,6 +257,8 @@ def build_appimage(stage, appdir, tools, artifact, version, env):
     run(
         appimagetool,
         "--no-appstream",
+        "--comp",
+        "xz",
         "--runtime-file",
         tools / "appimage-runtime",
         appdir,

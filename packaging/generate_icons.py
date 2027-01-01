@@ -92,35 +92,16 @@ def render(size: int, macos: bool, scratch: Path) -> Image.Image:
         return image.convert("RGBA").resize((size, size), Image.Resampling.BOX)
 
 
-def dib(image: Image.Image) -> bytes:
-    size = image.width
-    # ICO stores bottom-up BGRA followed by a bottom-up 1-bit AND mask.
-    pixels = image.transpose(Image.Transpose.FLIP_TOP_BOTTOM).tobytes("raw", "BGRA")
-    stride = ((size + 31) // 32) * 4
-    mask = bytearray(stride * size)
-    for y in range(size):
-        for x in range(size):
-            alpha = pixels[(y * size + x) * 4 + 3]
-            if alpha == 0:
-                mask[y * stride + x // 8] |= 0x80 >> (x % 8)
-
-    # BI_RGB permits a zero sizeImage; the doubled height includes the mask.
-    header = struct.pack("<IiiHHIIiiII", 40, size, size * 2, 1, 32, 0, 0, 0, 0, 0, 0)
-    return header + pixels + mask
-
-
 def windows_icon(scratch: Path) -> bytes:
     directory = bytearray(struct.pack("<HHH", 0, 1, len(WINDOWS_PIXELS)))
     images = bytearray()
     offset = len(directory) + 16 * len(WINDOWS_PIXELS)
     for size in WINDOWS_PIXELS:
         image = render(size, macos=False, scratch=scratch)
-        if size == 256:
-            png = io.BytesIO()
-            image.save(png, format="PNG")
-            payload = png.getvalue()
-        else:
-            payload = dib(image)
+        # Windows 10 and 11 support PNG icon resources at every resolution.
+        png = io.BytesIO()
+        image.save(png, format="PNG", optimize=True)
+        payload = png.getvalue()
         dimension = size % 256  # A zero dimension represents 256 pixels.
         directory.extend(
             struct.pack(

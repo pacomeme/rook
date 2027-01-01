@@ -1,5 +1,5 @@
-import wasm from './rook.wasm';
-import { createEngine } from './engine.mjs';
+import wasm from './rook.wasm.gz';
+import { createEngine, unpackEngine } from './engine.mjs';
 import { createBoard } from './board.mjs';
 import { createStrip, scoreMoves, setPicker } from './strip.mjs';
 import { createHistory, createStudy } from './study.mjs';
@@ -1467,7 +1467,7 @@ connectDialog(instructions, help);
 connectDialog(shortcutsBtn, shortcutsDialog);
 connectDialog(download, downloadDialog);
 loadPreferences();
-createEngine(wasm.buffer).then(start).catch(error => {
+unpackEngine(wasm).then(createEngine).then(start).catch(error => {
   document.querySelector('#problem').hidden = false;
   console.error('Could not start Rook', error);
 });

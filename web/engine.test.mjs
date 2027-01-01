@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createEngine } from '../site/engine.mjs';
+import { createEngine, unpackEngine } from '../site/engine.mjs';
 import { packages } from './downloads.mjs';
+import { smoke } from '../release/github.mjs';
 
 const bytes = readFileSync('build/rook.wasm');
 
@@ -17,10 +18,18 @@ async function opening(t, opponent) {
   return game;
 }
 
-test('the page contains the tested engine and needs no Wasm imports', () => {
+async function checkEmbeddedEngine(page) {
+  const matches = page.match(/H4sIAAAAAAA[A-Za-z0-9+/=]+/g);
+  assert.equal(matches?.length, 1, 'expected one gzip-compressed engine');
+  const compressed = Buffer.from(matches[0], 'base64');
+  assert.deepEqual(Buffer.from(await unpackEngine(compressed)), bytes);
+}
+
+test('the page contains the tested engine and needs no Wasm imports', async () => {
   assert.deepEqual(WebAssembly.Module.imports(new WebAssembly.Module(bytes)), []);
   const page = readFileSync('build/site/play.html', 'utf8');
-  assert.ok(page.includes(bytes.toString('base64')));
+  await checkEmbeddedEngine(page);
+  await smoke(page);
   assert.ok(page.includes(readFileSync('LICENSE', 'utf8').trim()));
   assert.equal(page, readFileSync('build/Rook.html', 'utf8'));
   assert.doesNotMatch(page, /<script[^>]*\bsrc=|rel="stylesheet"/i);
@@ -41,12 +50,12 @@ test('Pages links directly to every latest download, even without JavaScript', (
   assert.ok(!readFileSync('build/Rook.html', 'utf8').includes(prefix));
 });
 
-test('Pages offers browser play, desktop builds and a standalone download', () => {
+test('Pages offers browser play, desktop builds and a standalone download', async () => {
   const home = readFileSync('build/site/index.html', 'utf8');
   assert.ok(home.includes('href="#play"'));
   assert.ok(home.includes('href="#desktop"'));
   assert.ok(home.includes('href="https://github.com/pacomeme/rook/releases/latest/download/Rook.html"'));
-  assert.ok(home.includes(bytes.toString('base64')));
+  await checkEmbeddedEngine(home);
   assert.match(home, /id="board"/);
   assert.doesNotMatch(home, /\{\{\w+\}\}/);
   for (const [, path] of home.split('<script>')[0].matchAll(/\b(?:src|href)="([^"]+)"/g)) {

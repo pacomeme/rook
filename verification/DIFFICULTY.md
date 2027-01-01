@@ -14,7 +14,9 @@ make strength-adapter
 
 The tactical runner uses 12 calibration and 30 held-out [CC0 Lichess](https://database.lichess.org/#puzzles) positions in `tactics-fixtures.json`. The file includes the original puzzle IDs, FENs, setup moves and recorded solutions. The runner accepts any mate in one where the puzzle calls for it. A different move in another puzzle is an answer mismatch, not proof that the move is unsound. Keep the held-out set frozen and use the calibration set for tuning. Compare both visits and completed depth; depth zero is the legal fallback. FEN alone cannot provide prior repetition history. The engine tests separately cover repetition, legal replies, mate safeguards and interrupted iterations.
 
-Build the same `strength.blood` adapter against the baseline revision as a second executable. If that revision predates the adapter, copy just `verification/strength.blood` into an export of that revision and run `blood build rook.strength.main --release -o /path/to/baseline-engine` there using the same toolchain. Then compare, for example:
+`make strength-adapter` and `make uci` build just the chess sources and the selected adapter with `--opt z --lto full`. Optimizing for size can reduce nodes per second. Use the same toolchain and flags for both engines, especially for timed matches.
+
+Build the same `strength.blood` adapter against the baseline revision as a second executable. For older revisions, copy `verification/strength.blood` and `verification/build_engine.py` into an export of that revision and run `python3 verification/build_engine.py strength` there. Then compare, for example:
 
 ```sh
 python3 verification/strength.py \
