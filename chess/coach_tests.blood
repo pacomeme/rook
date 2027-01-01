@@ -408,6 +408,9 @@ test "Position.check_retry accepts exact and strong alternatives and refutes blu
     assert fools.play(12, 28)
     let e4 = Move { origin: 52, target: 36 }
     let g4 = Move { origin: 54, target: 38 }
+    let invalid = fools.check_retry(g4, Move { origin: 0, target: 0 })
+    assert !invalid.accepted
+    assert invalid.title == "Not legal"
     let bad = fools.check_retry(g4, e4)
     assert !bad.accepted
     assert bad.title == "Look closer"

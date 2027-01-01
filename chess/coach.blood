@@ -1700,6 +1700,13 @@ fn Position.check_retry(p: Position, attempt: Move, suggested: Move) -> RetryOut
             detail: "That move is not legal here."
         }
     }
+    if p.layout.after(suggested).is_none() {
+        return RetryOutcome {
+            accepted: false,
+            title: "Not legal",
+            detail: "The suggested move is not legal here."
+        }
+    }
     let attempt_san = format_san(p.layout, attempt)
     if attempt == suggested {
         return RetryOutcome {
@@ -1719,9 +1726,7 @@ fn Position.check_retry(p: Position, attempt: Move, suggested: Move) -> RetryOut
             detail: "$attempt_san delivers checkmate as well."
         }
     }
-    let (cp_suggested, wp_suggested, _): (i64, f64, Option<Move>) = if p.layout.after(suggested).is_some() {
-        eval_move_retry(p, suggested, mut tt)
-    } else { (cp_attempt, wp_attempt, .None) }
+    let (cp_suggested, wp_suggested, _) = eval_move_retry(p, suggested, mut tt)
 
     // Missing a forced mate must never pass the 5% win-probability tolerance.
     let missed_forced_mate = cp_suggested >= SEARCH_MATE - 100 && cp_attempt < SEARCH_MATE - 100

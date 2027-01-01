@@ -129,8 +129,9 @@ function createGame(wasm) {
         const frames = []
         for (const { from, to, promotion } of moves) {
           if (!preview.move(from, to, promotion ?? '')) return []
+          // The committed move carries the engine's normalized target after castling.
           const frame = preview.state()
-          if (frame.panel !== 'Closed' || frame.last?.to !== to) return []
+          if (frame.panel !== 'Closed' || frame.moves.length !== frames.length + 1 || frame.last?.from !== from) return []
           frames.push(frame)
         }
         return frames
@@ -181,16 +182,15 @@ function createGame(wasm) {
       return JSON.parse(decoder.decode(read(wasm.rook_review_data, maxTextBytes)))
     },
     checkRetry(attempt, suggested) {
-      if (!isSquare(attempt?.from) || !isSquare(attempt?.to)) return null
-      const promo = value => (typeof value === 'string' && /^[a-z]$/i.test(value)
-        ? value.toUpperCase().charCodeAt(0) : 0)
+      const valid = move => isSquare(move?.from) && isSquare(move?.to) &&
+        (move.promotion == null || (typeof move.promotion === 'string' && /^[qrbn]?$/i.test(move.promotion)))
+      if (!valid(attempt) || !valid(suggested)) return null
+      const promo = value => value ? value.toUpperCase().charCodeAt(0) : 0
       const aPromo = promo(attempt.promotion)
-      const sFrom = isSquare(suggested?.from) ? suggested.from : 0
-      const sTo = isSquare(suggested?.to) ? suggested.to : 0
-      const sPromo = promo(suggested?.promotion)
+      const sPromo = promo(suggested.promotion)
       return JSON.parse(decoder.decode(read(
         (handle, pointer, size) => wasm.rook_check_retry(
-          handle, attempt.from, attempt.to, aPromo, sFrom, sTo, sPromo, pointer, size,
+          handle, attempt.from, attempt.to, aPromo, suggested.from, suggested.to, sPromo, pointer, size,
         ),
         maxTextBytes,
       )))

@@ -63,7 +63,39 @@ test('retry distinguishes promotion choices without committing them', async t =>
   const move = { from: 8, to: 0, promotion: 'N' };
   const result = game.checkRetry(move, move);
   assert.equal(result.title, 'Found the idea');
+  assert.equal(game.checkRetry({ ...move, promotion: 'n' }, move).accepted, true);
+  assert.equal(game.checkRetry({ from: 8, to: 0 }, { from: 8, to: 0 }).accepted, true);
   assert.equal(game.record(), record);
+});
+
+test('retry rejects missing, malformed and illegal suggestions', async t => {
+  const { game } = await tab(t);
+  const attempt = { from: 52, to: 36 };
+  const record = game.record();
+  for (const suggested of [null, {}, { from: -1, to: 36 }, { from: 52, to: 36, promotion: '??' }]) {
+    assert.equal(game.checkRetry(attempt, suggested), null);
+  }
+  assert.equal(game.checkRetry(attempt, { from: 0, to: 0 })?.accepted, false);
+  assert.equal(game.checkRetry(attempt, { from: 52, to: 36, promotion: 'X' }), null);
+  assert.equal(game.checkRetry({ ...attempt, promotion: '??' }, attempt), null);
+  assert.equal(game.checkRetry(attempt, attempt).accepted, true);
+  assert.equal(game.record(), record);
+});
+
+test('preview accepts rook-target castling but only returns committed plies', async t => {
+  const { game } = await tab(t);
+  assert.ok(game.importFen('r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1'));
+  const before = game.fen();
+  for (const [rook, king] of [[63, 62], [56, 58]]) {
+    const frames = game.previewLine([{ from: 60, to: rook }]);
+    assert.equal(frames.length, 1);
+    assert.deepEqual(frames[0].last, { from: 60, to: king });
+  }
+  assert.deepEqual(game.previewLine([{ from: 60, to: 63 }, { from: 4, to: 63 }]), []);
+  assert.equal(game.fen(), before);
+  assert.ok(game.importFen('4k3/P7/8/8/8/8/8/4K3 w - - 0 1'));
+  assert.deepEqual(game.previewLine([{ from: 8, to: 0 }]), []);
+  assert.equal(game.previewLine([{ from: 8, to: 0, promotion: 'N' }])[0].cells[0], 'N');
 });
 
 test('async hints, blunder guard line, and promotion refutation serialize cleanly via Wasm', async t => {

@@ -234,11 +234,7 @@ priv fn write_line(mut w: std.json.Writer, moves: Vec<Move>) {
     w.field_array("line") { mut line =>
         for lm in moves {
             line.begin_object()
-            line.field_u64("from", lm.origin)
-            line.field_u64("to", lm.target)
-            if lm.promotion is .Some(lp) {
-                line.field_str("promotion", lp.kind().letter())
-            } else { line.field_null("promotion") }
+            write_move_fields(mut line, lm)
             line.end_object()
         }
     }
@@ -421,10 +417,13 @@ pub fn rook_threat(handle: u64, mut out: [u8]) -> u32 {
 }
 
 priv fn decode_promotion(letter: u32) -> Option<Promotion> {
-    for choice in PROMOTIONS {
-        if choice.kind().letter().byte(0).to_u32() == letter { return .Some(choice) }
+    match letter {
+        81 => .Some(.Queen)
+        82 => .Some(.Rook)
+        66 => .Some(.Bishop)
+        78 => .Some(.Knight)
+        _ => .None
     }
-    .None
 }
 
 priv fn decode_web_move(p: Position, origin: u64, target: u64, letter: u32) -> Option<Move> {
@@ -451,12 +450,9 @@ pub fn rook_check_retry(
     mut out: [u8],
 ) -> u32 {
     let bytes = std.hot.with_box<WebGame, std.bytes.Bytes>(handle) { s =>
-        let outcome = if decode_web_move(s.game.position, a_from.to_u64(), a_to.to_u64(), a_letter) is .Some(attempt) {
-            let suggested = if decode_web_move(s.game.position, s_from.to_u64(), s_to.to_u64(), s_letter) is .Some(sug) {
-                sug
-            } else {
-                Move { origin: Square(0), target: Square(0) }
-            }
+        let attempt = decode_web_move(s.game.position, a_from.to_u64(), a_to.to_u64(), a_letter)
+        let suggested = decode_web_move(s.game.position, s_from.to_u64(), s_to.to_u64(), s_letter)
+        let outcome = if attempt is .Some(attempt) && suggested is .Some(suggested) {
             s.game.position.check_retry(attempt, suggested)
         } else {
             RetryOutcome {
@@ -510,11 +506,7 @@ pub fn rook_check_blunder(
         w.begin_object()
         w.field_str("title", bw.title)
         w.field_str("detail", bw.detail)
-        w.field_u64("from", bw.move_played.origin)
-        w.field_u64("to", bw.move_played.target)
-        if bw.move_played.promotion is .Some(promotion) {
-            w.field_str("promotion", promotion.kind().letter())
-        } else { w.field_null("promotion") }
+        write_move_fields(mut w, bw.move_played)
         write_refutation(mut w, bw.refutation)
         write_line(mut w, bw.line)
         w.end_object()
@@ -567,9 +559,7 @@ priv fn WebGame.place(mut s: WebGame, origin: u64, target: u64, letter: u32) -> 
     let promotion: Option<Promotion> = .None
     if letter != 0 {
         if !s.game.position.layout.promotes(origin, resolved) { return false }
-        for choice in PROMOTIONS {
-            if choice.kind().letter().byte(0).to_u32() == letter { promotion = .Some(choice) }
-        }
+        promotion = decode_promotion(letter)
         if promotion.is_none() { return false }
     }
     let ply = s.game.position.ply
