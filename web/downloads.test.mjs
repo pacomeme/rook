@@ -3,11 +3,14 @@ import test from 'node:test';
 import { downloadsModule, packages } from './downloads.mjs';
 import { desktopPlatform } from '../site/platform.mjs';
 
-test('desktop suggestions respect mobile, iPadOS and unsupported Linux architectures', () => {
-  assert.equal(desktopPlatform({ userAgent: 'Macintosh; Intel Mac OS X', maxTouchPoints: 0 }), 'macos');
+test('desktop OS detection respects mobile, iPadOS and unsupported Linux architectures', () => {
+  const safari = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15';
+  assert.equal(desktopPlatform({ userAgent: safari, maxTouchPoints: 0 }), 'macos');
+  assert.equal(desktopPlatform({ userAgent: safari, maxTouchPoints: 5 }), undefined);
   assert.equal(desktopPlatform({ userAgent: 'Windows NT 10.0; Win64; x64' }), 'windows');
   assert.equal(desktopPlatform({ userAgent: 'X11; Linux x86_64' }), 'linux');
-  for (const userAgent of ['Macintosh', 'Linux; Android', 'X11; CrOS', 'Linux aarch64', 'unknown']) {
+  assert.equal(desktopPlatform({ userAgent: 'X11; Linux' }), 'linux');
+  for (const userAgent of ['Linux; Android', 'X11; CrOS', 'Linux aarch64', 'unknown']) {
     assert.equal(desktopPlatform({ userAgent, maxTouchPoints: 5 }), undefined);
   }
   assert.equal(desktopPlatform({ userAgentData: { platform: 'Linux', mobile: true } }), undefined);

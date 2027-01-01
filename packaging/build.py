@@ -179,7 +179,9 @@ def windows(stage, output, version, env):
     build_info(payload, version, env)
 
     portable, installer = (output / name for name in ARTIFACTS["Windows"])
-    with zipfile.ZipFile(portable, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+    with zipfile.ZipFile(
+        portable, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9
+    ) as archive:
         for path in sorted(payload.iterdir()):
             archive.write(path, f"Rook/{path.name}")
     with zipfile.ZipFile(portable) as archive:

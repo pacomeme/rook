@@ -8,8 +8,15 @@ let
 
   # Blood checks resolved headers against the compiler prefix. Nix splits
   # Clang's built-ins and AppKit's CUPS headers into separate store paths.
-  macClang = pkgs.runCommand "rook-clang" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
-    makeWrapper ${pkgs.stdenv.cc}/bin/clang "$out/bin/clang"
+  # Keep a distinct compiler path for packaged builds: Blood caches native
+  # objects by compiler and otherwise builds the Objective-C UI at -O3.
+  macClang = release: pkgs.runCommand "rook-clang" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
+    makeWrapper ${pkgs.stdenv.cc}/bin/clang "$out/bin/clang" ${
+      pkgs.lib.optionalString release ''
+        --suffix NIX_CFLAGS_COMPILE " " "-Oz -flto=full" \
+        --suffix NIX_CFLAGS_LINK " " "-Wl,-objc_stubs_small,-no_exported_symbols"
+      ''
+    }
     ln -s ${pkgs.stdenv.cc.cc.lib}/lib "$out/lib"
     ln -s ${sdk.cups-headers}/include "$out/include"
   '';
@@ -20,11 +27,12 @@ let
       pkgs.gnumake
       node
       pkgs.esbuild
+      pkgs.binaryen
       pkgs.zip
       pkgs.unzip
       oraclePython
     ];
-    BLOOD_CC = if isDarwin then "${macClang}/bin/clang" else "${llvm.clang}/bin/clang";
+    BLOOD_CC = if isDarwin then "${macClang false}/bin/clang" else "${llvm.clang}/bin/clang";
     # The native wrapper adds flags that don't apply to freestanding Wasm.
     ROOK_WASM_CC =
       if isDarwin then "${pkgs.stdenv.cc.cc}/bin/clang" else "${llvm.clang-unwrapped}/bin/clang";
@@ -36,7 +44,10 @@ let
   };
   webShell =
     if isDarwin then
-      pkgs.mkShell (webTools // { buildInputs = [ sdk ]; })
+      pkgs.mkShell (webTools // {
+        buildInputs = [ sdk ];
+        ROOK_MAC_RELEASE_CC = "${macClang true}/bin/clang";
+      })
     else
       pkgs.mkShellNoCC webTools;
 in

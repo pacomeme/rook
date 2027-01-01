@@ -71,7 +71,7 @@ FIDE asks whether **any** legal continuation could lead to mate, even with coope
 
 Serve `build/site/` on a static host. Choose **Play in browser** on the homepage to focus on the board. Move a white piece or pick a suggested opening to play the first move. Returning to the homepage keeps the game in progress.
 
-For offline testing, open `build/Rook.html` directly in a browser with JavaScript and WebAssembly enabled. Whether games persist between visits depends on the browser's storage policy for local files.
+For offline testing, open `build/Rook.html` directly in a browser with JavaScript, WebAssembly and `DecompressionStream` (gzip) support. Whether games persist between visits depends on the browser's storage policy for local files.
 
 To build and test the page, use the development shell described below:
 
@@ -89,7 +89,7 @@ Set `ROOK_FUZZ_TRACE=1` to print the actions on success too. `make web-serve` bu
 
 ## Build and verify
 
-On Apple Silicon with macOS 15 or later, run `direnv allow` once in the checkout with the direnv shell hook enabled, or enter `nix develop`. The flake supplies Blood 0.0.26, the macOS SDK, Clang, LLVM, Git, Make, Python with `chess`, Node.js, esbuild and wasm-ld. macOS provides `codesign` and `open`.
+On Apple Silicon with macOS 15 or later, run `direnv allow` once in the checkout with the direnv shell hook enabled, or enter `nix develop`. The flake supplies Blood 0.0.26, the macOS SDK, Clang, LLVM, Git, Make, Python with `chess`, Node.js, esbuild, wasm-ld and Binaryen’s `wasm-opt`. macOS provides `codesign` and `open`.
 
 ```sh
 make run

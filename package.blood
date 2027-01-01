@@ -1,6 +1,6 @@
 Package {
     name: "rook"
-    version: "0.6.0"
+    version: "0.6.1"
     toolchain: "0.0.26"
     caps: [.Stdio, .Env, .Fs, .Clock]
     entry: "rook.main"
@@ -10,7 +10,7 @@ Package {
         macos: Link {
             c_sources: ["mac/preferences.m", "mac/feedback.m", "mac/update.m"]
             c_flags: ["-fobjc-arc"]
-            frameworks: ["AppKit", "UniformTypeIdentifiers"]
+            frameworks: ["AppKit", "AVFoundation", "UniformTypeIdentifiers"]
         }
         linux: Link { c_sources: ["linux/preferences.c", "linux/feedback.c", "linux/update.c"], libs: ["gio-2.0", "gobject-2.0", "glib-2.0", "dl", "pthread"] }
         windows: Link {

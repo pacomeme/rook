@@ -1,5 +1,5 @@
-import wasm from './rook.wasm';
-import { createEngine } from './engine.mjs';
+import wasm from './rook.wasm.gz';
+import { createEngine, unpackEngine } from './engine.mjs';
 import { createBoard } from './board.mjs';
 import { createStrip, scoreMoves, setPicker } from './strip.mjs';
 import { createHistory, createStudy } from './study.mjs';
@@ -34,18 +34,12 @@ const enableGuardBtn = document.querySelector('#enable-guard');
 const dismissGuardBtn = document.querySelector('#dismiss-guard');
 const advice = document.querySelector('#advice');
 
-function suggestDownload() {
-  const button = document.querySelector('#get-rook');
-  if (!button) return;
-  const platform = desktopPlatform(navigator);
-  if (!platform) return;
+function linkDesktopRequirements(platform) {
+  const link = document.querySelector('#get-rook');
+  if (!link || !platform) return;
   const row = document.querySelector(`#desktop [data-platform="${platform}"]`);
-  button.href = row.querySelector('a').href;
-  button.querySelector('span').textContent = `Download for ${row.querySelector('dt').textContent}`;
-  document.querySelector('.actions .primary').classList.remove('primary');
-  button.classList.add('primary');
-  document.querySelector('.download-info span').textContent = row.querySelector('dd').textContent;
-  document.querySelector('.download-info a').hidden = false;
+  link.href = `#${row.id}`;
+  link.querySelector('span').textContent = `${row.querySelector('dt').textContent} requirements`;
 }
 
 function releaseLink(name, { platform, format, arch, url, bytes, version }) {
@@ -67,8 +61,7 @@ function releaseLink(name, { platform, format, arch, url, bytes, version }) {
   return link;
 }
 
-function prepareDownloads() {
-  const current = desktopPlatform(navigator);
+function prepareDownloads(current) {
   const platforms = { macos: 'macOS 15+', windows: 'Windows', linux: 'Linux' };
   const order = Object.keys(platforms).filter(platform => platform !== current);
   if (current) order.unshift(current);
@@ -79,7 +72,7 @@ function prepareDownloads() {
     if (platform === 'windows') releases.sort((a, b) => Number(b.format === 'exe') - Number(a.format === 'exe'));
     const section = document.createElement('section');
     const title = document.createElement('h3');
-    title.textContent = platform === current ? `${name} · Your platform` : name;
+    title.textContent = name;
     section.append(title, ...releases.map(file => releaseLink(name, file)));
     downloadDialog.append(section);
   }
@@ -1036,7 +1029,7 @@ function start(engine) {
         engine.hintCancel();
         return;
       }
-      const next = engine.hintStep(4096);
+      const next = engine.hintFrame();
       if (next === 2) return finishHint(engine.hintResult());
       if (next === 1) hintFrame = requestAnimationFrame(stepHint);
       else finishHint(null);
@@ -1467,9 +1460,10 @@ connectDialog(instructions, help);
 connectDialog(shortcutsBtn, shortcutsDialog);
 connectDialog(download, downloadDialog);
 loadPreferences();
-createEngine(wasm.buffer).then(start).catch(error => {
+unpackEngine(wasm).then(createEngine).then(start).catch(error => {
   document.querySelector('#problem').hidden = false;
   console.error('Could not start Rook', error);
 });
-if (location.protocol !== 'file:' && downloads.length) prepareDownloads();
-else suggestDownload();
+const platform = desktopPlatform(navigator);
+linkDesktopRequirements(platform);
+if (location.protocol !== 'file:' && downloads.length) prepareDownloads(platform);

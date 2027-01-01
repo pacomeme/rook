@@ -65,3 +65,16 @@ test "PGN promotion castling and en passant replay" {
     assert promotion.layout.cells[0] == .Some(Piece { side: .White, kind: .Queen })
     assert Position.from_pgn(promotion.pgn()).is_some()
 }
+
+test "PGN rejects ambiguous destinations and incomplete or incorrect suffixes" {
+    let knights = "[SetUp \"1\"] [FEN \"4k3/8/8/8/8/8/8/1N2KN2 w - - 0 1\"] "
+    let .Some(p) = Position.from_pgn("${knights}1. Nbd2 *") else { assert false; return }
+    assert p.last == .Some(Move { origin: 57, target: 51 })
+    for token in ["Nd2", "Nbd2+", "Nbd2=", "Nb", "=", "+", "?!", "x9"] {
+        assert Position.from_pgn("${knights}1. $token *").is_none()
+    }
+    let promote = "[SetUp \"1\"] [FEN \"r3k3/1P6/8/8/8/8/8/4K3 w - - 0 1\"] "
+    assert Position.from_pgn("${promote}1. bxa8=R+! *").is_some()
+    assert Position.from_pgn("${promote}1. bxa8=R *").is_none()
+    assert Position.from_pgn("${promote}1. bxa8=N+ *").is_none()
+}

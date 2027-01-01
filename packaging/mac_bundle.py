@@ -9,11 +9,10 @@ from common import PACKAGING, ROOT, build_executable, project_version, require, 
 
 def build_bundle(contents, version, env):
     executable = contents / "MacOS" / "Rook"
-    build_executable(
-        executable,
-        {**env, "MACOSX_DEPLOYMENT_TARGET": "15.0"},
-        flags=("--opt", "z", "--lto", "full"),
-    )
+    native = {**env, "MACOSX_DEPLOYMENT_TARGET": "15.0"}
+    if "ROOK_MAC_RELEASE_CC" in env:
+        native["BLOOD_CC"] = env["ROOK_MAC_RELEASE_CC"]
+    build_executable(executable, native)
     stage_resources(contents, version)
     return executable
 

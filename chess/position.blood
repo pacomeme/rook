@@ -18,6 +18,8 @@ struct Position {
     layout: Layout
     ply: u64 = 0
     last: Option<Move> = .None
+    // Keep one pre-move board for speech, including captures that clear history.
+    previous_layout: Option<Layout> = .None
     quiet: u64 = 0
     history: Vec<Layout>
     history_hashes: Vec<u64> = []
@@ -132,7 +134,7 @@ fn Position.commit(mut p: Position, m: Move) -> bool
     p.quiet = if reset { 0 } else { p.quiet + 1 }
     p.offered = false
     p.declined = false
-    p.layout = next
+    p.previous_layout = .Some(std.mem.replace(mut p.layout, move next))
     p.ply += 1
     let number = p.fullmove
     if piece.side == .Black { p.fullmove += 1 }

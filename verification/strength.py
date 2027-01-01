@@ -1,7 +1,7 @@
 """Paired Rook matches; run with the Python environment containing python-chess.
 
 Build each revision with the same strength.blood adapter, for example:
-    blood build rook.strength.main --release -o /path/to/engine
+    make strength-adapter
     python verification/strength.py --a /path/to/new --b /path/to/old \
         --nodes 10000 --pairs 8 --pgn matches.pgn
 

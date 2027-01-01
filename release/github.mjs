@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, createReadStream, lstatSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import { packages, versionPattern } from '../web/downloads.mjs';
 import { buildIdentity, version } from './identity.mjs';
 
@@ -30,11 +31,14 @@ function read(folder, name) {
 }
 
 export async function smoke(html, instantiate = WebAssembly.instantiate) {
-  const matches = html.match(/AGFzbQ[A-Za-z0-9+/=]+/g);
+  // Older releases embed raw Wasm. New builds use gzip with a zero timestamp.
+  const matches = html.match(/(?:AGFzbQ|H4sIAAAAAAA)[A-Za-z0-9+/=]+/g);
   check(matches?.length === 1, 'Expected one embedded Wasm game in Rook.html');
   // Scheduled checks run against published builds. Use the opening-move ABI
   // shared with those builds, even if the current browser wrapper needs more.
-  const { instance } = await instantiate(Buffer.from(matches[0], 'base64'));
+  const bytes = Buffer.from(matches[0], 'base64');
+  const { instance } = await instantiate(matches[0].startsWith('H4sI')
+    ? gunzipSync(bytes, { maxOutputLength: 1024 * 1024 }) : bytes);
   const wasm = instance.exports;
   wasm.__wasm_call_ctors?.();
   const game = wasm.rook_create();

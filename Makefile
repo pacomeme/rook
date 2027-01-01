@@ -39,15 +39,13 @@ tactics:
 	python3 verification/tactics.py
 
 strength-adapter:
-	mkdir -p build
-	blood build rook.strength.main --release -o build/rook-strength
+	python3 verification/build_engine.py strength
 
 latency:
 	blood run rook.latency.main --release
 
 uci:
-	mkdir -p build
-	blood build rook.uci.main --release -o build/rook-uci
+	python3 verification/build_engine.py uci
 
 guard:
 	$(ROOK_CI_TIME) python3 ci/test.py --release --guard
