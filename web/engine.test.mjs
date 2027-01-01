@@ -510,8 +510,14 @@ test('king-on-rook castling, captured pieces, adaptive rating, and blunder guard
   assert.ok(cap.move(36, 27));
   assert.deepEqual(cap.state().captured, { white: 'p', black: '' });
 
-  // Adaptive rating clamps to [0, 1000]
+  // Adaptive rating clamps to [0, 1000] and survives record reload / save restore.
   assert.equal(cap.setAdaptive(750), 750);
+  assert.equal(cap.state().adaptive, 750);
+  const rec = cap.record();
+  const saved = cap.save();
+  assert.ok(cap.loadRecord(rec));
+  assert.equal(cap.state().adaptive, 750);
+  assert.ok(saved && cap.restore(saved));
   assert.equal(cap.state().adaptive, 750);
   assert.equal(cap.setAdaptive(2000), 1000);
 

@@ -34,7 +34,7 @@ function buildGrid(root) {
 function setPiece(cell, piece, pieces, changedSet) {
   if (!changedSet && cell.dataset.piece === piece) return
   cell.dataset.piece = piece
-  const previous = cell.querySelector('img:not(.ghost)')
+  const previous = cell.querySelector('img:not(.ghost):not(.guide-ghost)')
   if (!piece) {
     previous?.remove()
     return
@@ -60,9 +60,10 @@ function transition(before, after) {
 
 // A soft, filtered contact excites several quickly damped, inharmonic modes.
 // Four cached grains keep repeated moves from sounding mechanically identical.
-function wood(context, frequency) {
+function wood(context, frequency, set) {
   const buffer = context.createBuffer(1, Math.ceil(context.sampleRate * 0.12), context.sampleRate)
   const samples = buffer.getChannelData(0)
+  const overtone = set === 'Prism' ? 2.65 : 2.37
   let grain = 0
   for (let i = 0; i < samples.length; i++) {
     const t = i / context.sampleRate
@@ -70,7 +71,7 @@ function wood(context, frequency) {
     grain += 0.18 * (Math.random() * 2 - 1 - grain)
     samples[i] = (1 - Math.exp(-3500 * t)) * (
       0.24 * Math.sin(phase) * Math.exp(-75 * t) +
-      0.12 * Math.sin(phase * 2.37) * Math.exp(-135 * t) +
+      0.12 * Math.sin(phase * overtone) * Math.exp(-135 * t) +
       0.06 * Math.sin(phase * 4.11) * Math.exp(-240 * t) +
       0.30 * grain * Math.exp(-270 * t))
   }
@@ -80,7 +81,7 @@ function wood(context, frequency) {
 function contacts() {
   let context
   const buffers = new Map()
-  return ({ castle, victim, promotion }, check, delay, outcome = null) => {
+  return ({ castle, victim, promotion }, check, delay, outcome = null, set = 'Graphite') => {
     if (!window.AudioContext || document.hidden) return
     try {
       context ??= new window.AudioContext()
@@ -89,10 +90,11 @@ function contacts() {
         context.resume().catch(error => console.warn('Rook sound unavailable', error))
       }
       const at = context.currentTime + delay
+      const scale = set === 'Atelier' ? 1.08 : set === 'Prism' ? 1.18 : 1
       function tap(offset, frequency, volume) {
         const variation = Math.floor(Math.random() * 4)
-        const key = `${frequency}:${variation}`
-        if (!buffers.has(key)) buffers.set(key, wood(context, frequency * (0.97 + variation * 0.02)))
+        const key = `${set}:${frequency}:${variation}`
+        if (!buffers.has(key)) buffers.set(key, wood(context, frequency * scale * (0.97 + variation * 0.02), set))
         const source = context.createBufferSource()
         source.buffer = buffers.get(key)
         const gain = context.createGain()
@@ -148,6 +150,7 @@ export function createBoard(root, play) {
 
   // A half-turn is its own inverse. DOM order always follows the visible rows.
   const orient = i => flipped ? 63 - i : i
+  const guideCheck = guide.querySelector('#guide-check')
   const guideMarks = guide.querySelector('#guide-marks')
   const guideFocal = guide.querySelector('#guide-focal')
   const guideSuggestion = guide.querySelector('#guide-suggestion')
@@ -190,63 +193,128 @@ export function createBoard(root, play) {
     }
   }
 
+  function svgEl(tag, attrs) {
+    const node = document.createElementNS(guide.namespaceURI, tag)
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v))
+    return node
+  }
+
   function syncGuideVisibility() {
-    guide.toggleAttribute('hidden', !currentTip && userMarks.length === 0 && !markDrag)
+    guide.toggleAttribute('hidden', !currentTip && userMarks.length === 0 && !markDrag && !guideCheck.childElementCount)
+  }
+
+  function attackersOf(cells, targetSq, byWhite, skipSq = -1) {
+    const res = []
+    const tx = file(targetSq), ty = row(targetSq)
+    const [pawn, knight, king, bishop, rook, queen] = byWhite ? 'PNKBRQ' : 'pnkbrq'
+    const py = ty + (byWhite ? 1 : -1)
+    if (py >= 0 && py < 8) {
+      for (const dx of [-1, 1]) {
+        const px = tx + dx
+        if (px >= 0 && px < 8 && cells[py * 8 + px] === pawn) res.push(py * 8 + px)
+      }
+    }
+    for (const [dx, dy] of [[-2, -1], [-2, 1], [-1, -2], [-1, 2], [1, -2], [1, 2], [2, -1], [2, 1]]) {
+      const nx = tx + dx, ny = ty + dy
+      if (nx >= 0 && nx < 8 && ny >= 0 && ny < 8 && cells[ny * 8 + nx] === knight) res.push(ny * 8 + nx)
+    }
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        if (!dx && !dy) continue
+        const nx = tx + dx, ny = ty + dy
+        if (nx >= 0 && nx < 8 && ny >= 0 && ny < 8 && cells[ny * 8 + nx] === king) res.push(ny * 8 + nx)
+      }
+    }
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+      const ortho = !dx || !dy
+      for (let nx = tx + dx, ny = ty + dy; nx >= 0 && nx < 8 && ny >= 0 && ny < 8; nx += dx, ny += dy) {
+        const sq = ny * 8 + nx
+        if (sq === skipSq) continue
+        const p = cells[sq]
+        if (!p) continue
+        if (p === queen || p === (ortho ? rook : bishop)) res.push(sq)
+        break
+      }
+    }
+    return res
+  }
+
+  function renderCheckAndMate() {
+    guideCheck.replaceChildren()
+    for (const cell of cells) cell.classList.remove('mate-dim', 'mate-escape')
+    if (!state?.check || previewing) return syncGuideVisibility()
+    const kSq = state.cells.indexOf(state.turn === 'white' ? 'K' : 'k')
+    if (kSq < 0) return syncGuideVisibility()
+    const byWhite = state.turn !== 'white'
+    const checkers = attackersOf(state.cells, kSq, byWhite)
+    const ks = orient(kSq)
+    const kx = 100 * file(ks) + 50, ky = 100 * row(ks) + 50
+    guideCheck.append(svgEl('circle', {
+      cx: kx, cy: ky, r: 43, fill: '#ff9792', 'fill-opacity': 0.16,
+      stroke: '#ff9792', 'stroke-opacity': 0.62, 'stroke-width': 3.5,
+    }))
+    for (const cSq of checkers) {
+      const cs = orient(cSq)
+      const cx = 100 * file(cs) + 50, cy = 100 * row(cs) + 50
+      const dx = kx - cx, dy = ky - cy, len = Math.hypot(dx, dy) || 1
+      const ux = dx / len, uy = dy / len
+      const d = `M${(cx + ux * 24).toFixed(1)} ${(cy + uy * 24).toFixed(1)}L${(kx - ux * 38).toFixed(1)} ${(ky - uy * 38).toFixed(1)}`
+      const base = { d, fill: 'none', 'stroke-linecap': 'round' }
+      const ray = { ...base, stroke: '#ff9792', 'stroke-opacity': 0.6, 'stroke-width': 5.5 }
+      if (state.cells[cSq].toUpperCase() === 'N') ray['stroke-dasharray'] = '10 9'
+      guideCheck.append(
+        svgEl('path', { ...base, stroke: '#101316', 'stroke-opacity': 0.3, 'stroke-width': 10 }),
+        svgEl('path', ray),
+      )
+    }
+    if (state.over && /Checkmate/i.test(state.status)) {
+      const net = new Set([kSq, ...checkers])
+      const escape = new Set()
+      const kCol = file(kSq), kRow = row(kSq)
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (!dx && !dy) continue
+          const nx = kCol + dx, ny = kRow + dy
+          if (nx < 0 || nx >= 8 || ny < 0 || ny >= 8) continue
+          const nSq = ny * 8 + nx, occ = state.cells[nSq]
+          if (occ && color(occ) === state.turn) continue
+          const ctrl = attackersOf(state.cells, nSq, byWhite, kSq)
+          if (ctrl.length) {
+            escape.add(nSq)
+            for (const a of ctrl) net.add(a)
+          }
+        }
+      }
+      for (const sq of escape) cellAt(sq).classList.add('mate-escape')
+      for (let i = 0; i < 64; i++) {
+        if (state.cells[i] && !net.has(i)) cellAt(i).classList.add('mate-dim')
+      }
+    }
+    syncGuideVisibility()
   }
 
   function renderMarks() {
     guideMarks.replaceChildren()
-    const ns = guide.namespaceURI
     const items = markDrag
       ? [...userMarks.map(m => ({ ...m, opacity: 0.84 })), { from: markDrag.from, to: markDrag.to, color: markDrag.color, opacity: 0.56 }]
       : userMarks.map(m => ({ ...m, opacity: 0.84 }))
     for (const m of items) {
-      const g = document.createElementNS(ns, 'g')
-      g.setAttribute('opacity', String(m.opacity))
+      const g = svgEl('g', { opacity: m.opacity })
       if (m.from === m.to) {
         const s = orient(m.from)
-        const cx = String(100 * file(s) + 50)
-        const cy = String(100 * row(s) + 50)
-        const casing = document.createElementNS(ns, 'circle')
-        casing.setAttribute('cx', cx)
-        casing.setAttribute('cy', cy)
-        casing.setAttribute('r', '44')
-        casing.setAttribute('fill', m.color)
-        casing.setAttribute('fill-opacity', '0.14')
-        casing.setAttribute('stroke', '#101316')
-        casing.setAttribute('stroke-width', '10')
-        casing.setAttribute('stroke-opacity', '0.42')
-        const ring = document.createElementNS(ns, 'circle')
-        ring.setAttribute('cx', cx)
-        ring.setAttribute('cy', cy)
-        ring.setAttribute('r', '43')
-        ring.setAttribute('fill', 'none')
-        ring.setAttribute('stroke', m.color)
-        ring.setAttribute('stroke-width', '6.5')
-        g.append(casing, ring)
+        const cx = 100 * file(s) + 50, cy = 100 * row(s) + 50
+        g.append(
+          svgEl('circle', { cx, cy, r: 44, fill: m.color, 'fill-opacity': 0.14, stroke: '#101316', 'stroke-width': 10, 'stroke-opacity': 0.42 }),
+          svgEl('circle', { cx, cy, r: 43, fill: 'none', stroke: m.color, 'stroke-width': 6.5 }),
+        )
       } else {
         const { shaft, head } = arrowGeometry(orient(m.from), orient(m.to))
-        const casing = document.createElementNS(ns, 'path')
-        casing.setAttribute('d', shaft)
-        casing.setAttribute('fill', 'none')
-        casing.setAttribute('stroke', '#101316')
-        casing.setAttribute('stroke-width', '12')
-        casing.setAttribute('stroke-linecap', 'round')
-        casing.setAttribute('stroke-linejoin', 'round')
-        const line = document.createElementNS(ns, 'path')
-        line.setAttribute('d', shaft)
-        line.setAttribute('fill', 'none')
-        line.setAttribute('stroke', m.color)
-        line.setAttribute('stroke-width', '7.5')
-        line.setAttribute('stroke-linecap', 'round')
-        line.setAttribute('stroke-linejoin', 'round')
-        const tipHead = document.createElementNS(ns, 'path')
-        tipHead.setAttribute('d', head)
-        tipHead.setAttribute('fill', m.color)
-        tipHead.setAttribute('stroke', '#101316')
-        tipHead.setAttribute('stroke-width', '2.5')
-        tipHead.setAttribute('stroke-linejoin', 'round')
-        g.append(casing, line, tipHead)
+        const base = { d: shaft, fill: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }
+        g.append(
+          svgEl('path', { ...base, stroke: '#101316', 'stroke-width': 12 }),
+          svgEl('path', { ...base, stroke: m.color, 'stroke-width': 7.5 }),
+          svgEl('path', { d: head, fill: m.color, stroke: '#101316', 'stroke-width': 2.5, 'stroke-linejoin': 'round' }),
+        )
       }
       guideMarks.append(g)
     }
@@ -275,13 +343,14 @@ export function createBoard(root, play) {
     return next
   }
 
-  function arrowGeometry(a, z) {
+  function arrowGeometry(a, z, tipPull = 6) {
     const x1 = 100 * file(a) + 50
     const y1 = 100 * row(a) + 50
     const x2 = 100 * file(z) + 50
     const y2 = 100 * row(z) + 50
     const dx = x2 - x1
     const dy = y2 - y1
+    const stop = tipPull + 18
     let shaft, ux, uy
     if (Math.abs(dx * dy) === 20000) {
       const sx = Math.sign(dx)
@@ -289,37 +358,46 @@ export function createBoard(root, play) {
       if (Math.abs(dx) > Math.abs(dy)) {
         ux = 0
         uy = sy
-        shaft = `M${x1 + sx * 28} ${y1}L${x2 - sx * 32} ${y1}Q${x2} ${y1} ${x2} ${y1 + sy * 32}L${x2} ${y2 - sy * 24}`
+        shaft = `M${x1 + sx * 28} ${y1}L${x2 - sx * 32} ${y1}Q${x2} ${y1} ${x2} ${y1 + sy * 32}L${x2} ${y2 - sy * stop}`
       } else {
         ux = sx
         uy = 0
-        shaft = `M${x1} ${y1 + sy * 28}L${x1} ${y2 - sy * 32}Q${x1} ${y2} ${x1 + sx * 32} ${y2}L${x2 - sx * 24} ${y2}`
+        shaft = `M${x1} ${y1 + sy * 28}L${x1} ${y2 - sy * 32}Q${x1} ${y2} ${x1 + sx * 32} ${y2}L${x2 - sx * stop} ${y2}`
       }
     } else {
       const len = Math.hypot(dx, dy) || 1
       ux = dx / len
       uy = dy / len
-      shaft = `M${x1 + ux * 28} ${y1 + uy * 28}L${x2 - ux * 24} ${y2 - uy * 24}`
+      shaft = `M${x1 + ux * 28} ${y1 + uy * 28}L${x2 - ux * stop} ${y2 - uy * stop}`
     }
-    const tipX = x2 - ux * 6
-    const tipY = y2 - uy * 6
-    const bx = x2 - ux * 26
-    const by = y2 - uy * 26
+    const tipX = x2 - ux * tipPull
+    const tipY = y2 - uy * tipPull
+    const bx = x2 - ux * (tipPull + 20)
+    const by = y2 - uy * (tipPull + 20)
     const px = -uy * 13
     const py = ux * 13
     const head = `M${tipX} ${tipY}L${bx + px} ${by + py}L${bx - px} ${by - py}Z`
     return { shaft, head }
   }
 
-  function setArrow(group, from, to) {
-    const { shaft, head } = arrowGeometry(orient(from), orient(to))
+  function setArrow(group, from, to, tipPull = 6) {
+    const { shaft, head } = arrowGeometry(orient(from), orient(to), tipPull)
     group.querySelector('.casing').setAttribute('d', shaft)
     group.querySelector('.shaft').setAttribute('d', shaft)
     group.querySelector('.head').setAttribute('d', head)
   }
 
-  function pointOut(move) {
+  function clearGuideCues() {
+    for (const el of root.querySelectorAll('.guide-ghost')) el.remove()
+    for (const el of root.querySelectorAll('.hint-source')) el.classList.remove('hint-source')
+  }
+
+  function pointOut(move, setName) {
     currentTip = move || null
+    clearGuideCues()
+    for (const cell of cells) cell.classList.remove('threat-focus')
+    const isThreat = Boolean(move?.threat)
+    root.classList.toggle('threat-lens', isThreat)
     guideSuggestion.toggleAttribute('hidden', true)
     guideRefutation.toggleAttribute('hidden', true)
     guideFocal.replaceChildren()
@@ -327,9 +405,30 @@ export function createBoard(root, play) {
     if (!move) return
     const hasSuggestion = Number.isInteger(move.from) && move.from >= 0 && move.from < 64 &&
       Number.isInteger(move.to) && move.to >= 0 && move.to < 64 && move.from !== move.to
-    const isThreat = Boolean(move.threat)
     guideFocal.setAttribute('stroke', isThreat ? '#ff9792' : '#ffb577')
     guideSuggestion.toggleAttribute('hidden', isThreat || !hasSuggestion)
+    let hasGhost = false
+    if (move.nudgeOnly && Number.isInteger(move.from) && move.from >= 0 && move.from < 64) {
+      cellAt(move.from).querySelector('img:not(.ghost):not(.guide-ghost)')?.classList.add('hint-source')
+    } else if (!move.nudgeOnly && hasSuggestion) {
+      const piece = state?.cells[move.from]
+      const pieces = sets[setName || root.parentElement.dataset.set]
+      if (piece && pieces) {
+        const code = move.promotion
+          ? (color(piece) === 'white' ? move.promotion.toUpperCase() : move.promotion.toLowerCase())
+          : piece
+        if (pieces[code]) {
+          const ghost = document.createElement('img')
+          ghost.className = 'guide-ghost'
+          ghost.alt = ''
+          ghost.draggable = false
+          ghost.setAttribute('aria-hidden', 'true')
+          ghost.src = pieces[code]
+          cellAt(move.to).append(ghost)
+          hasGhost = true
+        }
+      }
+    }
     if (!isThreat && hasSuggestion) {
       const a = orient(move.from)
       const source = guideSuggestion.querySelector('rect')
@@ -341,13 +440,18 @@ export function createBoard(root, play) {
       for (const part of guideSuggestion.querySelectorAll('.casing, .shaft, .head')) {
         part.toggleAttribute('hidden', !showArrow)
       }
-      if (showArrow) setArrow(guideSuggestion, move.from, move.to)
+      if (showArrow) setArrow(guideSuggestion, move.from, move.to, hasGhost ? 14 : 6)
+    }
+    if (isThreat && hasSuggestion) {
+      cellAt(move.from).classList.add('threat-focus')
+      cellAt(move.to).classList.add('threat-focus')
     }
 
     for (const sq of move.focal ?? []) {
       if (!Number.isInteger(sq) || sq < 0 || sq >= 64) continue
       // Stage-1 nudge must never highlight the destination square.
       if (move.nudgeOnly && sq === move.to) continue
+      if (isThreat) cellAt(sq).classList.add('threat-focus')
       const s = orient(sq)
       if (isThreat) {
         const wash = document.createElementNS(guide.namespaceURI, 'rect')
@@ -378,7 +482,7 @@ export function createBoard(root, play) {
       Number.isInteger(ref.to) && ref.to >= 0 && ref.to < 64 && ref.from !== ref.to
     guideRefutation.setAttribute('opacity', isThreat ? '.76' : '.88')
     guideRefutation.toggleAttribute('hidden', !hasRefutation)
-    if (hasRefutation) setArrow(guideRefutation, ref.from, ref.to)
+    if (hasRefutation) setArrow(guideRefutation, ref.from, ref.to, isThreat && hasGhost ? 14 : 6)
   }
   const cellAt = i => cells[orient(i)]
   let previewing = false
@@ -455,12 +559,21 @@ export function createBoard(root, play) {
   }
 
   function animateMove({ from, to, piece, victim, promotion, castle }, before, pieces, drop) {
-    const img = cellAt(to).querySelector('img')
+    const img = cellAt(to).querySelector('img:not(.ghost):not(.guide-ghost)')
     if (!img?.animate || motion.matches || document.hidden) return 0
     glide = { animations: [], extras: [] }
-    const timing = { duration: 110, easing: 'cubic-bezier(.333,.667,.667,1)', fill: 'both' }
-    function run(node, frames) {
-      const animation = node.animate(frames, timing)
+    const weights = {
+      N: { h: 1.75, d: 130, sh: 1.15, s: 1 },
+      P: { h: 0.45, d: 95, sh: 0.85, s: 0.8 },
+      Q: { h: 0.85, d: 125, sh: 1.0, s: 1.2 },
+      R: { h: 0.85, d: 125, sh: 1.0, s: 1.2 },
+      B: { h: 1.05, d: 115, sh: 1.0, s: 1 },
+      K: { h: 0.95, d: 115, sh: 1.0, s: 1.1 },
+    }
+    const w = weights[piece.toUpperCase()] ?? weights.B
+    const timing = { duration: drop ? 110 : w.d, easing: 'cubic-bezier(.333,.667,.667,1)', fill: 'both' }
+    function run(node, frames, opts = timing) {
+      const animation = node.animate(frames, opts)
       glide.animations.push(animation)
       return animation
     }
@@ -475,20 +588,20 @@ export function createBoard(root, play) {
     // Translate in artwork units so the path resizes with the board. A 72pt
     // square contains a 64pt image, lifted 3pt on the bottom rank.
     const y = i => row(i) * 72 - (row(i) === 7 ? 3 : 0)
-    function path(a, b, height, zIndex) {
+    function path(a, b, height, zIndex, shadow = 1, settleScale = 1) {
       const dx = drop ? drop.x : (file(orient(a)) - file(orient(b))) * 72 / 64 * 100
       const dy = drop ? drop.y : (y(orient(a)) - y(orient(b))) / 64 * 100
       return [0, 0.25, 0.5, 0.74, 0.92, 0.98, 1].map(offset => {
         // Touch down at 72% of elapsed time (92% of eased travel).
         const t = Math.min(1, offset / 0.92)
         const lift = height * (drop ? 1 - t : 4 * t * (1 - t))
-        const compression = offset === 0.92 ? Math.min(1, height) : 0
+        const compression = offset === 0.92 ? Math.min(1, height) * settleScale : 0
         const x = dx * (1 - offset)
         const y = dy * (1 - offset) - lift * 8 + compression
         return {
           offset, zIndex,
           transform: `translate(${x}%, ${y}%) scale(${1 + lift * 0.065 - compression * 0.014})`,
-          filter: `drop-shadow(0 ${lift}cqw ${lift * 0.65}cqw rgb(16 19 22 / ${lift * 0.29}))`,
+          filter: `drop-shadow(0 ${lift * shadow}cqw ${lift * 0.65 * shadow}cqw rgb(16 19 22 / ${Math.min(0.42, lift * 0.29 * shadow)}))`,
         }
       })
     }
@@ -502,10 +615,11 @@ export function createBoard(root, play) {
     if (!drop && castle) {
       const corner = row(from) * 8 + (to > from ? 7 : 0)
       const middle = (from + to) / 2
-      run(cellAt(middle).querySelector('img'), path(corner, middle, 0, 2))
+      run(cellAt(middle).querySelector('img:not(.ghost):not(.guide-ghost)'),
+        path(corner, middle, 0.35, 2, 0.8, 1),
+        { duration: w.d, easing: 'cubic-bezier(.22,.68,.36,1)', fill: 'both' })
     }
-    const jump = !drop && piece.toUpperCase() === 'N'
-    const frames = path(from, to, jump ? 1.6 : 1, 3)
+    const frames = drop ? path(from, to, 1, 3) : path(from, to, w.h, 3, w.sh, w.s)
     // Reveal the reply when settle() clears the attempted move's glide.
     if (currentTip?.previewReply) run(guideRefutation, [{ opacity: 0 }, { opacity: 0 }])
     if (promotion) {
@@ -539,7 +653,6 @@ export function createBoard(root, play) {
       userMarks = []
       markDrag = null
     }
-    pointOut(options.tip)
     if (changed || flipChanged || next.panel !== 'Closed') renderMarks()
     hints = options.hints
     position = key
@@ -575,6 +688,8 @@ export function createBoard(root, play) {
     }
     if (state.last) cellAt(state.last.to).prepend(underline)
     else underline.remove()
+    renderCheckAndMate()
+    pointOut(options.tip, options.set)
     markSelection()
     if (focused && document.activeElement !== cellAt(cursor)) focus()
     if (advanced && options.moved && state.last) {
@@ -584,7 +699,7 @@ export function createBoard(root, play) {
       const delay = drop || options.animate
         ? animateMove(move, before, sets[options.set], drop) : 0
       const outcome = state.over ? (state.status.startsWith('Draw') ? 'draw' : 'win') : null
-      if (options.sounds) contact(move, state.check, delay, outcome)
+      if (options.sounds) contact(move, state.check, delay, outcome, options.set)
     }
     if (state.panel !== 'Promotion') {
       clearPromotionGuard()
@@ -653,7 +768,7 @@ export function createBoard(root, play) {
   })
 
   root.addEventListener('pointerdown', event => {
-    if (!event.isPrimary) return
+    if (!event.isPrimary || event.target.closest?.('#blunder-pill')) return
     if (event.button === 2) {
       if (!state || state.panel !== 'Closed') return
       event.preventDefault()
@@ -735,7 +850,7 @@ export function createBoard(root, play) {
       const threshold = held.touch ? 6 : 3
       if (Math.hypot(x - held.x, y - held.y) < threshold) return
       const cell = cellAt(activeSq)
-      held.img = cell.querySelector('img:not(.ghost)')
+      held.img = cell.querySelector('img:not(.ghost):not(.guide-ghost)')
       if (held.img) {
         const ghost = held.img.cloneNode()
         ghost.className = 'ghost'
@@ -849,7 +964,7 @@ export function createBoard(root, play) {
 
   // Assistive technology can dispatch click without any pointer events.
   root.addEventListener('click', event => {
-    if (event.detail !== 0 || held || !playable()) return
+    if (event.detail !== 0 || held || !playable() || event.target.closest?.('#blunder-pill')) return
     const i = hit(event.target)
     if (i === null) return
     settle()
@@ -858,7 +973,7 @@ export function createBoard(root, play) {
   })
 
   root.addEventListener('keydown', event => {
-    if (event.metaKey || event.altKey || event.isComposing) return
+    if (event.metaKey || event.altKey || event.isComposing || event.target.closest('#blunder-pill')) return
     if (!playable()) return
     let x = file(orient(cursor))
     let y = row(orient(cursor))

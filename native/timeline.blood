@@ -24,63 +24,193 @@ priv fn scrubber(mut v: ui.View<Msg>, b: Board, ply: u64, end: u64, w: f64) {
             if series.len() >= 2 {
                 let tw = travel.to_f32()
                 let ef = end.to_f32()
+                let mid: f32 = 9.0
+                let samples = std.num.min(series.len(), 60)
                 v.stack("contour", at(6.0, 2.0)) { mut v =>
                     v.canvas_static("sparkline", ui.Size.new(tw, 18.0)) { mut ctx =>
-                        let base_style = ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.from_rgb(CONTROL_MUTED, 0.16) }
-                        ctx.line(ui.canvas.Pt.new(0.0, 9.0), ui.canvas.Pt.new(tw, 9.0), base_style)
-                        let line_style = ui.canvas.StrokeStyle { width: 1.25, ink: ui.Color.from_rgb(CONTROL_MUTED, 0.45) }
+                        let base_style = ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.from_rgb(LABEL, 0.18) }
+                        ctx.line(ui.canvas.Pt.new(0.0, mid), ui.canvas.Pt.new(tw, mid), base_style)
+                        let white_ink = ui.Color.from_rgb(0xE3DFD2, 0.28)
+                        let black_ink = ui.Color.from_rgb(0xFFB577, 0.24)
+                        let line_style = ui.canvas.StrokeStyle { width: 1.5, ink: ui.Color.from_rgb(LABEL, 0.72), caps: ui.CAP_ROUND }
                         let prev = ui.canvas.Pt.new(0.0, ((100.0 - series[0].to_f32()) / 100.0 * 18.0).clamp(1.0, 17.0))
-                        for i in 1..series.len() {
-                            let ix = std.num.min(i, end).to_f32()
+                        for s_i in 1..samples {
+                            let idx = if samples == series.len() { s_i } else { s_i * (series.len() - 1) / (samples - 1) }
+                            let ix = std.num.min(idx, end).to_f32()
                             let x_i = (ix / ef) * tw
-                            let y_i = ((100.0 - series[i].to_f32()) / 100.0 * 18.0).clamp(1.0, 17.0)
+                            let y_i = ((100.0 - series[idx].to_f32()) / 100.0 * 18.0).clamp(1.0, 17.0)
                             let cur = ui.canvas.Pt.new(x_i, y_i)
+                            let y0 = prev.y
+                            let y1 = cur.y
+                            if (y0 < mid && y1 > mid) || (y0 > mid && y1 < mid) {
+                                let frac = (mid - y0) / (y1 - y0)
+                                let xc = prev.x + (cur.x - prev.x) * frac
+                                let cross = ui.canvas.Pt.new(xc, mid)
+                                ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), prev, cross, if y0 < mid { white_ink } else { black_ink }, 0)
+                                ctx.tri_solid(cross, cur, ui.canvas.Pt.new(cur.x, mid), if y1 < mid { white_ink } else { black_ink }, 0)
+                            } else if y0 < mid || y1 < mid {
+                                ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), prev, cur, white_ink, 0)
+                                ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), cur, ui.canvas.Pt.new(cur.x, mid), white_ink, 0)
+                            } else if y0 > mid || y1 > mid {
+                                ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), prev, cur, black_ink, 0)
+                                ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), cur, ui.canvas.Pt.new(cur.x, mid), black_ink, 0)
+                            }
                             ctx.line(prev, cur, line_style)
                             prev = cur
                         }
                     }
                     v.decorative()
                 }
+                v.decorative()
             }
         }
-        block(mut v, "rail", 6.0, 10.0, travel, 2.0, solid(mut v, 0x565A56))
+        v.stack("rail", at(6.0, 10.0)) { mut v =>
+            v.rect("shape", ui.Box { w: .Fixed { pt: travel.to_f32() }, h: .Fixed { pt: 2.0 }, style: solid(mut v, 0x565A56) })
+            v.decorative()
+        }
+        v.decorative()
         if main_line && b.review_pass is .Some(rp) && !rp.is_finished() && end > 0 {
             let (done_n, total_n) = rp.progress()
             if total_n > 0 && done_n > 0 {
                 let scan_w = travel * (done_n.to_f64() / total_n.to_f64()).clamp(0.0, 1.0)
                 let scan_style = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(ACCENT, 0.35)) })
-                block(mut v, "scan", 6.0, 10.0, scan_w, 2.0, scan_style)
+                v.stack("scan", at(6.0, 10.0)) { mut v =>
+                    v.rect("shape", ui.Box { w: .Fixed { pt: scan_w.to_f32() }, h: .Fixed { pt: 2.0 }, style: scan_style })
+                    v.decorative()
+                }
+                v.decorative()
             }
         }
-        if fill > 0.0 { block(mut v, "played", 6.0, 10.0, fill, 2.0, solid(mut v, ACCENT)) }
+        if fill > 0.0 {
+            v.stack("played", at(6.0, 10.0)) { mut v =>
+                v.rect("shape", ui.Box { w: .Fixed { pt: fill.to_f32() }, h: .Fixed { pt: 2.0 }, style: solid(mut v, ACCENT) })
+                v.decorative()
+            }
+            v.decorative()
+        }
         let thumb = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(ACCENT, 1.0)), corners: .Circle })
-        block(mut v, "thumb", fill, 5.0, 12.0, 12.0, thumb)
+        v.stack("thumb", at(fill, 5.0)) { mut v =>
+            v.rect("shape", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 }, style: thumb })
+            v.decorative()
+        }
+        v.decorative()
         if main_line && b.review_pass is .Some(rp) && end > 0 {
             let moments = rp.moments()
             for idx in 0..moments.len() {
                 let px = 6.0 + (std.num.min(moments[idx].ply, end).to_f64() / end.to_f64()) * travel
                 let solved = idx < 4 && b.story_solved[idx]
                 let active = moments[idx].ply == ply
-                let pip_color: u32 = if solved { LABEL } else if moments[idx].kind == .ResourcefulSave { 0x8ECAE6 } else { ACCENT }
+                let kind = moments[idx].kind
                 let pip_label = "Key moment ${idx + 1} of ${moments.len()}: ${moments[idx].title}"
                 let clear_hit = v.style(ui.Style {
                     bg: .Some(ui.Color.clear()),
                     hover_bg: .Some(ui.Color.from_rgb(LABEL, 0.14)),
                     corners: .Circle
                 })
-                let dot_size: f64 = if active { 10.0 } else { 8.0 }
+                let dot_size: f64 = if active { 10.0 } else { 8.5 }
                 let dot_off = (18.0 - dot_size) * 0.5
-                let dot_style = v.style(ui.Style {
-                    bg: .Some(ui.Color.from_rgb(pip_color, 0.95)),
-                    border: .Some(ui.Color.from_rgb(INK, 0.9)),
-                    border_w: 1.25,
-                    corners: .Circle
-                })
                 v.stack("pip$idx", at(px - 9.0, 2.0)) { mut v =>
                     v.button_box("jump", "", .Fixed { pt: 18.0 }, .Fixed { pt: 18.0 }, clear_hit,
                         .Tool { tool: .JumpMoment { index: idx } })
                     v.describe_label(pip_label)
-                    block(mut v, "dot", dot_off, dot_off, dot_size, dot_size, dot_style)
+                    if active {
+                        let halo = v.style(ui.Style {
+                            bg: .Some(ui.Color.from_rgb(ACCENT, 0.18)),
+                            border: .Some(ui.Color.from_rgb(ACCENT, 0.72)),
+                            border_w: 1.25,
+                            corners: .Circle
+                        })
+                        v.stack("halo", at(1.0, 1.0)) { mut v =>
+                            v.rect("ring", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: halo })
+                            v.decorative()
+                        }
+                        v.decorative()
+                    }
+                    if solved {
+                        let dot_style = v.style(ui.Style {
+                            bg: .Some(ui.Color.from_rgb(LABEL, 0.98)),
+                            border: .Some(ui.Color.from_rgb(INK, 0.92)),
+                            border_w: 1.25,
+                            corners: .Circle
+                        })
+                        v.stack("dot", at(dot_off, dot_off)) { mut v =>
+                            v.rect("disk", ui.Box { w: .Fixed { pt: dot_size.to_f32() }, h: .Fixed { pt: dot_size.to_f32() }, style: dot_style })
+                            v.decorative()
+                            let s = dot_size.to_f32()
+                            v.canvas_static("check", ui.Size.new(s, s)) { mut ctx =>
+                                let st = ui.canvas.StrokeStyle { width: 1.35, ink: ui.Color.from_rgb(INK, 0.95), caps: ui.CAP_ROUND }
+                                ctx.line(ui.canvas.Pt.new(s * 0.28, s * 0.54), ui.canvas.Pt.new(s * 0.45, s * 0.71), st)
+                                ctx.line(ui.canvas.Pt.new(s * 0.45, s * 0.71), ui.canvas.Pt.new(s * 0.74, s * 0.34), st)
+                            }
+                            v.decorative()
+                        }
+                        v.decorative()
+                    } else if kind == .ResourcefulSave {
+                        let dot_style = v.style(ui.Style {
+                            bg: .Some(ui.Color.from_rgb(0x8ECAE6, 0.96)),
+                            border: .Some(ui.Color.from_rgb(INK, 0.92)),
+                            border_w: 1.25,
+                            corners: .Circle
+                        })
+                        let jewel = v.style(ui.Style {
+                            bg: .Some(ui.Color.from_rgb(0xFFF4D2, 0.95)),
+                            corners: .Circle
+                        })
+                        v.stack("dot", at(dot_off, dot_off)) { mut v =>
+                            v.rect("disk", ui.Box { w: .Fixed { pt: dot_size.to_f32() }, h: .Fixed { pt: dot_size.to_f32() }, style: dot_style })
+                            v.decorative()
+                        }
+                        v.decorative()
+                        v.stack("glint", at(7.25, 7.25)) { mut v =>
+                            v.rect("core", ui.Box { w: .Fixed { pt: 3.5 }, h: .Fixed { pt: 3.5 }, style: jewel })
+                            v.decorative()
+                        }
+                        v.decorative()
+                    } else if kind == .MissedChance {
+                        let outer_s = dot_size + 1.5
+                        let outer_off = (18.0 - outer_s) * 0.5
+                        let casing = v.style(ui.Style {
+                            bg: .Some(ui.Color.from_rgb(INK, 0.94)),
+                            corners: .Circle
+                        })
+                        let ring = v.style(ui.Style {
+                            bg: .Some(ui.Color.from_rgb(INK, 0.96)),
+                            border: .Some(ui.Color.from_rgb(ACCENT, 0.98)),
+                            border_w: 2.0,
+                            corners: .Circle
+                        })
+                        v.stack("casing", at(outer_off, outer_off)) { mut v =>
+                            v.rect("disk", ui.Box { w: .Fixed { pt: outer_s.to_f32() }, h: .Fixed { pt: outer_s.to_f32() }, style: casing })
+                            v.decorative()
+                        }
+                        v.decorative()
+                        v.stack("dot", at(dot_off, dot_off)) { mut v =>
+                            v.rect("ring", ui.Box { w: .Fixed { pt: dot_size.to_f32() }, h: .Fixed { pt: dot_size.to_f32() }, style: ring })
+                            v.decorative()
+                        }
+                        v.decorative()
+                    } else {
+                        let outer_r: f32 = if active { 6.2 } else { 5.4 }
+                        let inner_r = outer_r - 1.25
+                        let c: f32 = 9.0
+                        v.canvas_static("diamond", ui.Size.new(18.0, 18.0)) { mut ctx =>
+                            let ink = ui.Color.from_rgb(INK, 0.94)
+                            let fill = ui.Color.from_rgb(ACCENT, 0.98)
+                            let ot = ui.canvas.Pt.new(c, c - outer_r)
+                            let or_ = ui.canvas.Pt.new(c + outer_r, c)
+                            let ob = ui.canvas.Pt.new(c, c + outer_r)
+                            let ol = ui.canvas.Pt.new(c - outer_r, c)
+                            ctx.tri_solid(ot, or_, ob, ink, 0)
+                            ctx.tri_solid(ot, ob, ol, ink, 0)
+                            let it = ui.canvas.Pt.new(c, c - inner_r)
+                            let ir = ui.canvas.Pt.new(c + inner_r, c)
+                            let ib = ui.canvas.Pt.new(c, c + inner_r)
+                            let il = ui.canvas.Pt.new(c - inner_r, c)
+                            ctx.tri_solid(it, ir, ib, fill, 0)
+                            ctx.tri_solid(it, ib, il, fill, 0)
+                        }
+                        v.decorative()
+                    }
                 }
             }
         }
@@ -142,7 +272,7 @@ fn fit_eco_line(mut v: ui.View<Msg>, info: OpeningInfo, font: ui.Font, max_w: f6
     eco_only
 }
 
-priv fn fit_text_line(mut v: ui.View<Msg>, text: str, font: ui.Font, max_w: f64) -> str {
+fn fit_text_line(mut v: ui.View<Msg>, text: str, font: ui.Font, max_w: f64) -> str {
     if v.measure_text(text, font).to_f64() <= max_w { return text.clone() }
     let n = text.len()
     for cut in 1..n {

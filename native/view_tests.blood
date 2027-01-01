@@ -154,3 +154,510 @@ test "wheel scrubbing steps review moves and shortcuts shelf toggles via ?" {
     board.update(.Tool { tool: .Shortcuts }, mut cmds, 1050000000)
     assert board.shelf == .Closed
 }
+
+test "milestone 1 board materiality, bezel, contact shadows and ghost rehearsal render cleanly" {
+    let none = ui.ImageId.none()
+    let cmds = ui.Cmds.new<Msg>()
+    for set in SETS {
+        let board = bot_board(true)
+        board.display.set = set
+        board.images.pieces = Vec.filled(36, (none, none))
+        let scene = ui.Scene.open<Msg>(CAPACITY, 760.0, 760.0 + title_height())
+        let window = ui.Window.headless(.Dark)
+        let _ = scene.step_outline(board, mut window, ui.OutlineText {})
+        let findings = ui.lint_layout(scene, ui.LayoutLintConfig {})
+        for f in findings {
+            assert f.rule != .CanvasOverflow && f.rule != .ContentOverflow && f.rule != .ClipSlice && f.rule != .SiblingOverlap
+        }
+    }
+
+    // Stage-1 hint nudge -> revealed hint ghost -> promotion hint ghost -> blunder ghost
+    let board = bot_board(true)
+    board.images.pieces = Vec.filled(36, (none, none))
+    assert board.load_document("1. e4 e5 2. Nf3 Nc6 *", false)
+    board.update(.Tool { tool: .Hint }, mut cmds, 0)
+    assert board.hint_nudged && board.advice.is_some()
+    for w in [MIN_WIDTH, WIDTH] {
+        let h: f32 = if w == MIN_WIDTH { MIN_HEIGHT } else { HEIGHT }
+        let s = ui.Scene.open<Msg>(CAPACITY, w, h + title_height())
+        let win = ui.Window.headless(.Dark)
+        let _ = s.step_outline(board, mut win, ui.OutlineText {})
+        for f in ui.lint_layout(s, ui.LayoutLintConfig {}) {
+            assert f.rule != .CanvasOverflow && f.rule != .ContentOverflow && f.rule != .ClipSlice && f.rule != .SiblingOverlap
+        }
+    }
+    board.update(.Tool { tool: .Hint }, mut cmds, 0)
+    assert !board.hint_nudged && board.advice.is_some()
+    let s_hint = ui.Scene.open<Msg>(CAPACITY, WIDTH, HEIGHT + title_height())
+    let win_hint = ui.Window.headless(.Dark)
+    let _ = s_hint.step_outline(board, mut win_hint, ui.OutlineText {})
+
+    // Promotion hint ghost
+    let promo_b = bot_board(true)
+    promo_b.images.pieces = Vec.filled(36, (none, none))
+    let .Some(promo_pos) = Position.from_fen("4k3/P7/8/8/8/8/8/4K3 w - - 0 1") else { assert false; return }
+    promo_b.game.position = move promo_pos
+    promo_b.advice = .Some(Advice {
+        ply: 0,
+        title: "Promote to queen",
+        detail: "Push to a8=Q.",
+        suggestion: Move { origin: Square(8), target: Square(0), promotion: .Some(.Queen) },
+    })
+    let s_promo = ui.Scene.open<Msg>(CAPACITY, WIDTH, HEIGHT + title_height())
+    let win_promo = ui.Window.headless(.Dark)
+    let _ = s_promo.step_outline(promo_b, mut win_promo, ui.OutlineText {})
+    for f in ui.lint_layout(s_promo, ui.LayoutLintConfig {}) {
+        assert f.rule != .CanvasOverflow && f.rule != .ContentOverflow && f.rule != .ClipSlice && f.rule != .SiblingOverlap
+    }
+
+    // Blunder ghost at pre-move board (both widths)
+    let bl = bot_board(true)
+    bl.images.pieces = Vec.filled(36, (none, none))
+    bl.game = Game.opening()
+    bl.display.blunder_guard = true
+    assert bl.game.position.play(53, 45)
+    assert bl.game.position.play(12, 28)
+    let grid = Grid.fit(576.0, 576.0, 1.0)
+    bl.update(.Input { action: .Down, point: grid.center(54), grid }, mut cmds, 0)
+    bl.update(.Input { action: .Up, point: grid.center(54), grid }, mut cmds, 0)
+    bl.update(.Input { action: .Down, point: grid.center(38), grid }, mut cmds, 0)
+    bl.update(.Input { action: .Up, point: grid.center(38), grid }, mut cmds, 0)
+    assert bl.blunder.is_some()
+    for w in [MIN_WIDTH, WIDTH] {
+        let h: f32 = if w == MIN_WIDTH { MIN_HEIGHT } else { HEIGHT }
+        let s = ui.Scene.open<Msg>(CAPACITY, w, h + title_height())
+        let win = ui.Window.headless(.Dark)
+        let _ = s.step_outline(bl, mut win, ui.OutlineText {})
+        for f in ui.lint_layout(s, ui.LayoutLintConfig {}) {
+            assert f.rule != .CanvasOverflow && f.rule != .ContentOverflow && f.rule != .ClipSlice && f.rule != .SiblingOverlap
+        }
+    }
+}
+
+test "studio posture editorial folio, docked panels, command palette, and archive pass layout lint" {
+    let none = ui.ImageId.none()
+    let cmds = ui.Cmds.new<Msg>()
+    let b = bot_board(true)
+    b.images.pieces = Vec.filled(36, (none, none))
+    b.clock_sec = 20_000
+    assert b.load_document("1. e4 e5 2. Qh5 a6 3. a3 d6 4. Nc3 Nf6 5. Qh4 Be7 6. d3 O-O 7. Qh5 Nxh5 *", false)
+    b.game.mode = .Computer
+    b.game.level = .Adaptive
+    b.display.adaptive = 620
+    let .Some(d_pos) = Position.from_fen("6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1") else { assert false; return }
+    let d_adv = Advice {
+        ply: 0, title: "Back-rank mate", detail: "Rd8# delivers mate.",
+        suggestion: Move { origin: Square(59), target: Square(3) }, kind: .MissedChance,
+        nudge: "Find mate.", line: [Move { origin: Square(59), target: Square(3) }],
+    }
+    let .Some(drill) = drill_from_moment(d_pos, Move { origin: Square(53), target: Square(45) }, d_adv, 1000) else {
+        assert false
+        return
+    }
+    assert upsert_drill(mut b.drills, move drill, 1000)
+    let rev = GameReview.start(b.game.position, .None)
+    let _ = rev.advance(20, 4000)
+    assert rev.is_finished()
+    b.review_pass = .Some(move rev)
+
+    // 1. Live Editorial Folio across Studio widths (803x735, 960x700, 1100x760)
+    for size in [(803.0f32, 735.0f32), (960.0, 700.0), (1100.0, 760.0)] {
+        let s = ui.Scene.open<Msg>(CAPACITY, size.0, size.1 + title_height())
+        let w = ui.Window.headless(.Dark)
+        let _ = s.step_outline(b, mut w, ui.OutlineText {})
+        for f in ui.lint_layout(s, ui.LayoutLintConfig {}) {
+            assert f.rule != .CanvasOverflow && f.rule != .ContentOverflow && f.rule != .ClipSlice && f.rule != .SiblingOverlap
+        }
+    }
+
+    // 2. Docked Settings inside Studio Folio: inside click preserves editor; board click dismisses.
+    let studio_s = ui.Scene.open<Msg>(CAPACITY, 803.0, 735.0 + title_height())
+    let studio_w = ui.Window.headless(.Dark)
+    let layout = Grid.fit_studio(803.0, 735.0, 1.0)
+    assert layout.active
+    b.edit(.Open)
+    assert b.editor.is_some()
+    let _ = studio_s.step_outline(b, mut studio_w, ui.OutlineText {})
+    for f in ui.lint_layout(studio_s, ui.LayoutLintConfig {}) {
+        assert f.rule != .CanvasOverflow && f.rule != .ContentOverflow && f.rule != .ClipSlice && f.rule != .SiblingOverlap
+    }
+    // Click neutral padding inside the docked Settings folio -> stays open.
+    studio_s.input(mut b, .Down { x: (layout.folio_x + 20.0).to_f32(), y: (layout.folio_y + 18.0).to_f32() + title_height() })
+    studio_s.input(mut b, .Up { x: (layout.folio_x + 20.0).to_f32(), y: (layout.folio_y + 18.0).to_f32() + title_height() })
+    assert b.editor.is_some()
+    // Click on the board outside the docked Settings folio -> dismisses.
+    studio_s.input(mut b, .Down { x: (layout.grid.x + 20.0).to_f32(), y: (layout.grid.y + 20.0).to_f32() + title_height() })
+    studio_s.input(mut b, .Up { x: (layout.grid.x + 20.0).to_f32(), y: (layout.grid.y + 20.0).to_f32() + title_height() })
+    assert b.editor.is_none()
+
+    // 3. Docked Play Options, More, and all Shelves at BOTH 803x735 and 960x700:
+    // inside-folio clicks keep panels open; board clicks dismiss without moving pieces.
+    for i in 0..8u64 {
+        let g = b.game.clone()
+        assert g.seek(std.num.min(i + 1, g.position.ply))
+        b.recent.push(Recent { id: i + 1, timestamp: 1798502400 - i * 86400, game: move g })
+    }
+    let .Some(d_pos2) = Position.from_fen("rnbqkbnr/pppp1ppp/8/4p3/6P1/5P2/PPPPP2P/RNBQKBNR b KQkq - 0 2") else { assert false; return }
+    let d_adv2 = Advice {
+        ply: 0, title: "Discovered attack", detail: "Qh4# delivers mate.",
+        suggestion: Move { origin: Square(3), target: Square(39) }, kind: .TurningPoint,
+        nudge: "Find mate.", line: [Move { origin: Square(3), target: Square(39) }],
+    }
+    let .Some(drill2) = drill_from_moment(d_pos2, Move { origin: Square(11), target: Square(27) }, d_adv2, 1001) else {
+        assert false
+        return
+    }
+    assert upsert_drill(mut b.drills, move drill2, 1001)
+
+    for size in [(803.0f32, 735.0f32), (960.0, 700.0)] {
+        let s = ui.Scene.open<Msg>(CAPACITY, size.0, size.1 + title_height())
+        let win = ui.Window.headless(.Dark)
+        let lo = Grid.fit_studio(size.0.to_f64(), size.1.to_f64(), 1.0)
+        assert lo.active && lo.folio_w >= 288.0
+
+        // Docked Settings + click outside right margin/board
+        b.edit(.Open)
+        let _ = s.step_outline(b, mut win, ui.OutlineText {})
+        for f in ui.lint_layout(s, ui.LayoutLintConfig {}) {
+            assert f.rule != .CanvasOverflow && f.rule != .ContentOverflow && f.rule != .ClipSlice && f.rule != .SiblingOverlap
+        }
+        s.input(mut b, .Down { x: (lo.folio_x + 20.0).to_f32(), y: (lo.folio_y + 18.0).to_f32() + title_height() })
+        s.input(mut b, .Up { x: (lo.folio_x + 20.0).to_f32(), y: (lo.folio_y + 18.0).to_f32() + title_height() })
+        assert b.editor.is_some()
+        let ply_before = b.game.position.ply
+        let e2 = lo.grid.center(52)
+        s.input(mut b, .Down { x: e2.x.to_f32(), y: e2.y.to_f32() + title_height() })
+        s.input(mut b, .Up { x: e2.x.to_f32(), y: e2.y.to_f32() + title_height() })
+        assert b.editor.is_none() && b.game.selected().is_none() && b.game.position.ply == ply_before
+
+        // Docked Play Options: neutral padding inside folio keeps it open; board click dismisses.
+        b.game.open_panel(.Options)
+        s.invalidate()
+        let _ = s.step_outline(b, mut win, ui.OutlineText {})
+        for f in ui.lint_layout(s, ui.LayoutLintConfig {}) {
+            assert f.rule != .CanvasOverflow && f.rule != .ContentOverflow && f.rule != .ClipSlice && f.rule != .SiblingOverlap
+        }
+        s.input(mut b, .Down { x: (lo.folio_x + 24.0).to_f32(), y: (lo.folio_y + 12.0).to_f32() + title_height() })
+        s.input(mut b, .Up { x: (lo.folio_x + 24.0).to_f32(), y: (lo.folio_y + 12.0).to_f32() + title_height() })
+        assert b.game.panel == .Options
+        s.input(mut b, .Down { x: e2.x.to_f32(), y: e2.y.to_f32() + title_height() })
+        s.input(mut b, .Up { x: e2.x.to_f32(), y: e2.y.to_f32() + title_height() })
+        assert b.game.panel == .Closed && b.game.selected().is_none() && b.game.position.ply == ply_before
+
+        // Docked More panel
+        b.game.open_panel(.More)
+        s.invalidate()
+        let _ = s.step_outline(b, mut win, ui.OutlineText {})
+        for f in ui.lint_layout(s, ui.LayoutLintConfig {}) {
+            assert f.rule != .CanvasOverflow && f.rule != .ContentOverflow && f.rule != .ClipSlice && f.rule != .SiblingOverlap
+        }
+        b.game.open_panel(.Closed)
+
+        // All docked shelves including History inline and Palette paging
+        for tool in [Tool.Palette, .Tools, .Moves, .Drills, .History, .Shortcuts] {
+            b.update(.Tool { tool }, mut cmds, 0)
+            s.invalidate()
+            let _ = s.step_outline(b, mut win, ui.OutlineText {})
+            for f in ui.lint_layout(s, ui.LayoutLintConfig {}) {
+                assert f.rule != .CanvasOverflow && f.rule != .ContentOverflow && f.rule != .ClipSlice && f.rule != .SiblingOverlap
+            }
+            // Clicking neutral header padding inside docked shelf must NOT dismiss it.
+            s.input(mut b, .Down { x: (lo.folio_x + 24.0).to_f32(), y: (lo.folio_y + 18.0).to_f32() + title_height() })
+            s.input(mut b, .Up { x: (lo.folio_x + 24.0).to_f32(), y: (lo.folio_y + 18.0).to_f32() + title_height() })
+            assert b.shelf != .Closed
+            // Clicking board dismisses docked shelf without moving or selecting a piece.
+            s.input(mut b, .Down { x: e2.x.to_f32(), y: e2.y.to_f32() + title_height() })
+            s.input(mut b, .Up { x: e2.x.to_f32(), y: e2.y.to_f32() + title_height() })
+            assert b.shelf == .Closed && b.game.selected().is_none() && b.game.position.ply == ply_before
+        }
+    }
+
+    // 4. Promotion stays anchored to the promotion square on the board in Studio Posture.
+    let promo_b = bot_board(true)
+    promo_b.images.pieces = Vec.filled(36, (none, none))
+    let .Some(promo_pos) = Position.from_fen("4k3/P7/8/8/8/8/8/4K3 w - - 0 1") else { assert false; return }
+    promo_b.game.position = move promo_pos
+    promo_b.game.open_panel(.Promotion { origin: Square(8), target: Square(0) })
+    let ps_studio = ui.Scene.open<Msg>(CAPACITY, 960.0, 700.0 + title_height())
+    let pw_studio = ui.Window.headless(.Dark)
+    let lo_promo = Grid.fit_studio(960.0, 700.0, 1.0)
+    let _ = ps_studio.step_outline(promo_b, mut pw_studio, ui.OutlineText {})
+    for f in ui.lint_layout(ps_studio, ui.LayoutLintConfig {}) {
+        assert f.rule != .CanvasOverflow && f.rule != .ContentOverflow && f.rule != .ClipSlice && f.rule != .SiblingOverlap
+    }
+    // First promotion choice ("Queen") sits anchored below rank 8 on the board (not in the right folio).
+    let q_x = (lo_promo.grid.x + 60.0).to_f32()
+    let q_y = (lo_promo.grid.y + lo_promo.grid.side / 8.0 + 4.0 + 50.0).to_f32() + title_height()
+    ps_studio.input(mut promo_b, .Down { x: q_x, y: q_y })
+    ps_studio.input(mut promo_b, .Up { x: q_x, y: q_y })
+    assert promo_b.game.position.notation() == "1. a8=Q+" && promo_b.game.panel == .Closed
+    // Clicking inside the folio while Promotion is open dismisses Promotion cleanly.
+    let .Some(promo_pos2) = Position.from_fen("4k3/P7/8/8/8/8/8/4K3 w - - 0 1") else { assert false; return }
+    promo_b.game.position = move promo_pos2
+    promo_b.game.open_panel(.Promotion { origin: Square(8), target: Square(0) })
+    ps_studio.invalidate()
+    let _ = ps_studio.step_outline(promo_b, mut pw_studio, ui.OutlineText {})
+    ps_studio.input(mut promo_b, .Down { x: (lo_promo.folio_x + 24.0).to_f32(), y: (lo_promo.folio_y + 24.0).to_f32() + title_height() })
+    ps_studio.input(mut promo_b, .Up { x: (lo_promo.folio_x + 24.0).to_f32(), y: (lo_promo.folio_y + 24.0).to_f32() + title_height() })
+    assert promo_b.game.panel == .Closed && promo_b.game.position.ply == 0
+
+    // 5. Command Palette at MIN_WIDTH and WIDTH (including page 2)
+    b.update(.Tool { tool: .Palette }, mut cmds, 0)
+    for size in [(MIN_WIDTH, MIN_HEIGHT), (WIDTH, HEIGHT)] {
+        let ps = ui.Scene.open<Msg>(CAPACITY, size.0, size.1 + title_height())
+        let pw = ui.Window.headless(.Dark)
+        let _ = ps.step_outline(b, mut pw, ui.OutlineText {})
+        for f in ui.lint_layout(ps, ui.LayoutLintConfig {}) {
+            assert f.rule != .CanvasOverflow && f.rule != .ContentOverflow && f.rule != .ClipSlice && f.rule != .SiblingOverlap
+        }
+        b.tool_cursor = 8
+        ps.invalidate()
+        let _ = ps.step_outline(b, mut pw, ui.OutlineText {})
+        for f in ui.lint_layout(ps, ui.LayoutLintConfig {}) {
+            assert f.rule != .CanvasOverflow && f.rule != .ContentOverflow && f.rule != .ClipSlice && f.rule != .SiblingOverlap
+        }
+        b.tool_cursor = 0
+    }
+    b.dismiss()
+
+    // 6. Visual Archive (HistoryWindow view) at 640x540 across empty, 1-game, and 8-game paged states
+    for count in [0u64, 1, 8] {
+        let hb = bot_board(true)
+        hb.images.pieces = Vec.filled(36, (none, none))
+        hb.clock_sec = 20_000
+        for i in 0..count {
+            let g = b.game.clone()
+            assert g.seek(std.num.min(i + 1, g.position.ply))
+            hb.recent.push(Recent { id: i + 1, timestamp: 1798502400 - i * 86400, game: move g })
+        }
+        let hs = ui.Scene.open<Msg>(CAPACITY, HISTORY_WIDTH, HISTORY_HEIGHT + title_height())
+        let hw = ui.Window.headless(.Dark)
+        let archive = HistoryHarness { board: move hb }
+        let _ = hs.step_outline(archive, mut hw, ui.OutlineText {})
+        for f in ui.lint_layout(hs, ui.LayoutLintConfig {}) {
+            assert f.rule != .CanvasOverflow && f.rule != .ContentOverflow && f.rule != .ClipSlice && f.rule != .SiblingOverlap
+        }
+        if count == 8 {
+            archive.board.tool_cursor = 6
+            hs.invalidate()
+            let _ = hs.step_outline(archive, mut hw, ui.OutlineText {})
+            for f in ui.lint_layout(hs, ui.LayoutLintConfig {}) {
+                assert f.rule != .CanvasOverflow && f.rule != .ContentOverflow && f.rule != .ClipSlice && f.rule != .SiblingOverlap
+            }
+        }
+    }
+}
+
+priv struct HistoryHarness {
+    board: Board
+}
+
+impl ui.App<Msg> for HistoryHarness {
+    fn draw(h: HistoryHarness, mut v: ui.View<Msg>) {
+        history_view(mut v, h.board, h.board.images)
+    }
+
+    fn on(mut _h: HistoryHarness, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+}
+
+test "check ray origins, mating net mask, mating escape mask, and lift weights match chess geometry" {
+    // Non-check starting position has no check rays.
+    let start = Layout.opening()
+    assert check_ray_origins(start).is_empty()
+
+    // Fool's Mate: 1. f3 e5 2. g4 Qh4#
+    let fools = Position.opening()
+    for pair in [(53u64, 45u64), (12, 28), (54, 38), (3, 39)] {
+        assert fools.play(pair.0, pair.1)
+    }
+    let fools_rays = check_ray_origins(fools.layout)
+    assert fools_rays.len() == 1 && fools_rays[0] == Square(39)
+    let fools_net = mating_net_mask(fools.layout)
+    assert (fools_net & (1u64 << 60)) != 0
+    assert (fools_net & (1u64 << 39)) != 0
+    assert (fools_net & (1u64 << 56)) == 0
+    assert (fools_net & (1u64 << 0)) == 0
+    let fools_esc = mating_escape_mask(fools.layout)
+    assert fools_esc == (1u64 << 53)
+
+    // Back-rank mate: Rd8# traps Black king on g8; both f8 and h8 are blocked escapes.
+    let .Some(back_pos) = Position.from_fen("3R2k1/5ppp/8/8/8/8/5PPP/6K1 b - - 0 1") else { assert false; return }
+    let back_rays = check_ray_origins(back_pos.layout)
+    assert back_rays.len() == 1 && back_rays[0] == Square(3)
+    let back_net = mating_net_mask(back_pos.layout)
+    assert (back_net & (1u64 << 6)) != 0 && (back_net & (1u64 << 3)) != 0
+    assert (back_net & (1u64 << 62)) == 0
+    let back_esc = mating_escape_mask(back_pos.layout)
+    assert back_esc == ((1u64 << 5) | (1u64 << 7))
+
+    // Double check (Nf6+ and Re1+) returns both checking squares.
+    let .Some(dbl_pos) = Position.from_fen("4k3/8/5N2/8/8/8/8/K3R3 b - - 0 1") else { assert false; return }
+    let dbl_rays = check_ray_origins(dbl_pos.layout)
+    assert dbl_rays.len() == 2
+    assert (dbl_rays[0] == Square(21) && dbl_rays[1] == Square(60)) ||
+        (dbl_rays[0] == Square(60) && dbl_rays[1] == Square(21))
+
+    // Knight check alone returns the knight's square.
+    let .Some(kn_pos) = Position.from_fen("4k3/8/5N2/8/8/8/8/4K3 b - - 0 1") else { assert false; return }
+    let kn_rays = check_ray_origins(kn_pos.layout)
+    assert kn_rays.len() == 1 && kn_rays[0] == Square(21)
+
+    // Mating net includes non-checking opponent pieces that block king escape squares.
+    let .Some(net_pos) = Position.from_fen("6k1/5Q2/4B1N1/8/8/8/8/6K1 b - - 0 1") else { assert false; return }
+    let net_mask = mating_net_mask(net_pos.layout)
+    assert (net_mask & (1u64 << 6)) != 0
+    assert (net_mask & (1u64 << 13)) != 0
+    assert (net_mask & (1u64 << 22)) != 0
+    assert (net_mask & (1u64 << 20)) != 0
+    assert (net_mask & (1u64 << 62)) == 0
+    let esc_mask = mating_escape_mask(net_pos.layout)
+    assert esc_mask == ((1u64 << 5) | (1u64 << 7) | (1u64 << 13) | (1u64 << 14) | (1u64 << 15))
+
+    // Unrelated opponent pieces pointing only at friendly-occupied squares (c4 bishop -> f7 pawn)
+    // must NOT be included in mating_net_mask, while the back-rank rook and mated king remain in net.
+    let .Some(friendly_block) = Position.from_fen("3R2k1/5ppp/8/8/2B5/8/5PPP/6K1 b - - 0 1") else { assert false; return }
+    let fb_net = mating_net_mask(friendly_block.layout)
+    assert (fb_net & (1u64 << 6)) != 0 && (fb_net & (1u64 << 3)) != 0
+    assert (fb_net & (1u64 << 34)) == 0
+    assert mating_escape_mask(friendly_block.layout) == ((1u64 << 5) | (1u64 << 7))
+
+    // Weight-graded piece lift factors and castling rook easing.
+    assert piece_lift_weight(.Pawn) == 0.72
+    assert piece_lift_weight(.Knight) == 1.75
+    assert piece_lift_weight(.Rook) == 1.08
+    assert piece_lift_weight(.Queen) == 1.08
+    assert piece_lift_weight(.Bishop) == 1.0
+    assert piece_lift_weight(.King) == 1.0
+    assert castle_rook_ease(0.0) == 0.0
+    assert castle_rook_ease(0.5) == 0.75
+    assert castle_rook_ease(1.0) == 1.0
+}
+
+test "blunder pill stays inside board bounds without obscuring origin or target and dispatches actions" {
+    let pill_w: f64 = 204.0
+    let pill_h: f64 = 38.0
+    for side in [MIN_WIDTH.to_f64(), WIDTH.to_f64()] {
+        for flipped in [false, true] {
+            let grid = Grid { x: 12.0, y: 52.0, side, scale: 1.0, flipped }
+            let cell = grid.side / 8.0
+            for pair in [(54u64, 38u64), (8, 0), (1, 0), (55, 63), (57, 42), (6, 21),
+                (52, 44), (12, 4), (15, 7), (48, 56), (62, 45), (0, 1), (63, 55)] {
+                let origin = Square(pair.0)
+                let target = Square(pair.1)
+                let pos = blunder_pill_origin(grid, origin, target, pill_w, pill_h)
+                assert pos.x >= grid.x + 8.0 && pos.x <= grid.x + grid.side - pill_w - 8.0
+                assert pos.y >= grid.y + 8.0 && pos.y <= grid.y + grid.side - pill_h - 8.0
+                let oc = grid.center(origin)
+                let tc = grid.center(target)
+                let hit_o = pos.x < oc.x + cell * 0.5 && pos.x + pill_w > oc.x - cell * 0.5 &&
+                    pos.y < oc.y + cell * 0.5 && pos.y + pill_h > oc.y - cell * 0.5
+                let hit_t = pos.x < tc.x + cell * 0.5 && pos.x + pill_w > tc.x - cell * 0.5 &&
+                    pos.y < tc.y + cell * 0.5 && pos.y + pill_h > tc.y - cell * 0.5
+                assert !hit_o && !hit_t
+            }
+        }
+    }
+
+    // Verify rendering and interactive clicks on the floating blunder pill.
+    let none = ui.ImageId.none()
+    let cmds = ui.Cmds.new<Msg>()
+    let bl = bot_board(true)
+    bl.images.pieces = Vec.filled(36, (none, none))
+    bl.game = Game.opening()
+    bl.display.blunder_guard = true
+    assert bl.game.position.play(53, 45)
+    assert bl.game.position.play(12, 28)
+    let grid = Grid.fit(WIDTH.to_f64(), WIDTH.to_f64(), 1.0)
+    bl.update(.Input { action: .Down, point: grid.center(54), grid }, mut cmds, 0)
+    bl.update(.Input { action: .Up, point: grid.center(54), grid }, mut cmds, 0)
+    bl.update(.Input { action: .Down, point: grid.center(38), grid }, mut cmds, 0)
+    bl.update(.Input { action: .Up, point: grid.center(38), grid }, mut cmds, 0)
+    let .Some(bw) = bl.blunder else { assert false; return }
+    let title = title_height()
+    let s = ui.Scene.open<Msg>(CAPACITY, WIDTH, HEIGHT + title)
+    let w = ui.Window.headless(.Dark)
+    let _ = s.step_outline(bl, mut w, ui.OutlineText {})
+    for f in ui.lint_layout(s, ui.LayoutLintConfig {}) {
+        assert f.rule != .CanvasOverflow && f.rule != .ContentOverflow && f.rule != .ClipSlice && f.rule != .SiblingOverlap
+    }
+    let lo = Grid.fit_studio(WIDTH.to_f64(), HEIGHT.to_f64(), 1.0)
+    lo.grid.y += title.to_f64()
+    let has_prev = bl.preview_source_moves().len() >= 2
+    let pill_w: f64 = if has_prev { 202.0 } else { 138.0 }
+    let pill_pos = blunder_pill_origin(lo.grid, bw.move_played.origin, bw.move_played.target, pill_w, 38.0)
+    let click_y = (pill_pos.y + 19.0).to_f32()
+    // Click "Preview" (if shown) -> enters preview without committing move.
+    if has_prev {
+        s.input(mut bl, .Down { x: (pill_pos.x + 114.0).to_f32(), y: click_y })
+        s.input(mut bl, .Up { x: (pill_pos.x + 114.0).to_f32(), y: click_y })
+        assert bl.preview_layout.is_some() && bl.game.position.ply == 2
+        bl.stop_preview()
+        s.invalidate()
+        let _ = s.step_outline(bl, mut w, ui.OutlineText {})
+    }
+    // Click "Try again" at the left side of the floating pill -> clears blunder.
+    s.input(mut bl, .Down { x: (pill_pos.x + 28.0).to_f32(), y: click_y })
+    s.input(mut bl, .Up { x: (pill_pos.x + 28.0).to_f32(), y: click_y })
+    assert bl.blunder.is_none() && bl.game.position.ply == 2
+    // Re-trigger blunder and click "Play" at the right side of the floating pill -> commits 2. g4.
+    bl.update(.Input { action: .Down, point: grid.center(54), grid }, mut cmds, 0)
+    bl.update(.Input { action: .Up, point: grid.center(54), grid }, mut cmds, 0)
+    bl.update(.Input { action: .Down, point: grid.center(38), grid }, mut cmds, 0)
+    bl.update(.Input { action: .Up, point: grid.center(38), grid }, mut cmds, 0)
+    assert bl.blunder.is_some()
+    s.invalidate()
+    let _ = s.step_outline(bl, mut w, ui.OutlineText {})
+    s.input(mut bl, .Down { x: (pill_pos.x + pill_w - 22.0).to_f32(), y: click_y })
+    s.input(mut bl, .Up { x: (pill_pos.x + pill_w - 22.0).to_f32(), y: click_y })
+    assert bl.blunder.is_none() && bl.game.position.ply == 3 && bl.game.position.notation() == "2. g4"
+}
+
+test "check rays, checkmate spotlight, threat lens, and studio desk glow pass layout lint across sets" {
+    let none = ui.ImageId.none()
+    for set in SETS {
+        // Checkmate spotlight + check-ray + Studio desk glow (normal and reduced motion)
+        let mate_b = bot_board(true)
+        mate_b.display.set = set
+        mate_b.reduced = set == .Prism
+        mate_b.images.pieces = Vec.filled(36, (none, none))
+        assert mate_b.load_document("1. f3 e5 2. g4 Qh4# 0-1", false)
+        for size in [(MIN_WIDTH, MIN_HEIGHT), (960.0f32, 700.0f32)] {
+            let s = ui.Scene.open<Msg>(CAPACITY, size.0, size.1 + title_height())
+            let win = ui.Window.headless(.Dark)
+            let _ = s.step_outline(mate_b, mut win, ui.OutlineText {})
+            for f in ui.lint_layout(s, ui.LayoutLintConfig {}) {
+                assert f.rule != .CanvasOverflow && f.rule != .ContentOverflow && f.rule != .ClipSlice && f.rule != .SiblingOverlap
+            }
+        }
+    }
+
+    // Double check + knight check rays + Optical Threat Lens
+    let dbl_b = bot_board(true)
+    dbl_b.images.pieces = Vec.filled(36, (none, none))
+    let .Some(dbl_pos) = Position.from_fen("4k3/8/5N2/8/8/8/8/K3R3 b - - 0 1") else { assert false; return }
+    dbl_b.game.position = move dbl_pos
+    let s_dbl = ui.Scene.open<Msg>(CAPACITY, 960.0, 700.0 + title_height())
+    let w_dbl = ui.Window.headless(.Dark)
+    let _ = s_dbl.step_outline(dbl_b, mut w_dbl, ui.OutlineText {})
+    for f in ui.lint_layout(s_dbl, ui.LayoutLintConfig {}) {
+        assert f.rule != .CanvasOverflow && f.rule != .ContentOverflow && f.rule != .ClipSlice && f.rule != .SiblingOverlap
+    }
+
+    let threat_b = bot_board(true)
+    threat_b.images.pieces = Vec.filled(36, (none, none))
+    assert threat_b.load_document("1. e4 e5 2. Qh5 Nc6 *", false)
+    threat_b.threat = .Found {
+        info: ThreatInfo {
+            threat: Move { origin: Square(31), target: Square(13) },
+            title: "Queen threatens f7",
+            detail: "Qh5 targets the f7 pawn.",
+            focal: [.Some(Square(13)), .None]
+        }
+    }
+    let s_thr = ui.Scene.open<Msg>(CAPACITY, WIDTH, HEIGHT + title_height())
+    let w_thr = ui.Window.headless(.Dark)
+    let _ = s_thr.step_outline(threat_b, mut w_thr, ui.OutlineText {})
+    for f in ui.lint_layout(s_thr, ui.LayoutLintConfig {}) {
+        assert f.rule != .CanvasOverflow && f.rule != .ContentOverflow && f.rule != .ClipSlice && f.rule != .SiblingOverlap
+    }
+}

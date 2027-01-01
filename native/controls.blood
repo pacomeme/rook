@@ -14,20 +14,25 @@ priv fn strip_style(mut v: ui.View<Msg>, active: bool) -> ui.StyleId {
 
 priv const CAPTURE_KINDS: [Kind; 5] = [.Queen, .Rook, .Bishop, .Knight, .Pawn]
 
-priv fn captured_width(counts: [u8; 5]) -> f64 {
+priv fn captured_width(counts: [u8; 5], tight: bool = false) -> f64 {
+    let step: f64 = if tight { 5.0 } else { 7.0 }
+    let gap: f64 = if tight { 2.0 } else { 3.0 }
     let total: f64 = 0.0
     let first = true
     for i in 0..5 {
         let n = counts[i].to_u64()
         if n == 0 { continue }
-        if !first { total += 3.0 }
-        total += 13.0 + (n - 1).to_f64() * 7.0
+        if !first { total += gap }
+        total += 13.0 + (n - 1).to_f64() * step
         first = false
     }
     total
 }
 
-priv fn draw_captured(mut v: ui.View<Msg>, b: Board, key: str, x: f64, y: f64, counts: [u8; 5], piece_side: Side) {
+priv fn draw_captured(mut v: ui.View<Msg>, b: Board, key: str, x: f64, y: f64, counts: [u8; 5],
+    piece_side: Side, tight: bool = false) {
+    let step: f64 = if tight { 5.0 } else { 7.0 }
+    let gap: f64 = if tight { 2.0 } else { 3.0 }
     let set = b.preview().set
     let cursor = x
     let first = true
@@ -35,50 +40,151 @@ priv fn draw_captured(mut v: ui.View<Msg>, b: Board, key: str, x: f64, y: f64, c
     for k in 0..5 {
         let n = counts[k].to_u64()
         if n == 0 { continue }
-        if !first { cursor += 3.0 }
+        if !first { cursor += gap }
         first = false
         let icon = b.images.image(Piece { side: piece_side, kind: CAPTURE_KINDS[k] }, 13.0, set)
         for j in 0..n {
             image(mut v, "$key$idx", cursor, y, 13.0, icon)
-            cursor += if j + 1 < n { 7.0 } else { 13.0 }
+            cursor += if j + 1 < n { step } else { 13.0 }
             idx += 1
         }
     }
 }
 
+priv fn fit_captured_side(counts: [u8; 5], mat_w: f64, max_tray_w: f64, show_caps: bool) -> (f64, bool) {
+    if !show_caps { return (0.0, false) }
+    let normal_w = captured_width(counts, false)
+    if normal_w <= 0.0 { return (0.0, false) }
+    if captured_tray_width(normal_w, mat_w) <= max_tray_w { return (normal_w, false) }
+    let tight_w = captured_width(counts, true)
+    if captured_tray_width(tight_w, mat_w) <= max_tray_w { return (tight_w, true) }
+    (0.0, false)
+}
+
+fn style_pip_color(s: Style) -> u32 {
+    match s {
+        .Tactician => 0xFF9792
+        .Positional => 0x8ECAE6
+        .Greedy => 0xFFD166
+        .Balanced => ACCENT
+    }
+}
+
+// Draw a distinct Bauhaus geometric mark for each Rook playing style.
+fn style_emblem(mut v: ui.View<Msg>, key: str, x: f64, y: f64, size: f64, s: Style) {
+    let sz = size.to_f32()
+    let ink = ui.Color.from_rgb(style_pip_color(s), 0.94)
+    v.stack(key, at(x, y)) { mut v =>
+        v.canvas_static("mark", ui.Size.new(sz, sz)) { mut ctx =>
+            match s {
+                .Balanced => {
+                    // Clean mini rook tower with merlon notch
+                    ctx.tri_solid(ui.canvas.Pt.new(0.18 * sz, 0.14 * sz), ui.canvas.Pt.new(0.38 * sz, 0.14 * sz), ui.canvas.Pt.new(0.38 * sz, 0.38 * sz), ink, 0)
+                    ctx.tri_solid(ui.canvas.Pt.new(0.18 * sz, 0.14 * sz), ui.canvas.Pt.new(0.38 * sz, 0.38 * sz), ui.canvas.Pt.new(0.18 * sz, 0.38 * sz), ink, 0)
+                    ctx.tri_solid(ui.canvas.Pt.new(0.62 * sz, 0.14 * sz), ui.canvas.Pt.new(0.82 * sz, 0.14 * sz), ui.canvas.Pt.new(0.82 * sz, 0.38 * sz), ink, 0)
+                    ctx.tri_solid(ui.canvas.Pt.new(0.62 * sz, 0.14 * sz), ui.canvas.Pt.new(0.82 * sz, 0.38 * sz), ui.canvas.Pt.new(0.62 * sz, 0.38 * sz), ink, 0)
+                    ctx.tri_solid(ui.canvas.Pt.new(0.18 * sz, 0.36 * sz), ui.canvas.Pt.new(0.82 * sz, 0.36 * sz), ui.canvas.Pt.new(0.82 * sz, 0.78 * sz), ink, 0)
+                    ctx.tri_solid(ui.canvas.Pt.new(0.18 * sz, 0.36 * sz), ui.canvas.Pt.new(0.82 * sz, 0.78 * sz), ui.canvas.Pt.new(0.18 * sz, 0.78 * sz), ink, 0)
+                    ctx.tri_solid(ui.canvas.Pt.new(0.12 * sz, 0.76 * sz), ui.canvas.Pt.new(0.88 * sz, 0.76 * sz), ui.canvas.Pt.new(0.88 * sz, 0.88 * sz), ink, 0)
+                    ctx.tri_solid(ui.canvas.Pt.new(0.12 * sz, 0.76 * sz), ui.canvas.Pt.new(0.88 * sz, 0.88 * sz), ui.canvas.Pt.new(0.12 * sz, 0.88 * sz), ink, 0)
+                }
+                .Tactician => {
+                    // Sharp diagonal strike/chevron blade
+                    ctx.tri_solid(ui.canvas.Pt.new(0.18 * sz, 0.56 * sz), ui.canvas.Pt.new(0.84 * sz, 0.12 * sz), ui.canvas.Pt.new(0.56 * sz, 0.52 * sz), ink, 0)
+                    ctx.tri_solid(ui.canvas.Pt.new(0.44 * sz, 0.48 * sz), ui.canvas.Pt.new(0.82 * sz, 0.44 * sz), ui.canvas.Pt.new(0.16 * sz, 0.88 * sz), ink, 0)
+                }
+                .Positional => {
+                    // Structured 2x2 architectural grid
+                    let coords: [(f32, f32); 4] = [(0.12, 0.12), (0.56, 0.12), (0.12, 0.56), (0.56, 0.56)]
+                    for c in coords {
+                        let x0 = c.0 * sz
+                        let y0 = c.1 * sz
+                        let x1 = (c.0 + 0.32) * sz
+                        let y1 = (c.1 + 0.32) * sz
+                        ctx.tri_solid(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y0), ui.canvas.Pt.new(x1, y1), ink, 0)
+                        ctx.tri_solid(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new(x0, y1), ink, 0)
+                    }
+                }
+                .Greedy => {
+                    // Crisp 3-peak crown silhouette
+                    ctx.tri_solid(ui.canvas.Pt.new(0.12 * sz, 0.62 * sz), ui.canvas.Pt.new(0.88 * sz, 0.62 * sz), ui.canvas.Pt.new(0.88 * sz, 0.84 * sz), ink, 0)
+                    ctx.tri_solid(ui.canvas.Pt.new(0.12 * sz, 0.62 * sz), ui.canvas.Pt.new(0.88 * sz, 0.84 * sz), ui.canvas.Pt.new(0.12 * sz, 0.84 * sz), ink, 0)
+                    ctx.tri_solid(ui.canvas.Pt.new(0.12 * sz, 0.64 * sz), ui.canvas.Pt.new(0.16 * sz, 0.22 * sz), ui.canvas.Pt.new(0.40 * sz, 0.64 * sz), ink, 0)
+                    ctx.tri_solid(ui.canvas.Pt.new(0.34 * sz, 0.64 * sz), ui.canvas.Pt.new(0.50 * sz, 0.14 * sz), ui.canvas.Pt.new(0.66 * sz, 0.64 * sz), ink, 0)
+                    ctx.tri_solid(ui.canvas.Pt.new(0.60 * sz, 0.64 * sz), ui.canvas.Pt.new(0.84 * sz, 0.22 * sz), ui.canvas.Pt.new(0.88 * sz, 0.64 * sz), ink, 0)
+                }
+            }
+        }
+        v.decorative()
+    }
+    v.decorative()
+}
+
+priv fn captured_tray_width(cap_w: f64, mat_w: f64) -> f64 {
+    let inner = cap_w + (if cap_w > 0.0 && mat_w > 0.0 { 4.0 } else { 0.0 }) + mat_w
+    if inner > 0.0 { inner + 8.0 } else { 0.0 }
+}
+
+priv fn draw_captured_tray(mut v: ui.View<Msg>, b: Board, key: str, x: f64, y: f64, counts: [u8; 5],
+    piece_side: Side, cap_w: f64, mat_text: str, mat_w: f64, tight: bool = false) {
+    let tray_w = captured_tray_width(cap_w, mat_w)
+    if tray_w <= 0.0 { return }
+    let tray_style = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(LABEL, 0.055)),
+        radius: 5.0
+    })
+    v.stack(key, at(x, y - 1.5)) { mut v =>
+        v.rect("tray", ui.Box { w: .Fixed { pt: tray_w.to_f32() }, h: .Fixed { pt: 16.0 }, style: tray_style })
+        v.decorative()
+        if cap_w > 0.0 {
+            draw_captured(mut v, b, "cap", 4.0, 1.5, counts, piece_side, tight)
+        }
+        if !mat_text.is_empty() {
+            let mat_x = 4.0 + (if cap_w > 0.0 { cap_w + 4.0 } else { 0.0 })
+            label(mut v, "mat", mat_x, 1.5, mat_text, text_style(mut v, 11.0, ui.FACE_MONO, CONTROL_MUTED))
+            v.decorative()
+        }
+    }
+    v.decorative()
+}
+
 priv fn mode_button(mut v: ui.View<Msg>, b: Board, w: f64, seat: Side, mat_text: str = "",
-    captured: [u8; 5] = [0; 5], show_caps: bool = false) -> f64 {
+    captured: [u8; 5] = [0; 5], show_caps: bool = false, max_tray_w: f64 = 160.0) -> f64 {
     let title = if b.game.mode == .Local { b.game.mode_label() } else { "Rook · ${b.game.level.label()}" }
     let compact = w < 400.0
     let caption = if compact && b.game.position.ply > 0 {
         if b.game.mode == .Computer { b.game.level.label() } else { "Local" }
     } else { title.clone() }
     let font = ui.Font.sized(if compact { 13.0 } else { 14.0 }, ui.FACE_SEMIBOLD)
-    let cap_w = if show_caps { captured_width(captured) } else { 0.0 }
     let has_mat = !mat_text.is_empty()
     let mat_w = if has_mat { v.measure_text(mat_text, ui.Font.sized(11.0, ui.FACE_MONO)).to_f64().ceil() } else { 0.0 }
-    let sub_w = cap_w + (if cap_w > 0.0 && has_mat { 4.0 } else { 0.0 }) + mat_w
-    let text_w = std.num.max(v.measure_text(caption, font).to_f64().ceil(), sub_w)
+    let (cap_w, cap_tight) = fit_captured_side(captured, mat_w, max_tray_w, show_caps)
+    let sub_w = captured_tray_width(cap_w, mat_w)
+    let caption_w = v.measure_text(caption, font).to_f64().ceil()
+    let show_style_emblem = b.game.mode == .Computer && b.game.style != .Balanced && w >= 500.0
+    let pip_space: f64 = if show_style_emblem { 15.0 } else { 0.0 }
+    let text_w = std.num.max(caption_w + pip_space, sub_w)
     let width = 60.0 + text_w
     let x = w - width - 6.0
     let rook = if seat == .White { b.images.white } else { b.images.black }
     let active = b.game.panel == .Options
     let available = active || b.game.panel == .Closed || b.game.panel == .More
-    let has_sub = has_mat || cap_w > 0.0
+    let has_sub = sub_w > 0.0
+    let style_note = if b.game.mode == .Computer { ", ${b.game.style.label()} style" } else { "" }
     v.stack("mode", at(x, 4.0)) { mut v =>
         if available {
             v.button_box("options", "", .Fixed { pt: width.to_f32() }, .Fixed { pt: 40.0 }, strip_style(mut v, active),
                 .Choose { command: if active { .Cancel } else { .Options } })
         }
-        v.describe_label(if has_mat { "Play options: $title, ${seat.name()}, $mat_text" } else { "Play options: $title, ${seat.name()}" })
-        label(mut v, "value", 8.0, if has_sub { 5.0 } else { 11.0 }, caption, v.style(ui.Style { font, color: .Some(ui.Color.from_rgb(LABEL, 1.0)) }))
+        v.describe_label(if has_mat { "Play options: $title$style_note, ${seat.name()}, $mat_text" } else { "Play options: $title$style_note, ${seat.name()}" })
+        let title_y: f64 = if has_sub { 5.0 } else { 11.0 }
+        label(mut v, "value", 8.0, title_y, caption, v.style(ui.Style { font, color: .Some(ui.Color.from_rgb(LABEL, 1.0)) }))
         v.decorative()
-        if cap_w > 0.0 {
-            draw_captured(mut v, b, "rcap", 8.0, 23.0, captured, seat.other())
+        if show_style_emblem {
+            style_emblem(mut v, "style-emblem", 8.0 + caption_w + 5.0, title_y + 4.0, 10.0, b.game.style)
         }
-        if has_mat {
-            let mat_x = 8.0 + (if cap_w > 0.0 { cap_w + 4.0 } else { 0.0 })
-            label(mut v, "mat-right", mat_x, 23.0, mat_text, text_style(mut v, 11.0, ui.FACE_MONO, CONTROL_MUTED))
+        if has_sub {
+            draw_captured_tray(mut v, b, "rtray", 8.0, 23.0, captured, seat.other(), cap_w, mat_text, mat_w, cap_tight)
         }
         if available { image(mut v, "arrow", width - 49.0, 13.0, 14.0, b.images.chevron) }
         image(mut v, "seat", width - 30.0, 8.0, 24.0, rook)
@@ -89,10 +195,11 @@ priv fn mode_button(mut v: ui.View<Msg>, b: Board, w: f64, seat: Side, mat_text:
 priv fn notation_button(mut v: ui.View<Msg>, b: Board, w: f64, start: f64, end: f64) {
     let p = b.game.position
     let last = p.notation()
-    if last.is_empty() { return }
+    let avail = end - start
+    if last.is_empty() || avail < 24.0 { return }
     let font = ui.Font.sized(if w < 400.0 { 12.0 } else { 13.0 }, ui.FACE_MONO)
     let caption = last.clone()
-    if v.measure_text(last, font).to_f64() + 22.0 > end - start {
+    if v.measure_text(last, font).to_f64() + 22.0 > avail {
         let parts = last.split(" ")
         if parts.len() == 2 { caption = parts[1].clone() }
     }
@@ -108,16 +215,18 @@ priv fn notation_button(mut v: ui.View<Msg>, b: Board, w: f64, start: f64, end: 
     } else { "" }
     let cue_font = ui.Font.sized(10.0, ui.FACE_MONO)
     let cue_w = if draw_cue.is_empty() { 0.0 } else { v.measure_text(draw_cue, cue_font).to_f64().ceil() }
-    if !draw_cue.is_empty() && reps >= 2 && end - start < cue_w + 18.0 {
+    if !draw_cue.is_empty() && reps >= 2 && avail < cue_w + 18.0 {
         draw_cue = "${reps}×"
         cue_w = v.measure_text(draw_cue, cue_font).to_f64().ceil()
     }
-    let show_cue = !draw_cue.is_empty() && end - start >= std.num.max(64.0, cue_w + 18.0)
+    let show_cue = !draw_cue.is_empty() && avail >= std.num.max(64.0, cue_w + 18.0)
     let text_width = v.measure_text(caption, font).to_f64().ceil()
-    let content_w = std.num.max(text_width + 34.0, if show_cue { cue_w + 20.0 } else { 0.0 })
-    let width = std.num.min(end - start, content_w)
-    let x = ((w - width) / 2.0).clamp(start, end - width)
     let available = b.editor.is_none() && !(b.game.panel is .Promotion { .. })
+    let arrow_w: f64 = if available { 16.0 } else { 0.0 }
+    let content_w = std.num.max(text_width + 34.0, if show_cue { cue_w + 20.0 } else { 0.0 })
+    let width = std.num.min(avail, content_w)
+    let x = ((w - width) / 2.0).clamp(start, end - width)
+    let show_arrow = available && text_width + arrow_w + 4.0 <= width
     v.stack("notation", at(x, 4.0)) { mut v =>
         if available {
             v.button_box("last", "", .Fixed { pt: width.to_f32() }, .Fixed { pt: 40.0 }, strip_style(mut v, false), .Tool { tool: .Review })
@@ -126,15 +235,15 @@ priv fn notation_button(mut v: ui.View<Msg>, b: Board, w: f64, start: f64, end: 
         let spoken_label = if spoken.is_empty() { last } else { spoken }
         v.describe_label(if available { "Review: $spoken_label" } else { spoken_label })
         v.describe_live_polite()
-        let inset = (width - text_width - (if available { 16.0 } else { 0.0 })) / 2.0
+        let inset = ((width - text_width - (if show_arrow { arrow_w } else { 0.0 })) / 2.0).max(2.0)
         let note_y: f64 = if show_cue { 4.0 } else { 11.0 }
         let arrow_y: f64 = if show_cue { 6.0 } else { 13.0 }
         label(mut v, "value", inset, note_y, caption, v.style(ui.Style { font, color: .Some(ui.Color.from_rgb(CONTROL_MUTED, 1.0)) }))
         v.decorative()
-        if available { image(mut v, "arrow", inset + text_width + 2.0, arrow_y, 14.0, b.images.chevron) }
+        if show_arrow { image(mut v, "arrow", inset + text_width + 2.0, arrow_y, 14.0, b.images.chevron) }
         if show_cue {
             let cue_color: u32 = if p.quiet >= 90 || reps >= 2 { ACCENT } else { CONTROL_MUTED }
-            let cue_x = (width - cue_w) / 2.0
+            let cue_x = ((width - cue_w) / 2.0).max(2.0)
             label(mut v, "draw-cue", cue_x, 24.0, draw_cue, text_style(mut v, 10.0, ui.FACE_MONO, cue_color))
         }
     }
@@ -227,40 +336,35 @@ fn strip(mut v: ui.View<Msg>, board: Board, w: f64) {
     let left_caps = if left == .White { by_white } else { by_black }
     let right_caps = if left == .White { by_black } else { by_white }
     let show_caps = w >= 460.0
-    let left_cap_w = if show_caps && !offered { captured_width(left_caps) } else { 0.0 }
+    let center_reserve: f64 = if p.ply > 0 { 96.0 } else { 16.0 }
+    let max_tray_w = ((w - 114.0 - center_reserve) * 0.5).max(0.0)
     let left_adv = mat != 0 && ((mat > 0) == (left == .White))
     let right_adv = mat != 0 && !left_adv
     let mat_text = if mat > 0 { "+$mat" } else if mat < 0 { "+${-mat}" } else { "" }
-    let has_left_sub = offered || left_adv || left_cap_w > 0.0
+    let mat_w = if left_adv { v.measure_text(mat_text, ui.Font.sized(11.0, ui.FACE_MONO)).to_f64().ceil() } else { 0.0 }
+    let (left_cap_w, left_cap_tight) = fit_captured_side(left_caps, mat_w, max_tray_w, show_caps && !offered)
+    let left_tray_w = if !offered { captured_tray_width(left_cap_w, mat_w) } else { 0.0 }
+    let has_left_sub = offered || left_tray_w > 0.0
     label(mut v, "side", 44.0, if has_left_sub { 7.0 } else { 15.0 }, status, style, true)
     if offered {
         label(mut v, "offer", 44.0, 26.0, "Draw offered", text_style(mut v, 11.0, ui.FACE_MEDIUM, ACCENT), true)
+        if left_adv {
+            let offer_w = v.measure_text("Draw offered", ui.Font.sized(11.0, ui.FACE_MEDIUM)).to_f64().ceil()
+            label(mut v, "mat-left", 44.0 + offer_w + 8.0, 26.0, mat_text, text_style(mut v, 11.0, ui.FACE_MONO, CONTROL_MUTED))
+        }
+    } else if left_tray_w > 0.0 {
+        draw_captured_tray(mut v, board, "ltray", 44.0, 26.0, left_caps, left.other(), left_cap_w,
+            if left_adv { mat_text.clone() } else { "" }, mat_w, left_cap_tight)
     }
-    if left_cap_w > 0.0 {
-        draw_captured(mut v, board, "lcap", 44.0, 26.0, left_caps, left.other())
-    }
-    if left_adv {
-        let mat_x = if offered {
-            44.0 + v.measure_text("Draw offered", ui.Font.sized(11.0, ui.FACE_MEDIUM)).to_f64().ceil() + 8.0
-        } else if left_cap_w > 0.0 {
-            44.0 + left_cap_w + 4.0
-        } else { 44.0 }
-        label(mut v, "mat-left", mat_x, 26.0, mat_text, text_style(mut v, 11.0, ui.FACE_MONO, CONTROL_MUTED))
-    }
-    let end = mode_button(mut v, board, w, left.other(), if right_adv { mat_text.clone() } else { "" }, right_caps, show_caps)
+    let end = mode_button(mut v, board, w, left.other(), if right_adv { mat_text.clone() } else { "" }, right_caps, show_caps, max_tray_w)
     let status_w = v.measure_text(status, ui.Font.sized(size, ui.FACE_SEMIBOLD)).to_f64().ceil()
-    let mat_w = if left_adv { v.measure_text(mat_text, ui.Font.sized(11.0, ui.FACE_MONO)).to_f64().ceil() } else { 0.0 }
     let sub_w: f64 = if offered && left_adv {
         v.measure_text("Draw offered", ui.Font.sized(11.0, ui.FACE_MEDIUM)).to_f64().ceil() + 8.0 + mat_w
     } else if offered {
         v.measure_text("Draw offered", ui.Font.sized(11.0, ui.FACE_MEDIUM)).to_f64().ceil()
-    } else if left_cap_w > 0.0 && left_adv {
-        left_cap_w + 4.0 + mat_w
-    } else if left_cap_w > 0.0 {
-        left_cap_w
-    } else if left_adv {
-        mat_w
-    } else { 0.0 }
+    } else {
+        left_tray_w
+    }
     let start = 48.0 + std.num.max(status_w, sub_w)
     notation_button(mut v, board, w, start, end)
     let marker = v.style(ui.Style {
@@ -269,7 +373,37 @@ fn strip(mut v: ui.View<Msg>, board: Board, w: f64) {
             .Curve(motion.Spring { duration: 0.110, bounce: 0.0 })
         } else { .Snap }
     })
+    let thinking = board.can_think() && board.editor.is_none() && board.shelf == .Closed && !board.reduced && board.preview().animate
+    if thinking {
+        let glow = v.style(ui.Style {
+            bg: .Some(ui.Color.from_rgb(ACCENT, 0.24)),
+            corners: .Capsule
+        })
+        v.stack("think-glow", at(w - 36.0, 37.5)) { mut v =>
+            v.rect("aura", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 5.0 }, style: glow })
+            v.decorative()
+        }
+        v.decorative()
+    }
     block(mut v, "marker", if p.layout.turn == left { 15.0 } else { w - 33.0 }, 39.0, 18.0, 2.0, marker)
+    if thinking {
+        v.stack("think-sweep", at(w - 35.0, 38.0)) { mut v =>
+            v.canvas("pulse", ui.Size.new(22.0, 4.0)) { mut ctx, _t =>
+                let sweep = ui.canvas.StrokeStyle {
+                    width: 2.0,
+                    ink: ui.Color.from_rgb(0xFFE4C4, 0.95),
+                    s0: 0.0,
+                    s1: 0.42,
+                    tail_feather_px: 4.0,
+                    caps: ui.CAP_ROUND,
+                    drift: .Slide { period_ns: 1_100_000_000 }
+                }
+                ctx.line(ui.canvas.Pt.new(2.0, 2.0), ui.canvas.Pt.new(20.0, 2.0), sweep)
+            }
+            v.decorative()
+        }
+        v.decorative()
+    }
     toolbar(mut v, board, w, offered)
 }
 
@@ -286,12 +420,13 @@ priv fn toolbar(mut v: ui.View<Msg>, b: Board, w: f64, offered: bool) {
     toolbar_button(mut v, "settings", w - width - settings - 8.0, settings, "Settings", b.images.settings,
         .Settings { control: .Open }, b.can_edit(), b.editor.is_some())
     let active = b.game.panel == .More && b.editor.is_none()
+    let (_, due_drills, _) = if b.drills.is_empty() { (0u64, 0u64, 0u64) } else { drill_counts(b.drills, b.clock_sec) }
     toolbar_button(mut v, "more", w - width - 6.0, width, "More", ui.ImageId.none(),
-        .Choose { command: if active { .Cancel } else { .More } }, b.game.panel == .Closed || active, active, offered)
+        .Choose { command: if active { .Cancel } else { .More } }, b.game.panel == .Closed || active, active, offered, due_drills)
 }
 
 priv fn toolbar_button(mut v: ui.View<Msg>, key: str, x: f64, width: f64, title: str, icon: ui.ImageId,
-    msg: Msg, enabled: bool, active: bool = false, offered: bool = false) {
+    msg: Msg, enabled: bool, active: bool = false, offered: bool = false, due_drills: u64 = 0) {
     let box = at(x, 53.0)
     if !enabled { box.style = v.style(ui.Style { opacity: 0.42 }) }
     let show = width > 44.0
@@ -300,7 +435,11 @@ priv fn toolbar_button(mut v: ui.View<Msg>, key: str, x: f64, width: f64, title:
     v.stack(key, box) { mut v =>
         if enabled {
             v.button_box("action", "", .Fixed { pt: width.to_f32() }, .Fixed { pt: 38.0 }, strip_style(mut v, active), msg)
-            v.describe_label(if offered { "More: draw offered" } else { title })
+            let desc = if offered { "More: draw offered" }
+                else if key == "more" && due_drills == 1 { "More: 1 drill due" }
+                else if key == "more" && due_drills > 1 { "More: $due_drills drills due" }
+                else { title }
+            v.describe_label(desc)
         } else {
             v.describe_label("$title, unavailable")
         }
@@ -308,6 +447,14 @@ priv fn toolbar_button(mut v: ui.View<Msg>, key: str, x: f64, width: f64, title:
             let dot = v.style(ui.Style { radius: 1.5, bg: .Some(ui.Color.from_rgb(if offered { ACCENT } else { LABEL }, 1.0)) })
             for i in 0..3 {
                 block(mut v, "dot$i", inset + 1.5 + i.to_f64() * 6.0, 17.5, 3.0, 3.0, dot)
+            }
+            if due_drills > 0 {
+                let due_dot = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(ACCENT, 1.0)), corners: .Circle })
+                v.stack("due-dot", at(width - 9.5, 7.5)) { mut v =>
+                    v.rect("pip", ui.Box { w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 5.0 }, style: due_dot })
+                    v.decorative()
+                }
+                v.decorative()
             }
         } else {
             image(mut v, "symbol", inset, 10.0, 18.0, icon)
@@ -357,7 +504,6 @@ fn panel_style(mut v: ui.View<Msg>) -> ui.StyleId {
 
 priv fn segment(mut v: ui.View<Msg>, key: str, x: f64, y: f64, width: f64, title: str, command: Command,
     selected: bool, focus: u64, icons: [ui.ImageId] = [], tile: u32 = 0, height: f64 = 34.0, font_size: f32 = 13.0) {
-    let font = ui.Font.sized(font_size, ui.FACE_SEMIBOLD)
     let color = if selected { LABEL } else { CONTROL_MUTED }
     let style = v.style(ui.Style {
         bg: .Some(ui.Color.from_rgb(if selected { PANEL_HOVER } else { 0x1D201F }, 1.0)),
@@ -365,9 +511,14 @@ priv fn segment(mut v: ui.View<Msg>, key: str, x: f64, y: f64, width: f64, title
         border: if focus > 0 { .Some(ui.Color.from_rgb(ACCENT, 1.0)) } else { .None },
         border_w: if focus > 0 { 1.0 } else { 0.0 }, radius: 6.0
     })
-    let space: f64 = if icons.len() == 2 { 30.0 } else if icons.len() == 1 { 29.0 } else { 0.0 }
-    let inset = ((width - space - v.measure_text(title, font).to_f64()) / 2.0).round()
-    let text_y = (height - font_size.to_f64() - 4.0) / 2.0
+    let small_icons = width < 86.0 && !icons.is_empty()
+    let icon_size: f64 = if small_icons { 18.0 } else { 24.0 }
+    let space: f64 = if icons.len() == 2 { if small_icons { 22.0 } else { 30.0 } }
+        else if icons.len() == 1 { if small_icons { 21.0 } else { 29.0 } } else { 0.0 }
+    let effective_font = if small_icons && font_size > 11.0 { 11.0f32 } else { font_size }
+    let effective_f = ui.Font.sized(effective_font, ui.FACE_SEMIBOLD)
+    let inset = ((width - space - v.measure_text(title, effective_f).to_f64()) / 2.0).round()
+    let text_y = (height - effective_font.to_f64() - 4.0) / 2.0
     v.stack(key, at(x, y)) { mut v =>
         v.button_box("select", "", .Fixed { pt: width.to_f32() }, .Fixed { pt: height.to_f32() }, style, .Choose { command })
         v.describe_label(if command is .ChooseComputer { level } && key != "rook" {
@@ -383,107 +534,177 @@ priv fn segment(mut v: ui.View<Msg>, key: str, x: f64, y: f64, width: f64, title
         if focus > 0 { v.request_a11y_focus(focus) }
         for i in 0..icons.len() {
             if icons.len() == 2 {
-                image(mut v, "piece$i", inset + i.to_f64() * 9.0, (height - 18.0) / 2.0, 18.0, icons[i])
+                let d_sz = if small_icons { 14.0 } else { 18.0 }
+                let step = if small_icons { 6.0 } else { 9.0 }
+                image(mut v, "piece$i", inset + i.to_f64() * step, (height - d_sz) / 2.0, d_sz, icons[i])
             } else {
                 let chip = v.style(ui.Style { radius: 4.0, bg: .Some(ui.Color.from_rgb(tile, 1.0)) })
-                block(mut v, "tile", inset, (height - 24.0) / 2.0, 24.0, 24.0, chip)
-                image(mut v, "piece", inset, (height - 24.0) / 2.0, 24.0, icons[i])
+                block(mut v, "tile", inset, (height - icon_size) / 2.0, icon_size, icon_size, chip)
+                image(mut v, "piece", inset, (height - icon_size) / 2.0, icon_size, icons[i])
             }
         }
-        label(mut v, "title", inset + space, text_y, title, text_style(mut v, font_size, ui.FACE_SEMIBOLD, color))
+        label(mut v, "title", inset + space, text_y, title, text_style(mut v, effective_font, ui.FACE_SEMIBOLD, color))
         v.decorative()
     }
 }
 
-priv fn opponent_panel(mut v: ui.View<Msg>, b: Board, grid: Grid, choices: [Command]) {
-    let panel_h: f64 = 338.0
-    let x = grid.x + grid.side - 332.0
-    let y = grid.y + grid.side - panel_h - 8.0
+fn adaptive_calibration_band(mut v: ui.View<Msg>, key: str, x: f64, y: f64, w: f64, adaptive: u64,
+    track_h: f64 = 4.0, show_labels: bool = false) {
+    let ratio = (adaptive.to_f64() / ADAPTIVE_MAX.to_f64()).clamp(0.0, 1.0)
+    let pip_d: f64 = if track_h <= 3.0 { 6.0 } else { 8.0 }
+    let bar_y: f64 = if show_labels { 14.0 } else { 0.0 }
+    let fill_w = (w * ratio).clamp(0.0, w)
+    let pip_x = (w * ratio - pip_d * 0.5).clamp(0.0, (w - pip_d).max(0.0))
+    v.stack(key, at(x, y)) { mut v =>
+        if show_labels {
+            label(mut v, "low", 0.0, 0.0, "Beginner", text_style(mut v, 10.0, ui.FACE_MEDIUM, CONTROL_MUTED))
+            let high_w = v.measure_text("Hard", ui.Font.sized(10.0, ui.FACE_MEDIUM)).to_f64().ceil()
+            label(mut v, "high", w - high_w, 0.0, "Hard", text_style(mut v, 10.0, ui.FACE_MEDIUM, CONTROL_MUTED))
+        }
+        let track_bg = v.style(ui.Style {
+            bg: .Some(ui.Color.from_rgb(LABEL, 0.14)),
+            radius: (track_h * 0.5).to_f32()
+        })
+        block(mut v, "track", 0.0, bar_y, w, track_h, track_bg)
+        if fill_w > 0.0 {
+            let fill_bg = v.style(ui.Style {
+                bg: .Some(ui.Color.from_rgb(ACCENT, 0.62)),
+                radius: (track_h * 0.5).to_f32()
+            })
+            block(mut v, "fill", 0.0, bar_y, fill_w, track_h, fill_bg)
+        }
+        let pip_bg = v.style(ui.Style {
+            bg: .Some(ui.Color.from_rgb(ACCENT, 1.0)),
+            border: .Some(ui.Color.from_rgb(INK, 0.90)),
+            border_w: 1.0,
+            corners: .Circle
+        })
+        block(mut v, "pip", pip_x, bar_y + (track_h - pip_d) * 0.5, pip_d, pip_d, pip_bg)
+        v.decorative()
+    }
+    v.decorative()
+}
+
+priv fn opponent_panel(mut v: ui.View<Msg>, b: Board, studio: StudioLayout, choices: [Command]) {
+    let docked = studio.active
+    let header_off: f64 = if docked { 46.0 } else { 0.0 }
+    let panel_w: f64 = if docked { studio.folio_w } else { 320.0 }
+    let panel_h: f64 = 338.0 + header_off
+    let x = if docked { studio.folio_x } else { studio.grid.x + studio.grid.side - 332.0 }
+    let y = if docked { studio.folio_y } else { studio.grid.y + studio.grid.side - panel_h - 8.0 }
+    let inner_w = panel_w - 32.0
+    let track_w = panel_w - 26.0
+    let half = inner_w / 2.0
+    let q = inner_w / 4.0
+    let third = inner_w / 3.0
+    let small_seg: f32 = if q < 66.0 { 10.5 } else { 11.5 }
     let computer = b.game.mode == .Computer
     let track = v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.from_rgb(0x1D201F, 1.0)) })
     let diff_note = if computer && b.game.level == .Adaptive {
-        "Adapts after each game; change anytime."
+        if panel_w < 290.0 { "Adapts after each game." } else { "Adapts after each game; change anytime." }
+    } else if panel_w < 290.0 {
+        "Change anytime; your position stays."
     } else {
         "Change difficulty or style anytime; your position stays."
     }
     v.stack("opponent", at(x, y)) { mut v =>
-        block(mut v, "panel", 0.0, 0.0, 320.0, panel_h, panel_style(mut v))
+        if !docked {
+            block(mut v, "panel", 0.0, 0.0, panel_w, panel_h, panel_style(mut v))
+        } else {
+            let head_bg = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(LABEL, 0.028)), radius: 11.0 })
+            block(mut v, "wing-head", 1.0, 1.0, panel_w - 2.0, 44.0, head_bg)
+            block(mut v, "wing-rule", 14.0, 45.0, panel_w - 28.0, 1.0,
+                v.style(ui.Style { bg: .Some(ui.Color.from_rgb(LABEL, 0.07)) }))
+            label(mut v, "wing-title", 16.0, 14.0, "Play options", text_style(mut v, 15.0, ui.FACE_SEMIBOLD, LABEL))
+            study_button(mut v, "wing-close", panel_w - 44.0, 9.0, 32.0, "×", .Dismiss, 0, false, "Close")
+        }
         // Opponent
-        label(mut v, "section0", 16.0, 8.0, "Opponent", text_style(mut v, 12.0, ui.FACE_SEMIBOLD, LABEL))
-        block(mut v, "track0", 13.0, 24.0, 294.0, 32.0, track)
+        label(mut v, "section0", 16.0, 8.0 + header_off, "Opponent", text_style(mut v, 12.0, ui.FACE_SEMIBOLD, LABEL))
+        block(mut v, "track0", 13.0, 24.0 + header_off, track_w, 32.0, track)
         // Difficulty (Row 1: promoted Adaptive, Row 2: Beginner/Easy/Normal/Hard)
-        label(mut v, "section1", 16.0, 61.0, "Difficulty", text_style(mut v, 12.0, ui.FACE_SEMIBOLD, LABEL))
-        block(mut v, "track1", 13.0, 77.0, 294.0, 58.0, track)
-        label(mut v, "difficulty-note", 16.0, 138.0, diff_note,
+        label(mut v, "section1", 16.0, 61.0 + header_off, "Difficulty", text_style(mut v, 12.0, ui.FACE_SEMIBOLD, LABEL))
+        block(mut v, "track1", 13.0, 77.0 + header_off, track_w, 58.0, track)
+        label(mut v, "difficulty-note", 16.0, 138.0 + header_off, diff_note,
             text_style(mut v, 10.5, ui.FACE_MEDIUM, CONTROL_MUTED))
         // Style (4 segments + short flavor text for the selected style)
-        label(mut v, "section2", 16.0, 156.0, "Style", text_style(mut v, 12.0, ui.FACE_SEMIBOLD, LABEL))
-        block(mut v, "track2", 13.0, 172.0, 294.0, 32.0, track)
-        label(mut v, "style-note", 16.0, 207.0, b.game.style.summary(),
-            text_style(mut v, 10.5, ui.FACE_MEDIUM, CONTROL_MUTED))
+        label(mut v, "section2", 16.0, 156.0 + header_off, "Style", text_style(mut v, 12.0, ui.FACE_SEMIBOLD, LABEL))
+        block(mut v, "track2", 13.0, 172.0 + header_off, track_w, 32.0, track)
+        style_emblem(mut v, "style-emblem", 16.0, 207.5 + header_off, 12.0, b.game.style)
+        let style_summary = b.game.style.summary()
+        let style_note_size: f32 = if v.measure_text(style_summary, ui.Font.sized(10.5, ui.FACE_MEDIUM)).to_f64() > inner_w - 16.0 { 9.5 } else { 10.5 }
+        label(mut v, "style-note", 32.0, 207.0 + header_off, style_summary,
+            text_style(mut v, style_note_size, ui.FACE_MEDIUM, CONTROL_MUTED))
         // Play as
-        label(mut v, "section3", 16.0, 225.0, "Play as", text_style(mut v, 12.0, ui.FACE_SEMIBOLD, LABEL))
-        block(mut v, "track3", 13.0, 241.0, 294.0, 36.0, track)
+        label(mut v, "section3", 16.0, 225.0 + header_off, "Play as", text_style(mut v, 12.0, ui.FACE_SEMIBOLD, LABEL))
+        block(mut v, "track3", 13.0, 241.0 + header_off, track_w, 36.0, track)
         // Rook is a shortcut to the current difficulty in the keyboard choices.
-        segment(mut v, "rook", 16.0, 26.0, 144.0, "Rook", .ChooseComputer { level: b.game.level }, computer, 0, [], 0, 28.0, 12.5)
+        segment(mut v, "rook", 16.0, 26.0 + header_off, half, "Rook", .ChooseComputer { level: b.game.level }, computer, 0, [], 0, 28.0, 12.5)
         let style_idx: u64 = 0
         for i in 0..choices.len() {
             let c = choices[i]
             let focus = if b.game.cursor == i { b.game.panel_focus } else { 0 }
             match c {
-                .ChooseLocal => segment(mut v, "local", 160.0, 26.0, 144.0, "Two players", c, !computer, focus, [], 0, 28.0, 12.5)
+                .ChooseLocal => segment(mut v, "local", 16.0 + half, 26.0 + header_off, half, "Two players", c, !computer, focus, [], 0, 28.0, 12.5)
                 .ChooseComputer { level } => {
                     let lvl_i = i - 1
                     if lvl_i == 0 {
-                        segment(mut v, "level$i", 16.0, 79.0, 288.0, "Adaptive  ·  Matches your play", c,
+                        let adapt_cap = if panel_w < 280.0 { "Adaptive" } else { "Adaptive  ·  Matches your play" }
+                        segment(mut v, "level$i", 16.0, 79.0 + header_off, inner_w, adapt_cap, c,
                             computer && level == b.game.level, focus, [], 0, 26.0, 12.0)
                     } else {
-                        let lx = 16.0 + (lvl_i - 1).to_f64() * 72.0
-                        segment(mut v, "level$i", lx, 107.0, 72.0, level.label(), c,
-                            computer && level == b.game.level, focus, [], 0, 26.0, 11.5)
+                        let lx = 16.0 + (lvl_i - 1).to_f64() * q
+                        segment(mut v, "level$i", lx, 107.0 + header_off, q, level.label(), c,
+                            computer && level == b.game.level, focus, [], 0, 26.0, small_seg)
                     }
                 }
                 .ChooseStyle { style } => {
-                    let sx = 16.0 + style_idx.to_f64() * 72.0
+                    let sx = 16.0 + style_idx.to_f64() * q
                     style_idx += 1
-                    segment(mut v, "style$i", sx, 174.0, 72.0, style.label(), c, computer && style == b.game.style, focus, [], 0, 28.0, 11.5)
+                    segment(mut v, "style$i", sx, 174.0 + header_off, q, style.label(), c, computer && style == b.game.style, focus, [], 0, 28.0, small_seg)
                 }
                 .ChooseSide { side } => {
                     let white = side == .White
                     let set = b.display.set
                     let icon = b.images.image(Piece { side, kind: .Rook }, 24.0, set)
-                    segment(mut v, "side$i", if white { 16.0 } else { 208.0 }, 243.0, 96.0,
+                    segment(mut v, "side$i", if white { 16.0 } else { 16.0 + 2.0 * third }, 243.0 + header_off, third,
                         side.name(), c, computer && side == b.game.human, focus, [icon],
                         if white { set.palette().dark } else { set.palette().light }, 32.0, 12.5)
                 }
-                .ChooseRandom => segment(mut v, "random", 112.0, 243.0, 96.0, "Random", c, false, focus, [b.images.white, b.images.black], 0, 32.0, 12.5)
-                .New => command_button(mut v, "new", 16.0, 290.0, 288.0, "New game", c, true, focus, true)
+                .ChooseRandom => segment(mut v, "random", 16.0 + third, 243.0 + header_off, third, "Random", c, false, focus, [b.images.white, b.images.black], 0, 32.0, 12.5)
+                .New => command_button(mut v, "new", 16.0, 290.0 + header_off, inner_w, "New game", c, true, focus, true)
                 .More | .Continue | .Options | .ConfirmMode | .Restart | .Cancel | .Resign | .ConfirmResign |
                 .Offer | .Accept | .Decline | .Claim { .. } | .Promote { .. } => { assert false }
             }
         }
+        if computer && b.game.level == .Adaptive {
+            adaptive_calibration_band(mut v, "adaptive-band", 28.0, 99.0 + header_off, inner_w - 24.0, b.display.adaptive, 2.5, false)
+        }
     }
 }
 
-fn popover(mut v: ui.View<Msg>, b: Board, grid: Grid) {
+fn popover(mut v: ui.View<Msg>, b: Board, studio: StudioLayout) {
     if b.editor is .Some(editor) {
-        settings_panel(mut v, b, grid, editor)
+        settings_panel(mut v, b, studio, editor)
         return
     }
     if b.shelf != .Closed {
         if b.shelf == .History && b.history_window { return }
-        study_panel(mut v, b, grid)
+        study_panel(mut v, b, studio)
         return
     }
     let panel = b.game.panel
     if panel == .Closed { return }
     let choices = b.game.choices()
-    let width: f64 = if panel is .Promotion { .. } { 216.0 } else { 248.0 }
+    let grid = studio.grid
+    let is_promo = panel is .Promotion { .. }
+    let docked = studio.active && !is_promo
+    let width: f64 = if is_promo { 216.0 } else if docked { studio.folio_w } else { 248.0 }
     // A resume slot, draw offer and claim can all appear in the same menu.
     let pitch: f64 = if panel == .More && choices.len() == 7 && grid.side < 372.0 { 35.0 } else { 38.0 }
     let height = choices.len().to_f64() * pitch + 44.0
-    let x = grid.x + grid.side - width - 12.0
-    let y = grid.y + grid.side - height - 8.0
+    let extra: f64 = if panel == .More { 46.0 } else { 0.0 }
+    let x = if docked { studio.folio_x } else { grid.x + grid.side - width - 12.0 }
+    let y = if docked { studio.folio_y + extra } else { grid.y + grid.side - height - 8.0 }
     let title = match panel {
         .Promotion { target, .. } => {
             let center = grid.center(target)
@@ -496,17 +717,18 @@ fn popover(mut v: ui.View<Msg>, b: Board, grid: Grid) {
         .ConfirmResign => "Resign this game?"
         .More => if b.game.mode == .Local { "Two players" } else { "Rook · ${b.game.level.label()}" }
         .Options => {
-            opponent_panel(mut v, b, grid, choices)
+            opponent_panel(mut v, b, studio, choices)
             return
         }
         .Closed => return
     }
-    let extra: f64 = if panel == .More { 46.0 } else { 0.0 }
-    block(mut v, "panel", x, y - extra, width, height + extra, panel_style(mut v))
+    if !docked { block(mut v, "panel", x, y - extra, width, height + extra, panel_style(mut v)) }
     label(mut v, "heading", x + 16.0, y - extra + 10.0, title, text_style(mut v, 14.0, ui.FACE_SEMIBOLD, LABEL))
     if panel == .More {
+        let q_gap: f64 = 6.0
+        let q_w = (width - 20.0 - 2.0 * q_gap) / 3.0
         for i in 0..QUICK.len() {
-            study_button(mut v, "quick$i", x + 10.0 + i.to_f64() * 78.0, y - 10.0, 72.0,
+            study_button(mut v, "quick$i", x + 10.0 + i.to_f64() * (q_w + q_gap), y - 10.0, q_w,
                 QUICK[i].caption(), QUICK[i], if b.quick == .Some(i) { b.game.panel_focus } else { 0 })
         }
         block(mut v, "rule", x + 12.0, y + 29.0, width - 24.0, 1.0, solid(mut v, PANEL_HOVER))

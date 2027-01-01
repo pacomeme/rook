@@ -30,31 +30,40 @@ fn study_rule(mut v: ui.View<Msg>) -> ui.StyleId {
     v.style(ui.Style { bg: .Some(ui.Color.from_rgb(LABEL, 0.14)) })
 }
 
-priv fn Board.study_focus(b: Board, index: u64) -> u64 {
+fn Board.study_focus(b: Board, index: u64) -> u64 {
     if index == b.tool_cursor { b.game.panel_focus } else { 0 }
 }
 
-priv fn miniature(mut v: ui.View<Msg>, images: Pieces, set: ChessSet, layout: Layout, x: f64, y: f64) {
+priv fn miniature_sized(mut v: ui.View<Msg>, images: Pieces, set: ChessSet, layout: Layout, x: f64, y: f64, sq: f64) {
     let colors = set.palette()
     let light = solid(mut v, colors.light)
     let dark = solid(mut v, colors.dark)
-    block(mut v, "light", x, y, 64.0, 64.0, light)
+    let side = sq * 8.0
+    block(mut v, "light", x, y, side, side, light)
     for i in 0..64 {
-        let u = x + (i % 8).to_f64() * 8.0
-        let t = y + (i / 8).to_f64() * 8.0
-        if (i + i / 8) % 2 == 1 { block(mut v, "dark$i", u, t, 8.0, 8.0, dark) }
+        let u = x + (i % 8).to_f64() * sq
+        let t = y + (i / 8).to_f64() * sq
+        if (i + i / 8) % 2 == 1 { block(mut v, "dark$i", u, t, sq, sq, dark) }
         if layout.cells[i] is .Some(piece) {
-            image(mut v, "piece$i", u, t, 8.0, images.image(piece, 8.0, set))
+            image(mut v, "piece$i", u, t, sq, images.image(piece, sq, set))
         }
     }
 }
 
-fn history_rows(mut v: ui.View<Msg>, b: Board, images: Pieces, start: u64, count: u64) {
+priv fn miniature(mut v: ui.View<Msg>, images: Pieces, set: ChessSet, layout: Layout, x: f64, y: f64) {
+    miniature_sized(mut v, images, set, layout, x, y, 8.0)
+}
+
+fn history_rows(mut v: ui.View<Msg>, b: Board, images: Pieces, start: u64, count: u64, panel_w: f64 = 320.0) {
     if b.recent.is_empty() {
-        label(mut v, "empty", 16.0, 60.0, "Your games will appear here after a move.",
-            text_style(mut v, 13.0, ui.FACE_MEDIUM, 0xB6BDC5))
+        v.stack("empty", at(16.0, 60.0)) { mut v =>
+            v.text_box("msg", "Your games will appear here after a move.",
+                .Fixed { pt: (panel_w - 32.0).to_f32() }, .Hug, text_style(mut v, 13.0, ui.FACE_MEDIUM, 0xB6BDC5))
+        }
         return
     }
+    let btn_w = panel_w - 24.0
+    let text_w = btn_w - 92.0
     for i in start..std.num.min(b.recent.len(), start + count) {
         let entry = b.recent[i]
         let p = entry.game.position
@@ -63,8 +72,14 @@ fn history_rows(mut v: ui.View<Msg>, b: Board, images: Pieces, start: u64, count
         let date = if entry.timestamp <= 9223372036 {
             std.time.format_date(std.time.utc(std.time.Timestamp { ns: entry.timestamp.to_i64() * 1000000000 }).date)
         } else { "" }
-        let info = "$date   ·   $last"
-        if entry.id == b.game_id { title.push("  ·  Current") }
+        let info = if date.is_empty() { last } else { "$date · $last" }
+        if entry.id == b.game_id { title.push(" · Current") }
+        let title_size: f32 = if panel_w < 304.0 { 12.5 } else { 14.0 }
+        let title_font = ui.Font.sized(title_size, ui.FACE_SEMIBOLD)
+        let title_fit = if v.measure_text(title, title_font).to_f64() > text_w { 11.5f32 } else { title_size }
+        let state_txt = p.status()
+        let state_size: f32 = if v.measure_text(state_txt, ui.Font.sized(12.0, ui.FACE_MEDIUM)).to_f64() > text_w { 11.0 } else { 12.0 }
+        let info_size: f32 = if v.measure_text(info, ui.Font.sized(11.0, ui.FACE_MEDIUM)).to_f64() > text_w { 10.0 } else { 11.0 }
         let selected = b.study_focus(i)
         v.stack("game$i", at(12.0, 52.0 + (i - start).to_f64() * 86.0)) { mut v =>
             let style = v.style(ui.Style {
@@ -73,13 +88,13 @@ fn history_rows(mut v: ui.View<Msg>, b: Board, images: Pieces, start: u64, count
                 border: if selected > 0 { .Some(ui.Color.from_rgb(ACCENT, 1.0)) } else { .None },
                 border_w: if selected > 0 { 1.0 } else { 0.0 }
             })
-            v.button_box("open", "", .Fixed { pt: 296.0 }, .Fixed { pt: 80.0 }, style, .Tool { tool: .Open { index: i } })
-            v.describe_label("Open $title, $info, ${p.status()}")
+            v.button_box("open", "", .Fixed { pt: btn_w.to_f32() }, .Fixed { pt: 80.0 }, style, .Tool { tool: .Open { index: i } })
+            v.describe_label("Open $title, $info, $state_txt")
             if selected > 0 { v.request_a11y_focus(selected) }
             miniature(mut v, images, b.display.set, p.layout, 8.0, 8.0)
-            label(mut v, "opponent", 84.0, 10.0, title, text_style(mut v, 14.0, ui.FACE_SEMIBOLD, LABEL))
-            label(mut v, "state", 84.0, 32.0, p.status(), text_style(mut v, 12.0, ui.FACE_MEDIUM, LABEL))
-            label(mut v, "date", 84.0, 53.0, info, text_style(mut v, 11.0, ui.FACE_MEDIUM, 0xB6BDC5))
+            label(mut v, "opponent", 84.0, 10.0, title, text_style(mut v, title_fit, ui.FACE_SEMIBOLD, LABEL))
+            label(mut v, "state", 84.0, 32.0, state_txt, text_style(mut v, state_size, ui.FACE_MEDIUM, LABEL))
+            label(mut v, "date", 84.0, 53.0, info, text_style(mut v, info_size, ui.FACE_MEDIUM, 0xB6BDC5))
         }
     }
 }
@@ -89,30 +104,37 @@ fn Position.sheet_indent(p: Position) -> u64 {
     if p.ply > 0 && p.scoresheet[0].contains("...") { 1 } else { 0 }
 }
 
-priv fn move_rows(mut v: ui.View<Msg>, b: Board, start: u64, top: f64) {
+priv fn move_rows(mut v: ui.View<Msg>, b: Board, start: u64, top: f64, panel_w: f64 = 320.0) {
     let p = b.line().position
+    let btn_w = ((panel_w - 32.0 - 9.0) / 2.0).floor()
+    let div_x = 16.0 + btn_w + 4.0
+    let right_x = div_x + 5.0
     if b.variation.is_some() {
-        study_button(mut v, "main", 12.0, top, 144.0, "Main line", .MainLine, b.study_focus(0))
+        study_button(mut v, "main", 16.0, top, btn_w, "Main line", .MainLine, b.study_focus(0))
     } else {
-        study_button(mut v, "initial", 12.0, top, 144.0, "Start position", .Seek { ply: 0 }, b.study_focus(0))
+        study_button(mut v, "initial", 16.0, top, btn_w, if panel_w < 296.0 { "Start" } else { "Start position" },
+            .Seek { ply: 0 }, b.study_focus(0))
     }
-    study_button(mut v, "analysis", 164.0, top, 144.0, "Turning point", .Analyze)
+    study_button(mut v, "analysis", right_x, top, btn_w, "Turning point", .Analyze)
     let indent = p.sheet_indent()
     let rule = study_rule(mut v)
-    block(mut v, "divider", 160.0, top + 8.0, 1.0, 16.0, rule)
+    block(mut v, "divider", div_x, top + 8.0, 1.0, 16.0, rule)
+    let num_w: f64 = if panel_w < 290.0 { 42.0 } else { 60.0 }
+    let move_w = if panel_w == 320.0 { 114.0 } else { (panel_w - 32.0 - num_w - 4.0) / 2.0 }
+    let move_pitch = if panel_w == 320.0 { 118.0 } else { move_w + 4.0 }
     for slot in std.num.max(start, indent)..std.num.min(p.ply + indent, start + 12) {
         let i = slot - indent
-        let x = 76.0 + (slot % 2).to_f64() * 118.0
+        let x = 16.0 + num_w + (slot % 2).to_f64() * move_pitch
         let y = top + 42.0 + ((slot - start) / 2).to_f64() * 37.0
         let entry = p.scoresheet[i].clone()
         let parts = entry.split(" ")
         if slot % 2 == 0 || i == 0 {
-            block(mut v, "rule$i", 16.0, y - 3.0, 288.0, 1.0, rule)
+            block(mut v, "rule$i", 16.0, y - 3.0, panel_w - 32.0, 1.0, rule)
             label(mut v, "number$i", 16.0, y + 8.0, parts[0].replace("...", "."),
                 text_style(mut v, 12.0, ui.FACE_MONO, 0xBCBFB9))
         }
         let current = i + 1 == b.game.position.ply
-        study_button(mut v, "move$i", x, y, 114.0, parts[1], .Seek { ply: i + 1 }, b.study_focus(i + 1),
+        study_button(mut v, "move$i", x, y, move_w, parts[1], .Seek { ply: i + 1 }, b.study_focus(i + 1),
             current, if current { "Current move: $entry" } else { entry }, .Notation)
     }
     if p.ply == 0 {
@@ -121,26 +143,15 @@ priv fn move_rows(mut v: ui.View<Msg>, b: Board, start: u64, top: f64) {
 }
 
 priv fn drill_miniature(mut v: ui.View<Msg>, images: Pieces, set: ChessSet, layout: Layout, x: f64, y: f64) {
-    let colors = set.palette()
-    let light = solid(mut v, colors.light)
-    let dark = solid(mut v, colors.dark)
-    block(mut v, "light", x, y, 48.0, 48.0, light)
-    for i in 0..64 {
-        let u = x + (i % 8).to_f64() * 6.0
-        let t = y + (i / 8).to_f64() * 6.0
-        if (i + i / 8) % 2 == 1 { block(mut v, "dark$i", u, t, 6.0, 6.0, dark) }
-        if layout.cells[i] is .Some(piece) {
-            image(mut v, "piece$i", u, t, 6.0, images.image(piece, 6.0, set))
-        }
-    }
+    miniature_sized(mut v, images, set, layout, x, y, 6.0)
 }
 
-priv fn drill_rows(mut v: ui.View<Msg>, b: Board, start: u64, count: u64) {
+priv fn drill_rows(mut v: ui.View<Msg>, b: Board, start: u64, count: u64, panel_w: f64 = 320.0) {
     let (total, due, mastered) = drill_counts(b.drills, b.clock_sec)
     if total == 0 {
         v.stack("empty-drills", at(16.0, 54.0)) { mut v =>
             v.text_box("msg", "Missed tactics and blunders from games against Rook collect here for spaced practice.",
-                .Fixed { pt: 288.0 }, .Hug, text_style(mut v, 13.0, ui.FACE_MEDIUM, 0xB6BDC5))
+                .Fixed { pt: (panel_w - 32.0).to_f32() }, .Hug, text_style(mut v, 13.0, ui.FACE_MEDIUM, 0xB6BDC5))
         }
         return
     }
@@ -150,21 +161,29 @@ priv fn drill_rows(mut v: ui.View<Msg>, b: Board, start: u64, count: u64) {
     let motifs = drill_top_motifs(b.drills, 2)
     let cta_y: f64 = 58.0
     if !motifs.is_empty() {
+        let motif_font = ui.Font.sized(11.0, ui.FACE_MEDIUM)
         let pattern_line = "Top: ${motifs[0].0} (${motifs[0].1})"
-        if motifs.len() > 1 { pattern_line.push("  ·  ${motifs[1].0} (${motifs[1].1})") }
+        if motifs.len() > 1 {
+            let two = "$pattern_line · ${motifs[1].0} (${motifs[1].1})"
+            if v.measure_text(two, motif_font).to_f64() <= panel_w - 32.0 { pattern_line = move two }
+        }
         label(mut v, "drill-motifs", 16.0, 54.0, pattern_line, text_style(mut v, 11.0, ui.FACE_MEDIUM, ACCENT))
         cta_y = 74.0
     }
     let cta_label = if due > 0 { "Practice $due due" } else { "Practice all ($total)" }
-    study_button(mut v, "practice-all", 12.0, cta_y, 296.0, cta_label, .PracticeDrills, 0, true, cta_label)
+    study_button(mut v, "practice-all", 12.0, cta_y, panel_w - 24.0, cta_label, .PracticeDrills, 0, true, cta_label)
     let list_y = cta_y + 40.0
+    let row_w = panel_w - 58.0
+    let row_text_w = row_w - 70.0
     for i in start..std.num.min(total, start + count) {
         let d = b.drills[i]
         let selected = b.study_focus(i)
         let status = d.status_label(b.clock_sec)
         let status_color: u32 = if d.is_due(b.clock_sec) { ACCENT } else if d.mastered() { 0x8CD8A0 } else { 0xB6BDC5 }
         let played = d.played_san()
-        let sub = if !played.is_empty() { "Played $played  ·  $status" } else { status.clone() }
+        let sub = if !played.is_empty() { "Played $played · $status" } else { status.clone() }
+        let motif_size: f32 = if v.measure_text(d.motif, ui.Font.sized(13.0, ui.FACE_SEMIBOLD)).to_f64() > row_text_w { 11.5 } else { 13.0 }
+        let sub_size: f32 = if v.measure_text(sub, ui.Font.sized(11.0, ui.FACE_MEDIUM)).to_f64() > row_text_w { 10.0 } else { 11.0 }
         v.stack("drill$i", at(12.0, list_y + (i - start).to_f64() * 68.0)) { mut v =>
             let style = v.style(ui.Style {
                 bg: .Some(ui.Color.from_rgb(if selected > 0 { 0x393E44 } else { 0x303438 }, 1.0)),
@@ -172,25 +191,26 @@ priv fn drill_rows(mut v: ui.View<Msg>, b: Board, start: u64, count: u64) {
                 border: if selected > 0 { .Some(ui.Color.from_rgb(ACCENT, 1.0)) } else { .None },
                 border_w: if selected > 0 { 1.0 } else { 0.0 }
             })
-            v.button_box("open", "", .Fixed { pt: 262.0 }, .Fixed { pt: 62.0 }, style, .Tool { tool: .StartDrill { id: d.id } })
+            v.button_box("open", "", .Fixed { pt: row_w.to_f32() }, .Fixed { pt: 62.0 }, style, .Tool { tool: .StartDrill { id: d.id } })
             v.describe_label("Practice ${d.motif}, $sub")
             if selected > 0 { v.request_a11y_focus(selected) }
             if d.position() is .Some(pos) {
                 drill_miniature(mut v, b.images, b.display.set, pos.layout, 7.0, 7.0)
             }
-            label(mut v, "motif", 64.0, 11.0, d.motif, text_style(mut v, 13.0, ui.FACE_SEMIBOLD, LABEL))
-            label(mut v, "meta", 64.0, 34.0, sub, text_style(mut v, 11.5, ui.FACE_MEDIUM, status_color))
-            study_button(mut v, "del", 266.0, 15.0, 30.0, "×", .RemoveDrill { id: d.id }, 0, false, "Remove ${d.motif} drill")
+            label(mut v, "motif", 64.0, 11.0, d.motif, text_style(mut v, motif_size, ui.FACE_SEMIBOLD, LABEL))
+            label(mut v, "meta", 64.0, 34.0, sub, text_style(mut v, sub_size, ui.FACE_MEDIUM, status_color))
+            study_button(mut v, "del", row_w + 4.0, 15.0, 30.0, "×", .RemoveDrill { id: d.id }, 0, false, "Remove ${d.motif} drill")
         }
     }
 }
 
-priv fn shortcut_rows(mut v: ui.View<Msg>) {
+priv fn shortcut_rows(mut v: ui.View<Msg>, panel_w: f64 = 320.0) {
     let mod_key = if std.os.target() is .MacOs { "⌘" } else { "Ctrl+" }
+    let compact = panel_w < 306.0
     let rows: [(str, str); 12] = [
         ("Right-click", "Mark square or arrow"),
-        ("Shift / Alt / Ctrl", "Coral / Sage / Sky mark"),
-        ("Click on Rook’s turn", "Queue premove"),
+        ("Shift / Alt / Ctrl", if compact { "Coral / Sage / Sky" } else { "Coral / Sage / Sky mark" }),
+        (if compact { "On Rook’s turn" } else { "Click on Rook’s turn" }, "Queue premove"),
         ("Scroll on board", "Step review moves"),
         ("← / →  ·  ↑ / ↓", "Step · Start / End"),
         ("H  ·  A", "Hint · Explore"),
@@ -199,26 +219,90 @@ priv fn shortcut_rows(mut v: ui.View<Msg>) {
         ("P  ·  M", "Play options · More"),
         ("R  ·  G", "Moves · Games"),
         ("${mod_key},  ·  ${mod_key}N", "Settings · New game"),
-        ("Esc  ·  ?", "Clear / Close · Shortcuts"),
+        ("Esc  ·  ?", if compact { "Close · Shortcuts" } else { "Clear / Close · Shortcuts" }),
     ]
     let rule = study_rule(mut v)
-    let key_style = text_style(mut v, 11.5, ui.FACE_MONO, ACCENT)
-    let desc_style = text_style(mut v, 12.0, ui.FACE_MEDIUM, LABEL)
+    let key_style = text_style(mut v, if compact { 10.5 } else { 11.5 }, ui.FACE_MONO, ACCENT)
+    let desc_style = text_style(mut v, if compact { 11.0 } else { 12.0 }, ui.FACE_MEDIUM, LABEL)
+    let desc_x = if compact { 142.0 } else { 156.0 }
     for i in 0..rows.len() {
         let y = 50.0 + i.to_f64() * 23.0
-        if i > 0 { block(mut v, "srule$i", 16.0, y - 3.0, 288.0, 1.0, rule) }
+        if i > 0 { block(mut v, "srule$i", 16.0, y - 3.0, panel_w - 32.0, 1.0, rule) }
         label(mut v, "skey$i", 16.0, y + 3.0, rows[i].0, key_style)
-        label(mut v, "sdesc$i", 156.0, y + 3.0, rows[i].1, desc_style)
+        label(mut v, "sdesc$i", desc_x, y + 3.0, rows[i].1, desc_style)
     }
 }
 
-fn study_panel(mut v: ui.View<Msg>, b: Board, grid: Grid) {
+priv fn palette_badge(tool: Tool, active_theme: bool) -> str {
+    let mod_key = if std.os.target() is .MacOs { "⌘" } else { "Ctrl+" }
+    match tool {
+        .PracticeDrills => "Enter"
+        .Drills => "D"
+        .Threat => "T"
+        .Hint => "H"
+        .Analyze => "A"
+        .Options => "P"
+        .Flip => "F"
+        .SetTheme { .. } => if active_theme { "✓" } else { "" }
+        .ImportPgn => "${mod_key}O"
+        .ExportPgn => "${mod_key}S"
+        .CopyFen => "${mod_key}C"
+        .PasteFen => "${mod_key}V"
+        .Shortcuts => "?"
+        _ => ""
+    }
+}
+
+priv fn palette_rows(mut v: ui.View<Msg>, b: Board, start: u64, page: u64, panel_w: f64) {
+    let tools = b.palette_tools()
+    let row_w = panel_w - 24.0
+    let (_, due, _) = if b.drills.is_empty() { (0u64, 0u64, 0u64) } else { drill_counts(b.drills, b.clock_sec) }
+    for i in start..std.num.min(tools.len(), start + page) {
+        let tool = tools[i]
+        let focused = b.study_focus(i)
+        let active_theme = tool is .SetTheme { set } && set == b.display.set
+        let is_warmup = tool == .PracticeDrills
+        let label_text = if is_warmup {
+            if due == 1 { "Warm up due drill (1)" } else { "Warm up due drills ($due)" }
+        } else { tool.caption() }
+        let badge = palette_badge(tool, active_theme)
+        let y = 46.0 + (i - start).to_f64() * 30.0
+        v.stack("pal$i", at(12.0, y)) { mut v =>
+            let style = v.style(ui.Style {
+                bg: .Some(ui.Color.from_rgb(if focused > 0 { 0x393E44 } else if is_warmup { 0x2F2923 } else { 0x25282B }, 1.0)),
+                hover_bg: .Some(ui.Color.from_rgb(0x41464B, 1.0)),
+                radius: 6.0,
+                border: if focused > 0 { .Some(ui.Color.from_rgb(ACCENT, 1.0)) } else { .None },
+                border_w: if focused > 0 { 1.0 } else { 0.0 }
+            })
+            v.button_box("run", "", .Fixed { pt: row_w.to_f32() }, .Fixed { pt: 28.0 }, style, .Tool { tool })
+            v.describe_label(if badge.is_empty() { label_text } else { "$label_text ($badge)" })
+            if focused > 0 { v.request_a11y_focus(focused) }
+            let fg: u32 = if is_warmup || active_theme { ACCENT } else { LABEL }
+            label(mut v, "name", 10.0, 5.0, label_text, text_style(mut v, 12.5, ui.FACE_MEDIUM, fg))
+            v.decorative()
+            if !badge.is_empty() {
+                let bf = ui.Font.sized(11.0, ui.FACE_MONO)
+                let bw = v.measure_text(badge, bf).to_f64().ceil()
+                label(mut v, "key", row_w - bw - 10.0, 6.0, badge,
+                    text_style(mut v, 11.0, ui.FACE_MONO, if active_theme { ACCENT } else { 0xBCBFB9 }))
+                v.decorative()
+            }
+        }
+    }
+}
+
+fn study_panel(mut v: ui.View<Msg>, b: Board, studio: StudioLayout) {
+    let docked = studio.active
+    let panel_w: f64 = if docked { studio.folio_w } else { 320.0 }
+    let grid = studio.grid
     let title = match b.shelf {
         .Moves => "Scoresheet"
         .Tools => "Board tools"
         .History => if b.partial_history { "Some games unreadable" } else { "Recent games" }
-        .Drills => if b.partial_drills { "Notebook (some unreadable)" } else { "Mistake notebook" }
+        .Drills => if b.partial_drills { if panel_w < 310.0 { "Notebook (partial)" } else { "Notebook (some unreadable)" } } else { "Mistake notebook" }
         .Shortcuts => "Shortcuts"
+        .Palette => "Commands"
         .Closed => return
     }
     let eco: Option<OpeningInfo> = if b.shelf == .Moves { b.line().position.opening_info() } else { .None }
@@ -232,61 +316,602 @@ fn study_panel(mut v: ui.View<Msg>, b: Board, grid: Grid) {
             let rows = std.num.min(6, (p.ply + p.sheet_indent() + 1) / 2)
             (if rows == 0 { 140.0 } else { 102.0 + rows.to_f64() * 37.0 }) + eco_h
         }
+        .Palette => 56.0 + std.num.min(8, b.palette_tools().len()).to_f64() * 30.0
         .Shortcuts => 332.0
         .Closed => return
     }
-    let x = grid.x + (grid.side - 320.0) * 0.5
-    let y = grid.y + grid.side - height - 10.0
+    let x = if docked { studio.folio_x } else { grid.x + (grid.side - panel_w) * 0.5 }
+    let y = if docked { studio.folio_y } else { grid.y + grid.side - height - 10.0 }
     v.stack("study", at(x, y)) { mut v =>
-        block(mut v, "background", 0.0, 0.0, 320.0, height, panel_style(mut v))
+        if !docked {
+            block(mut v, "background", 0.0, 0.0, panel_w, height, panel_style(mut v))
+        } else {
+            let head_bg = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(LABEL, 0.028)), radius: 11.0 })
+            block(mut v, "wing-head", 1.0, 1.0, panel_w - 2.0, 44.0 + eco_h, head_bg)
+            if !(b.shelf == .Drills && !b.drills.is_empty()) {
+                block(mut v, "wing-rule", 14.0, 45.0 + eco_h, panel_w - 28.0, 1.0,
+                    v.style(ui.Style { bg: .Some(ui.Color.from_rgb(LABEL, 0.07)) }))
+            }
+        }
         label(mut v, "heading", 16.0, if eco.is_some() { 11.0 } else { 14.0 }, title, text_style(mut v, 15.0, ui.FACE_SEMIBOLD, LABEL))
         if eco is .Some(info) {
             let eco_font = ui.Font.sized(11.0, ui.FACE_MEDIUM)
-            let eco_text = fit_eco_line(mut v, info, eco_font, 288.0)
+            let eco_text = fit_eco_line(mut v, info, eco_font, panel_w - 32.0)
             label(mut v, "opening", 16.0, 32.0, eco_text, text_style(mut v, 11.0, ui.FACE_MEDIUM, 0xBCBFB9))
         }
-        study_button(mut v, "close", 276.0, 9.0, 32.0, "×", .Dismiss, 0, false, "Close")
+        study_button(mut v, "close", panel_w - 44.0, 9.0, 32.0, "×", .Dismiss, 0, false, "Close")
         let moves = b.shelf == .Moves
-        let page: u64 = if moves { 12 } else { 3 }
+        let page: u64 = if moves { 12 } else if b.shelf == .Palette { 8 } else { 3 }
         let offset: u64 = if moves { 1 } else { 0 }
         let indent = if moves { b.line().position.sheet_indent() } else { 0u64 }
         let start = (b.tool_cursor + indent).saturating_sub(offset) / page * page
-        if moves || b.shelf == .History || b.shelf == .Drills {
+        let has_next = start + page + offset - indent < b.study_count()
+        if moves || b.shelf == .History || b.shelf == .Drills || b.shelf == .Palette {
             if start > 0 {
-                study_button(mut v, "previous", 198.0, 9.0, 32.0, "←",
+                study_button(mut v, "previous", panel_w - 122.0, 9.0, 32.0, "←",
                     .Focus { index: start + offset - indent - 1 }, 0, false, "Previous page")
             }
-            if start + page + offset - indent < b.study_count() {
-                study_button(mut v, "next", 236.0, 9.0, 32.0, "→",
+            if has_next {
+                study_button(mut v, "next", panel_w - 84.0, 9.0, 32.0, "→",
                     .Focus { index: start + page + offset - indent }, 0, false, "Next page")
             }
         }
-        if b.shelf == .History && !b.drills.is_empty() && start == 0 {
+        if b.shelf == .History && !b.partial_history && !b.drills.is_empty() && start == 0 {
             let (_, due, _) = drill_counts(b.drills, b.clock_sec)
             let lbl = if due > 0 { "Drills ($due)" } else { "Drills" }
-            study_button(mut v, "open-drills", 132.0, 9.0, 98.0, lbl, .Drills, 0, due > 0, "Open mistake notebook")
+            let right_edge = if has_next { panel_w - 90.0 } else { panel_w - 50.0 }
+            let head_end = 16.0 + v.measure_text(title, ui.Font.sized(15.0, ui.FACE_SEMIBOLD)).to_f64().ceil() + 8.0
+            let dw: f64 = if panel_w < 304.0 { 74.0 } else { 90.0 }
+            if right_edge - dw >= head_end {
+                study_button(mut v, "open-drills", right_edge - dw, 9.0, dw, lbl, .Drills, 0, due > 0, "Open mistake notebook")
+            }
         }
         match b.shelf {
-            .Moves => move_rows(mut v, b, start, 52.0 + eco_h)
-            .History => history_rows(mut v, b, b.images, start, 3)
-            .Drills => drill_rows(mut v, b, start, 3)
+            .Moves => move_rows(mut v, b, start, 52.0 + eco_h, panel_w)
+            .History => history_rows(mut v, b, b.images, start, 3, panel_w)
+            .Drills => drill_rows(mut v, b, start, 3, panel_w)
+            .Palette => palette_rows(mut v, b, start, page, panel_w)
             .Tools => {
+                let col_w = (panel_w - 32.0) / 2.0
                 for i in 0..8 {
                     let tool = STUDY_TOOLS[i]
-                    study_button(mut v, "tool$i", 12.0 + (i % 2).to_f64() * 152.0, 54.0 + (i / 2).to_f64() * 41.0,
-                        144.0, tool.caption(), tool, b.study_focus(i))
+                    study_button(mut v, "tool$i", 12.0 + (i % 2).to_f64() * (col_w + 8.0), 54.0 + (i / 2).to_f64() * 41.0,
+                        col_w, tool.caption(), tool, b.study_focus(i))
                 }
                 let (_, due, _) = drill_counts(b.drills, b.clock_sec)
                 let drill_cap = if due > 0 { "Mistake notebook  ·  $due due" } else { "Mistake notebook  (D)" }
-                study_button(mut v, "tool8", 12.0, 218.0, 296.0, drill_cap,
+                study_button(mut v, "tool8", 12.0, 218.0, panel_w - 24.0, drill_cap,
                     .Drills, b.study_focus(8), due > 0, "Mistake notebook")
-                study_button(mut v, "tool9", 12.0, 259.0, 296.0, "Keyboard shortcuts  (?)",
+                study_button(mut v, "tool9", 12.0, 259.0, panel_w - 24.0, "Keyboard shortcuts  (?)",
                     .Shortcuts, b.study_focus(9), false, "Keyboard shortcuts")
-                study_button(mut v, "tool10", 166.0, 9.0, 102.0, "Show threat",
-                    .Threat, b.study_focus(10))
+                let threat_w: f64 = if panel_w < 305.0 { 72.0 } else { 102.0 }
+                let threat_cap = if panel_w < 305.0 { "Threat" } else { "Show threat" }
+                study_button(mut v, "tool10", panel_w - 52.0 - threat_w, 9.0, threat_w, threat_cap,
+                    .Threat, b.study_focus(10), false, "Show threat")
             }
-            .Shortcuts => shortcut_rows(mut v)
+            .Shortcuts => shortcut_rows(mut v, panel_w)
             .Closed => {}
         }
+    }
+}
+
+priv fn folio_surface(set: ChessSet) -> u32 {
+    match set {
+        .Graphite => 0x1D201F
+        .Prism => 0x1C1335
+        .Atelier => 0x2E1F18
+    }
+}
+
+// Map a horizontal pointer ratio [0.0, 1.0] across the advantage terrain plot to a ply in 0..=end.
+fn terrain_ply_from_ratio(ratio: f64, end: u64) -> u64 {
+    if end == 0 || !std.f64.is_finite(ratio) { return 0 }
+    let clamped = ratio.clamp(0.0, 1.0)
+    std.num.min((clamped * end.to_f64()).round().to_u64(), end)
+}
+
+// Look up the key-moment kind for a 1-based scoresheet ply (`i + 1`),
+// matching `Advice.ply` (0-based index into `scoresheet`) against `ply - 1`.
+fn scoresheet_moment_kind(moments: [Advice], ply: u64) -> Option<MomentKind> {
+    if ply == 0 { return .None }
+    for m in moments {
+        if m.ply + 1 == ply && m.kind != .Hint {
+            return .Some(m.kind)
+        }
+    }
+    .None
+}
+
+priv fn folio_story_card(mut v: ui.View<Msg>, b: Board, x: f64, y: f64, w: f64) -> f64 {
+    let p = b.source().position
+    let h: f64 = 78.0
+    let card_style = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(LABEL, 0.04)),
+        border: .Some(ui.Color.from_rgb(LABEL, 0.07)),
+        border_w: 1.0,
+        radius: 8.0
+    })
+    let status_txt = p.status()
+    let count = (p.ply + 1) / 2
+    let count_txt = if count == 1 { "1 move" } else { "$count moves" }
+    let count_w = v.measure_text(count_txt, ui.Font.sized(11.0, ui.FACE_MONO)).to_f64().ceil()
+    let max_badge_w = (w - count_w - 28.0).max(80.0)
+    let badge_size: f32 = if v.measure_text(status_txt, ui.Font.sized(11.5, ui.FACE_SEMIBOLD)).to_f64().ceil() + 14.0 <= max_badge_w {
+        11.5
+    } else if v.measure_text(status_txt, ui.Font.sized(10.5, ui.FACE_SEMIBOLD)).to_f64().ceil() + 14.0 <= max_badge_w {
+        10.5
+    } else { 9.5 }
+    let badge_color: u32 = if p.outcome is .Won { .. } { ACCENT } else { 0x8ECAE6 }
+    let badge_w = (v.measure_text(status_txt, ui.Font.sized(badge_size, ui.FACE_SEMIBOLD)).to_f64().ceil() + 14.0).min(max_badge_w)
+    let badge_style = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(badge_color, 0.16)),
+        border: .Some(ui.Color.from_rgb(badge_color, 0.30)),
+        border_w: 1.0,
+        radius: 5.0
+    })
+    let card_inner = w - 20.0
+    let has_explore = b.story_count() > 0 || b.insight.is_some()
+    let btn_font_sz: f32 = if has_explore && card_inner < 252.0 { 12.0 } else { 13.0 }
+    let sec_style = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(LABEL, 0.06)),
+        hover_bg: .Some(ui.Color.from_rgb(LABEL, 0.12)),
+        color: .Some(ui.Color.from_rgb(LABEL, 1.0)),
+        radius: 5.0,
+        font: ui.Font.aligned(btn_font_sz, ui.FACE_MEDIUM, .Center)
+    })
+    let pri_style = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(ACCENT, 1.0)),
+        hover_bg: .Some(ui.Color.from_rgb(0xFFC999, 1.0)),
+        color: .Some(ui.Color.from_rgb(INK, 1.0)),
+        radius: 5.0,
+        font: ui.Font.aligned(btn_font_sz, ui.FACE_MEDIUM, .Center)
+    })
+    let badge_text_w = (badge_w - 14.0).max(40.0)
+    let badge_txt = fit_text_line(mut v, status_txt, ui.Font.sized(badge_size, ui.FACE_SEMIBOLD), badge_text_w)
+    let shown_status = if badge_txt.is_empty() { status_txt } else { badge_txt }
+    v.stack("folio-story", at(x, y)) { mut v =>
+        block(mut v, "card", 0.0, 0.0, w, h, card_style)
+        block(mut v, "sheen", 8.0, 1.0, w - 16.0, 1.0, v.style(ui.Style { bg: .Some(ui.Color.from_rgb(LABEL, 0.05)) }))
+        v.stack("badge", at(10.0, 8.0)) { mut v =>
+            block(mut v, "bg", 0.0, 0.0, badge_w, 22.0, badge_style)
+            label(mut v, "txt", 7.0, 3.5, shown_status, text_style(mut v, badge_size, ui.FACE_SEMIBOLD, badge_color), true)
+        }
+        label(mut v, "moves", w - 10.0 - count_w, 12.0, count_txt, text_style(mut v, 11.0, ui.FACE_MONO, 0xBCBFB9))
+        if has_explore {
+            let bw = ((card_inner - 12.0) / 3.0).floor()
+            let rem_w = card_inner - 2.0 * (bw + 6.0)
+            v.stack("explore", at(10.0, 38.0)) { mut v =>
+                v.button_box("action", "Explore", .Fixed { pt: bw.to_f32() }, .Fixed { pt: 32.0 }, sec_style, .Tool { tool: .Analyze })
+                v.describe_label("Explore key moments")
+            }
+            v.stack("new-game", at(10.0 + bw + 6.0, 38.0)) { mut v =>
+                v.button_box("action", "New game", .Fixed { pt: bw.to_f32() }, .Fixed { pt: 32.0 }, sec_style, .Choose { command: .New })
+                v.describe_label("New game")
+            }
+            v.stack("rematch", at(10.0 + 2.0 * (bw + 6.0), 38.0)) { mut v =>
+                v.button_box("action", "Rematch", .Fixed { pt: rem_w.to_f32() }, .Fixed { pt: 32.0 }, pri_style, .Tool { tool: .Rematch })
+                v.describe_label("Rematch")
+            }
+        } else {
+            let bw = ((card_inner - 6.0) / 2.0).floor()
+            let rem_w = card_inner - bw - 6.0
+            v.stack("new-game", at(10.0, 38.0)) { mut v =>
+                v.button_box("action", "New game", .Fixed { pt: bw.to_f32() }, .Fixed { pt: 32.0 }, sec_style, .Choose { command: .New })
+                v.describe_label("New game")
+            }
+            v.stack("rematch", at(10.0 + bw + 6.0, 38.0)) { mut v =>
+                v.button_box("action", "Rematch", .Fixed { pt: rem_w.to_f32() }, .Fixed { pt: 32.0 }, pri_style, .Tool { tool: .Rematch })
+                v.describe_label("Rematch")
+            }
+        }
+    }
+    h
+}
+
+priv fn folio_terrain_card(mut v: ui.View<Msg>, b: Board, x: f64, y: f64, w: f64) -> f64 {
+    let p = b.line().position
+    let end = p.ply
+    let cur_ply = std.num.min(b.game.position.ply, end)
+    let main_line = b.variation.is_none()
+    let has_series = main_line && b.review_pass is .Some(rp) && rp.win_series().len() >= 2 && end > 0
+    let moments = if main_line { b.story_moments() } else { [] }
+    let has_moments = main_line && !moments.is_empty() && end > 0
+    let arc = if main_line { b.review_arc() } else { "" }
+    let inner = w - 20.0
+    let arc_font = ui.Font.sized(11.0, ui.FACE_MEDIUM)
+    let arc_lines_h: f64 = if arc.is_empty() { 0.0 } else {
+        let lines = (v.measure_text(arc, arc_font).to_f64() / (inner * 0.86)).ceil().clamp(1.0, 5.0)
+        lines * 15.0 + 4.0
+    }
+    let scanning = main_line && b.review_pass is .Some(rp) && !rp.is_finished()
+    let top_h: f64 = if main_line { 36.0 } else { 40.0 }
+    let h: f64 = top_h + (if has_series { 44.0 } else { 0.0 }) +
+        (if has_moments { 22.0 } else { 0.0 }) +
+        (if !arc.is_empty() { arc_lines_h + 6.0 } else if scanning { 20.0 } else { 0.0 })
+    let card_style = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(LABEL, 0.035)),
+        border: .Some(ui.Color.from_rgb(LABEL, 0.07)),
+        border_w: 1.0,
+        radius: 8.0
+    })
+    v.stack("folio-terrain", at(x, y)) { mut v =>
+        block(mut v, "card", 0.0, 0.0, w, h, card_style)
+        block(mut v, "sheen", 8.0, 1.0, w - 16.0, 1.0, v.style(ui.Style { bg: .Some(ui.Color.from_rgb(LABEL, 0.05)) }))
+        if b.variation.is_some() {
+            let badge_bg = v.style(ui.Style {
+                bg: .Some(ui.Color.from_rgb(ACCENT, 0.16)),
+                radius: 5.0
+            })
+            v.stack("var-badge", at(10.0, 6.0)) { mut v =>
+                block(mut v, "bg", 0.0, 0.0, 74.0, 22.0, badge_bg)
+                label(mut v, "txt", 8.0, 3.0, "Variation", text_style(mut v, 11.5, ui.FACE_SEMIBOLD, ACCENT))
+            }
+            study_button(mut v, "main-line", w - 92.0, 3.0, 82.0, "Main line", .MainLine, 0, true, "Return to main line")
+        } else {
+            label(mut v, "heading", 10.0, 8.0, "Advantage terrain", text_style(mut v, 12.0, ui.FACE_SEMIBOLD, LABEL))
+            if has_moments {
+                study_button(mut v, "explore", w - 78.0, 3.0, 68.0, "Explore", .Analyze, 0, false, "Explore key moments")
+            }
+        }
+        let cy: f64 = top_h
+        if has_series {
+            if b.review_pass is .Some(rp) {
+                let series = rp.win_series()
+                let tw = inner.to_f32()
+                let th: f32 = 38.0
+                let mid: f32 = 19.0
+                let ef = end.to_f32()
+                let samples = std.num.min(series.len(), 56)
+                let cur_x = ((cur_ply.to_f32() / ef) * tw).clamp(2.5, tw - 2.5)
+                let cur_idx = std.num.min(cur_ply, series.len() - 1)
+                let cur_y = ((100.0 - series[cur_idx].to_f32()) / 100.0 * th).clamp(3.0, th - 3.0)
+                let hit_style = v.style(ui.Style {
+                    bg: .Some(ui.Color.clear()),
+                    hover_bg: .Some(ui.Color.from_rgb(LABEL, 0.03)),
+                    radius: 4.0
+                })
+                v.stack("terrain-plot", at(10.0, cy)) { mut v =>
+                    v.button_box("scrub", "", .Fixed { pt: tw }, .Fixed { pt: th }, hit_style,
+                        .Tool { tool: .Seek { ply: cur_ply } })
+                    v.describe_label("Advantage terrain, ply $cur_ply of $end")
+                    v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+                        if ev.kind is .Cancel { return .None }
+                        let target = terrain_ply_from_ratio(ev.ratio_x().to_f64(), end)
+                        if target == cur_ply { .None } else { .Some(.Tool { tool: .Seek { ply: target } }) }
+                    })
+                    v.canvas_static("graph", ui.Size.new(tw, th)) { mut ctx =>
+                        let base_style = ui.canvas.StrokeStyle {
+                            width: 1.0,
+                            ink: ui.Color.from_rgb(LABEL, 0.18),
+                            dash_period: 5.0,
+                            dash_duty: 0.55
+                        }
+                        ctx.line(ui.canvas.Pt.new(0.0, mid), ui.canvas.Pt.new(tw, mid), base_style)
+                        let white_ink = ui.Color.from_rgb(0xE3DFD2, 0.30)
+                        let black_ink = ui.Color.from_rgb(0xFFB577, 0.25)
+                        let line_style = ui.canvas.StrokeStyle { width: 1.75, ink: ui.Color.from_rgb(LABEL, 0.85), caps: ui.CAP_ROUND }
+                        let prev = ui.canvas.Pt.new(0.0, ((100.0 - series[0].to_f32()) / 100.0 * th).clamp(2.0, th - 2.0))
+                        for s_i in 1..samples {
+                            let idx = if samples == series.len() { s_i } else { s_i * (series.len() - 1) / (samples - 1) }
+                            let ix = std.num.min(idx, end).to_f32()
+                            let x_i = (ix / ef) * tw
+                            let y_i = ((100.0 - series[idx].to_f32()) / 100.0 * th).clamp(2.0, th - 2.0)
+                            let cur = ui.canvas.Pt.new(x_i, y_i)
+                            let y0 = prev.y
+                            let y1 = cur.y
+                            if (y0 < mid && y1 > mid) || (y0 > mid && y1 < mid) {
+                                let frac = (mid - y0) / (y1 - y0)
+                                let xc = prev.x + (cur.x - prev.x) * frac
+                                let cross = ui.canvas.Pt.new(xc, mid)
+                                ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), prev, cross, if y0 < mid { white_ink } else { black_ink }, 0)
+                                ctx.tri_solid(cross, cur, ui.canvas.Pt.new(cur.x, mid), if y1 < mid { white_ink } else { black_ink }, 0)
+                            } else if y0 < mid || y1 < mid {
+                                ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), prev, cur, white_ink, 0)
+                                ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), cur, ui.canvas.Pt.new(cur.x, mid), white_ink, 0)
+                            } else if y0 > mid || y1 > mid {
+                                ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), prev, cur, black_ink, 0)
+                                ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), cur, ui.canvas.Pt.new(cur.x, mid), black_ink, 0)
+                            }
+                            ctx.line(prev, cur, line_style)
+                            prev = cur
+                        }
+                        let cur_style = ui.canvas.StrokeStyle { width: 1.25, ink: ui.Color.from_rgb(ACCENT, 0.78), caps: ui.CAP_ROUND }
+                        ctx.line(ui.canvas.Pt.new(cur_x, 2.0), ui.canvas.Pt.new(cur_x, th - 2.0), cur_style)
+                    }
+                    v.decorative()
+                    let halo_style = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(ACCENT, 0.24)), corners: .Circle })
+                    let dot_style = v.style(ui.Style {
+                        bg: .Some(ui.Color.from_rgb(ACCENT, 1.0)),
+                        border: .Some(ui.Color.from_rgb(INK, 0.95)),
+                        border_w: 1.25,
+                        corners: .Circle
+                    })
+                    v.stack("playhead", at((cur_x - 5.0).to_f64(), (cur_y - 5.0).to_f64())) { mut v =>
+                        v.rect("glow", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 10.0 }, style: halo_style })
+                        v.decorative()
+                        v.stack("core", at(2.0, 2.0)) { mut v =>
+                            v.rect("dot", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: dot_style })
+                            v.decorative()
+                        }
+                        v.decorative()
+                    }
+                    v.decorative()
+                }
+            }
+            cy += 44.0
+        }
+        if has_moments {
+            let rail_w = (inner - 18.0).max(1.0)
+            v.stack("pin-rail", at(10.0, cy)) { mut v =>
+                block(mut v, "line", 9.0, 9.0, rail_w, 1.0, v.style(ui.Style { bg: .Some(ui.Color.from_rgb(LABEL, 0.16)) }))
+                for idx in 0..moments.len() {
+                    let px = (std.num.min(moments[idx].ply, end).to_f64() / end.to_f64()) * rail_w
+                    let solved = idx < 4 && b.story_solved[idx]
+                    let active = moments[idx].ply == cur_ply
+                    let kind = moments[idx].kind
+                    let clear_hit = v.style(ui.Style {
+                        bg: .Some(ui.Color.clear()),
+                        hover_bg: .Some(ui.Color.from_rgb(LABEL, 0.14)),
+                        corners: .Circle
+                    })
+                    v.stack("fpin$idx", at(px, 0.0)) { mut v =>
+                        v.button_box("jump", "", .Fixed { pt: 18.0 }, .Fixed { pt: 18.0 }, clear_hit,
+                            .Tool { tool: .JumpMoment { index: idx } })
+                        v.describe_label("Key moment ${idx + 1}: ${moments[idx].title}")
+                        let pip_c: u32 = if solved { LABEL } else if kind == .ResourcefulSave { 0x8ECAE6 } else { ACCENT }
+                        let pip_s: f64 = if active { 10.0 } else { 8.0 }
+                        let off = (18.0 - pip_s) * 0.5
+                        let pip_style = v.style(ui.Style {
+                            bg: .Some(ui.Color.from_rgb(if kind == .MissedChance && !solved { INK } else { pip_c }, 0.96)),
+                            border: .Some(ui.Color.from_rgb(if kind == .MissedChance && !solved { ACCENT } else { INK }, 0.95)),
+                            border_w: if kind == .MissedChance && !solved { 2.0 } else { 1.25 },
+                            corners: .Circle
+                        })
+                        block(mut v, "dot", off, off, pip_s, pip_s, pip_style)
+                        v.decorative()
+                    }
+                }
+            }
+            cy += 22.0
+        }
+        if !arc.is_empty() {
+            v.stack("arc-box", at(10.0, cy)) { mut v =>
+                v.text_box("summary", arc, .Fixed { pt: inner.to_f32() }, .Hug,
+                    text_style(mut v, 11.0, ui.FACE_MEDIUM, 0xBCBFB9))
+            }
+        } else if scanning {
+            label(mut v, "scanning", 10.0, cy, "Analyzing key moments…", text_style(mut v, 11.0, ui.FACE_MEDIUM, 0xBCBFB9))
+        }
+    }
+    h
+}
+
+fn editorial_folio(mut v: ui.View<Msg>, b: Board, studio: StudioLayout) {
+    if !studio.active { return }
+    let set = b.preview().set
+    let folio_style = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(folio_surface(set), 1.0)),
+        border: .Some(ui.Color.from_rgb(LABEL, 0.07)),
+        border_w: 1.0,
+        radius: 12.0,
+        shadow_blur: 18.0,
+        shadow_dy: 4.0,
+        shadow_alpha: 0.35
+    })
+    block(mut v, "folio-frame", studio.folio_x, studio.folio_y, studio.folio_w, studio.folio_h, folio_style)
+    block(mut v, "folio-sheen", studio.folio_x + 12.0, studio.folio_y + 1.0, studio.folio_w - 24.0, 1.0,
+        v.style(ui.Style { bg: .Some(ui.Color.from_rgb(LABEL, 0.06)) }))
+    let detached_overlay = (b.editor is .Some(ed) && ed.detached) || (b.shelf == .History && b.history_window)
+    let occupied_by_editor = b.editor is .Some(ed) && !ed.detached
+    let occupied_by_shelf = b.shelf != .Closed && !(b.shelf == .History && b.history_window)
+    let occupied_by_panel = !detached_overlay && b.game.panel != .Closed && !(b.game.panel is .Promotion { .. })
+    if occupied_by_editor || occupied_by_shelf || occupied_by_panel { return }
+
+    let pad = 14.0
+    let w = studio.folio_w
+    let h = studio.folio_h
+    let inner_w = w - 2.0 * pad
+    let line_pos = b.line().position
+    let eco = line_pos.opening_info()
+    let head_font = ui.Font.sized(14.5, ui.FACE_SEMIBOLD)
+    let sub_font = ui.Font.sized(11.5, ui.FACE_MEDIUM)
+    let title = if eco is .Some(info) {
+        fit_eco_line(mut v, info, head_font, inner_w)
+    } else if b.game.mode == .Computer {
+        "Rook · ${b.game.level.label()} · ${b.game.style.label()}"
+    } else {
+        "Two players"
+    }
+    let subtitle = if eco.is_some() {
+        if b.game.mode == .Computer {
+            "Rook · ${b.game.level.label()} · ${b.game.style.label()}"
+        } else {
+            "Two players"
+        }
+    } else if b.game.mode == .Computer {
+        b.game.style.summary()
+    } else {
+        "Pass and play on one board."
+    }
+    let sub_wraps = v.measure_text(subtitle, sub_font).to_f64() > inner_w
+    v.stack("folio", at(studio.folio_x, studio.folio_y)) { mut v =>
+        let cy: f64 = 14.0
+        label(mut v, "header", pad, cy, title, text_style(mut v, 14.5, ui.FACE_SEMIBOLD, LABEL))
+        v.stack("sub-box", at(pad, cy + 20.0)) { mut v =>
+            v.text_box("sub", subtitle, .Fixed { pt: inner_w.to_f32() }, .Hug,
+                text_style(mut v, 11.5, ui.FACE_MEDIUM, 0xBCBFB9))
+        }
+        cy += 20.0 + (if sub_wraps { 32.0 } else { 18.0 }) + 8.0
+        if b.game.mode == .Computer && b.game.level == .Adaptive {
+            adaptive_calibration_band(mut v, "folio-adaptive", pad, cy, inner_w, b.display.adaptive, 4.0, true)
+            cy += 28.0
+        }
+        if b.source().position.outcome != .Playing && b.drill_session.is_none() && h - cy >= 220.0 {
+            let sh = folio_story_card(mut v, b, pad, cy, inner_w)
+            cy += sh + 10.0
+        }
+        let (_, due, _) = if b.drills.is_empty() { (0u64, 0u64, 0u64) } else { drill_counts(b.drills, b.clock_sec) }
+        if !b.drills.is_empty() && due > 0 && b.drill_session.is_none() && h - cy >= 180.0 {
+            let motifs = drill_top_motifs(b.drills, 1)
+            let warm_bg = v.style(ui.Style {
+                bg: .Some(ui.Color.from_rgb(LABEL, 0.045)),
+                border: .Some(ui.Color.from_rgb(ACCENT, 0.28)),
+                border_w: 1.0,
+                radius: 8.0
+            })
+            let ready_txt = if due == 1 { "1 moment ready" } else { "$due moments ready" }
+            let motif_txt = if !motifs.is_empty() { motifs[0].0.clone() } else { "Spaced practice" }
+            v.stack("folio-warmup", at(pad, cy)) { mut v =>
+                block(mut v, "card", 0.0, 0.0, inner_w, 54.0, warm_bg)
+                label(mut v, "count", 10.0, 8.0, ready_txt, text_style(mut v, 13.0, ui.FACE_SEMIBOLD, LABEL))
+                label(mut v, "motif", 10.0, 28.0, motif_txt, text_style(mut v, 11.0, ui.FACE_MEDIUM, ACCENT))
+                study_button(mut v, "warmup", inner_w - 84.0, 11.0, 74.0, "Warm up", .PracticeDrills, 0, true, "Warm up due moments")
+            }
+            cy += 62.0
+        }
+        if (b.variation.is_some() || (b.review_pass is .Some(_) && line_pos.ply > 0)) && h - cy >= 170.0 {
+            let th = folio_terrain_card(mut v, b, pad, cy, inner_w)
+            cy += th + 10.0
+        }
+        let footer_y = h - 28.0
+        let avail_h = footer_y - cy - 6.0
+        if avail_h >= 62.0 {
+            let rule = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(LABEL, 0.09)) })
+            block(mut v, "sheet-rule", pad, cy, inner_w, 1.0, rule)
+            label(mut v, "sheet-head", pad, cy + 7.0, "Scoresheet", text_style(mut v, 12.0, ui.FACE_SEMIBOLD, LABEL))
+            if line_pos.ply == 0 {
+                v.stack("sheet-empty", at(pad, cy + 28.0)) { mut v =>
+                    v.text_box("hint", "No moves yet — play e4 to begin.", .Fixed { pt: inner_w.to_f32() }, .Hug,
+                        text_style(mut v, 12.0, ui.FACE_MEDIUM, 0xBCBFB9))
+                }
+            } else {
+                let count_txt = if (line_pos.ply + 1) / 2 == 1 { "1 move" } else { "${(line_pos.ply + 1) / 2} moves" }
+                let count_w = v.measure_text(count_txt, ui.Font.sized(11.0, ui.FACE_MONO)).to_f64().ceil()
+                label(mut v, "sheet-count", pad + inner_w - count_w, cy + 8.0, count_txt, text_style(mut v, 11.0, ui.FACE_MONO, 0xBCBFB9))
+                let indent = line_pos.sheet_indent()
+                let total_slots = line_pos.ply + indent
+                let total_rows = (total_slots + 1) / 2
+                let cur_ply = std.num.min(b.game.position.ply, line_pos.ply)
+                let cur_slot = if cur_ply == 0 { 0 } else { cur_ply - 1 + indent }
+                let cur_row = cur_slot / 2
+                let row_h: f64 = 26.0
+                let max_rows = ((avail_h - 30.0) / row_h).floor().clamp(1.0, 14.0).to_u64()
+                let start_row: u64 = if total_rows <= max_rows { 0 } else {
+                    std.num.min(cur_row.saturating_sub(max_rows / 2), total_rows - max_rows)
+                }
+                let num_w: f64 = 30.0
+                let col_w = ((inner_w - num_w - 4.0) / 2.0).floor()
+                let row_rule = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(LABEL, 0.05)) })
+                let folio_moments: Vec<Advice> = if b.variation.is_none() && b.review_pass is .Some(rp) {
+                    rp.moments()
+                } else { [] }
+                for r in start_row..std.num.min(total_rows, start_row + max_rows) {
+                    let ry = cy + 28.0 + (r - start_row).to_f64() * row_h
+                    if r > start_row {
+                        block(mut v, "frule$r", pad, ry - 1.0, inner_w, 1.0, row_rule)
+                    }
+                    let first_slot = r * 2
+                    let first_i = if first_slot >= indent { first_slot - indent } else { 0 }
+                    if first_i < line_pos.scoresheet.len() {
+                        let num_txt = line_pos.scoresheet[first_i].split(" ")[0].replace("...", ".")
+                        label(mut v, "fnum$r", pad, ry + 5.0, num_txt, text_style(mut v, 11.5, ui.FACE_MONO, 0x8F948F))
+                    }
+                    for c_i in 0..2u64 {
+                        let slot = first_slot + c_i
+                        if slot < indent || slot >= total_slots { continue }
+                        let i = slot - indent
+                        let entry = line_pos.scoresheet[i].clone()
+                        let parts = entry.split(" ")
+                        let mx = pad + num_w + c_i.to_f64() * (col_w + 4.0)
+                        let active = i + 1 == cur_ply
+                        let btn_style = v.style(ui.Style {
+                            bg: .Some(if active { ui.Color.from_rgb(ACCENT, 0.22) } else { ui.Color.clear() }),
+                            hover_bg: .Some(if active { ui.Color.from_rgb(ACCENT, 0.28) } else { ui.Color.from_rgb(LABEL, 0.09) }),
+                            border: if active { .Some(ui.Color.from_rgb(ACCENT, 0.42)) } else { .None },
+                            border_w: if active { 1.0 } else { 0.0 },
+                            radius: 5.0
+                        })
+                        let glyph_kind = scoresheet_moment_kind(folio_moments, i + 1)
+                        let san_txt = parts[1]
+                        let max_san_w = col_w - (if glyph_kind.is_some() { 26.0 } else { 14.0 })
+                        let san_size: f32 = if v.measure_text(san_txt, ui.Font.sized(12.0, ui.FACE_MONO)).to_f64() > max_san_w { 11.0 } else { 12.0 }
+                        let san_w = v.measure_text(san_txt, ui.Font.sized(san_size, ui.FACE_MONO)).to_f64().ceil()
+                        let san_x: f64 = 10.0
+                        let glyph_x = std.num.min(san_x + san_w + 5.0, col_w - 12.0)
+                        v.stack("fmv$i", at(mx, ry)) { mut v =>
+                            v.button_box("seek", "", .Fixed { pt: col_w.to_f32() }, .Fixed { pt: 24.0 },
+                                btn_style, .Tool { tool: .Seek { ply: i + 1 } })
+                            v.describe_label(if active { "Current move: $entry" } else { entry })
+                            label(mut v, "san", san_x, if san_size < 12.0 { 5.0 } else { 4.5 }, san_txt,
+                                text_style(mut v, san_size, ui.FACE_MONO, LABEL))
+                            v.decorative()
+                            if active {
+                                let bar_style = v.style(ui.Style {
+                                    bg: .Some(ui.Color.from_rgb(ACCENT, 0.96)),
+                                    radius: 1.0
+                                })
+                                v.stack("active-bar", at(2.0, 4.0)) { mut v =>
+                                    v.rect("pip", ui.Box { w: .Fixed { pt: 2.0 }, h: .Fixed { pt: 16.0 }, style: bar_style })
+                                    v.decorative()
+                                }
+                                v.decorative()
+                            }
+                            if glyph_kind is .Some(kind) {
+                                match kind {
+                                    .TurningPoint => {
+                                        v.stack("mglyph", at(glyph_x, 7.0)) { mut v =>
+                                            v.canvas_static("diamond", ui.Size.new(10.0, 10.0)) { mut ctx =>
+                                                let fill = ui.Color.from_rgb(ACCENT, 0.95)
+                                                let pt = ui.canvas.Pt.new(5.0, 1.8)
+                                                let pr = ui.canvas.Pt.new(8.2, 5.0)
+                                                let pb = ui.canvas.Pt.new(5.0, 8.2)
+                                                let pl = ui.canvas.Pt.new(1.8, 5.0)
+                                                ctx.tri_solid(pt, pr, pb, fill, 0)
+                                                ctx.tri_solid(pt, pb, pl, fill, 0)
+                                            }
+                                            v.decorative()
+                                        }
+                                        v.decorative()
+                                    }
+                                    .MissedChance => {
+                                        let ring_style = v.style(ui.Style {
+                                            bg: .Some(ui.Color.clear()),
+                                            border: .Some(ui.Color.from_rgb(ACCENT, 0.95)),
+                                            border_w: 1.5,
+                                            corners: .Circle
+                                        })
+                                        v.stack("mglyph", at(glyph_x + 1.5, 8.75)) { mut v =>
+                                            v.rect("ring", ui.Box { w: .Fixed { pt: 6.5 }, h: .Fixed { pt: 6.5 }, style: ring_style })
+                                            v.decorative()
+                                        }
+                                        v.decorative()
+                                    }
+                                    .ResourcefulSave => {
+                                        let dot_style = v.style(ui.Style {
+                                            bg: .Some(ui.Color.from_rgb(0x8ECAE6, 0.96)),
+                                            corners: .Circle
+                                        })
+                                        v.stack("mglyph", at(glyph_x + 2.0, 9.0)) { mut v =>
+                                            v.rect("dot", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: dot_style })
+                                            v.decorative()
+                                        }
+                                        v.decorative()
+                                    }
+                                    .Hint => {}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        block(mut v, "footer-rule", pad, footer_y, inner_w, 1.0, v.style(ui.Style { bg: .Some(ui.Color.from_rgb(LABEL, 0.09)) }))
+        let mod_key = if std.os.target() is .MacOs { "⌘" } else { "Ctrl+" }
+        let hint_full = "${mod_key}K Commands  ·  T Threat  ·  H Hint"
+        let hint_font = ui.Font.sized(11.0, ui.FACE_MEDIUM)
+        let hint_txt = if v.measure_text(hint_full, hint_font).to_f64() > inner_w {
+            "${mod_key}K Commands · T Threat · H Hint"
+        } else { hint_full }
+        label(mut v, "footer-hint", pad, h - 21.0, hint_txt, text_style(mut v, 11.0, ui.FACE_MEDIUM, 0xBCBFB9))
     }
 }

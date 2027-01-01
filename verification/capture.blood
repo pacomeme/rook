@@ -565,6 +565,46 @@ priv fn drills_notebook(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mu
     let _ = scene.step_host(board, mut window)
 }
 
+priv fn studio_and_palette(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: rook.Board)
+    needs { ui.WindowHost } {
+    board.reduced = true
+    board.clock_sec = 20_000
+    assert board.load_document("1. e4 e5 2. Qh5 a6 3. a3 d6 4. Nc3 Nf6 5. Qh4 Be7 6. d3 O-O 7. Qh5 Nxh5 *", false)
+    board.game.mode = .Computer
+    board.game.level = .Adaptive
+    board.display.adaptive = 620
+    let .Some(p1) = rook.Position.from_fen("6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1") else { assert false; return }
+    let a1 = rook.Advice {
+        ply: 0, title: "Back-rank mate", detail: "Rd8# delivers checkmate.",
+        suggestion: rook.Move { origin: rook.Square(59), target: rook.Square(3) }, kind: .MissedChance,
+        nudge: "Your rook on d1 can deliver checkmate in one.",
+        line: [rook.Move { origin: rook.Square(59), target: rook.Square(3) }],
+    }
+    let .Some(d1) = rook.drill_from_moment(p1, rook.Move { origin: rook.Square(53), target: rook.Square(45) }, a1, 19_000) else { assert false; return }
+    assert rook.upsert_drill(mut board.drills, move d1, 19_000)
+
+    // 1. Cmd+K Command Palette in Focus Posture (576x672)
+    resize(mut window, mut scene, mut board, rook.WIDTH, rook.HEIGHT)
+    scene.input(mut board, .Key { key: .Char { ch: 'k' }, mods: ui.Mods { cmd: true } })
+    assert board.shelf == .Palette
+    snapshot(mut window, mut scene, board, "build/palette.png")
+    scene.input(mut board, .Key { key: .Escape })
+    assert board.shelf == .Closed
+
+    // 2. Rich Studio Posture (960x700) with Editorial Folio + Advantage Terrain + Warmup + Scoresheet
+    let rev = rook.GameReview.start(board.game.position, .None)
+    assert rev.advance(20, 4000)
+    board.review_pass = .Some(move rev)
+    resize(mut window, mut scene, mut board, 960.0, 700.0)
+    snapshot(mut window, mut scene, board, "build/studio.png")
+
+    resize(mut window, mut scene, mut board, rook.WIDTH, rook.HEIGHT)
+    board.drills = []
+    board.review_pass = .None
+    scene.invalidate()
+    let _ = scene.step_host(board, mut window)
+}
+
 pub fn main() -> u8 {
     provide { ui.WindowHost, std.sys.SystemStdio, rook.Platform, rook.Feedback, rook.Updater, std.sys.SystemEnv, std.sys.MemFs, std.sys.Clock.Live } {
         let title = rook.title_height()
@@ -624,6 +664,7 @@ pub fn main() -> u8 {
         rules(mut window, mut scene, mut board)
         continue_game(mut window, mut scene, mut board)
         native_round_trip(mut window, mut scene, mut board)
+        studio_and_palette(mut window, mut scene, mut board)
         0
     }
 }

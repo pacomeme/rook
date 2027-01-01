@@ -23,10 +23,10 @@ if (!notices) throw Error('THIRD-PARTY-NOTICES.txt must not be empty.');
 const license = readFileSync('LICENSE', 'utf8').trimEnd();
 if (!license) throw Error('LICENSE must not be empty.');
 
-// Allow for the coaching code and LLVM size differences across hosts.
-// The standalone page embeds gzipped Wasm and has its own byte budget.
+// Allow for the coaching code, Studio UI upgrades (terrain, check-rays, pill),
+// and LLVM size differences across hosts.
 const MAX_WASM_BYTES = 360 * 1024;
-const MAX_HTML_BYTES = 432 * 1024;
+const MAX_HTML_BYTES = 444 * 1024;
 
 // Keep the Mac UI and its native FFI out of the freestanding Wasm package.
 const stage = mkdtempSync(join(tmpdir(), 'rook-web-'));

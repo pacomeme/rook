@@ -312,6 +312,8 @@ export function createStrip(root, action, preview) {
       button('Copy FEN', () => action('fen')), saveMessage)
   }
 
+  const adaptivePct = () => `${Math.max(0, Math.min(100, Math.round((game?.adaptive ?? 500) / 10)))}%`
+
   function playOptions() {
     const local = game.level === 'Local'
     const level = game.difficulty
@@ -349,6 +351,13 @@ export function createStrip(root, action, preview) {
       if (name === 'Adaptive') {
         item.classList.add('adaptive')
         item.append(element('span', 'adaptive-hint', 'Matches your play'))
+        if (!local && level === 'Adaptive') {
+          const band = element('div', 'adaptive-band')
+          band.setAttribute('aria-hidden', 'true')
+          band.style.setProperty('--rating', adaptivePct())
+          band.append(element('span', 'adaptive-pip'))
+          difficulty.append(band)
+        }
       }
     }
     items.append(difficultyNote)
@@ -621,9 +630,11 @@ export function createStrip(root, action, preview) {
     marker.hidden = game.over
     marker.classList.toggle('snap', Boolean(prefs.replaced))
     marker.classList.toggle('right', game.turn === right)
+    marker.classList.toggle('thinking', Boolean(game.bot && !game.over && game.panel === 'Closed'))
 
     const next = game.panel === 'More' && subview ? subview : game.panel
     if (view !== next) showPanel(next)
+    else if (view === 'Options') panel.querySelector('.adaptive-band')?.style.setProperty('--rating', adaptivePct())
   }
 
   function renderGameSave({ canSave, message }) {
