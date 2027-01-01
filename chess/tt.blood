@@ -47,6 +47,7 @@ struct TTEntry {
     best_move: u16 = 0
     depth: i8 = 0
     bound_age: u8 = 0
+    quiet: u8 = 0
 }
 
 struct TranspositionTable {
@@ -77,7 +78,7 @@ fn TranspositionTable.clear(mut tt: TranspositionTable) {
 }
 
 @budget(max_heap_allocs: 0)
-fn TranspositionTable.probe(tt: TranspositionTable, key: u64, ply: u64)
+fn TranspositionTable.probe(tt: TranspositionTable, key: u64, ply: u64, quiet: u64 = 0)
     -> Option<(i64, i64, u8, Option<Move>)> {
     if tt.entries.is_empty() { return .None }
     let entry = tt.entries[key & tt.mask]
@@ -88,12 +89,14 @@ fn TranspositionTable.probe(tt: TranspositionTable, key: u64, ply: u64)
     let score = if raw_score > TT_MATE_THRESHOLD { raw_score - p }
         else if raw_score < -TT_MATE_THRESHOLD { raw_score + p }
         else { raw_score }
-    .Some((score, entry.depth.to_i64(), bound, unpack_move(entry.best_move)))
+    // A different reversible-move clock can change the score, but not move legality.
+    let usable_bound = if quiet == entry.quiet.to_u64() { bound } else { TT_NONE }
+    .Some((score, entry.depth.to_i64(), usable_bound, unpack_move(entry.best_move)))
 }
 
 @budget(max_heap_allocs: 0)
 fn TranspositionTable.store(mut tt: TranspositionTable, key: u64, score: i64, depth: i64,
-    bound: u8, best: Option<Move>, ply: u64) {
+    bound: u8, best: Option<Move>, ply: u64, quiet: u64 = 0) {
     if tt.entries.is_empty() || bound == TT_NONE { return }
     let idx = key & tt.mask
     let key32 = (key >> 32).to_u32()
@@ -133,5 +136,6 @@ fn TranspositionTable.store(mut tt: TranspositionTable, key: u64, score: i64, de
         best_move: next_move
         depth: stored_depth
         bound_age
+        quiet: std.num.min(quiet, 255).to_u8()
     }
 }

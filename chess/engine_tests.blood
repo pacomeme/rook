@@ -440,6 +440,61 @@ test "engine true 2-pass MultiPV returns exact second-best score even when #1 is
     assert !s.second_pv().is_empty() && s.second_pv()[0] == m2
 }
 
+test "engine interrupted MultiPV never pairs different iterations" {
+    let p = Position.opening()
+    let s = Search.start_bounded(p, 3, 4, std.u64.MAX, std.u64.MAX, Personality.balanced(), true)
+    let saw_first_pass = false
+    let saw_later_pass = false
+    for _ in 0..100_000 {
+        if s.advance(std.u64.MAX, 1) { break }
+        if s.mpv_pass == 1u8 {
+            if s.completed_depth == 0 { saw_first_pass = true }
+            else { saw_later_pass = true }
+            let (first, second) = s.top_two()
+            assert first == .Some((s.best() ?? s.stack[0].moves[0], s.score()))
+            assert second.is_none()
+            assert s.second_pv().is_empty()
+            assert !s.pv().is_empty() && s.best() == .Some(s.pv()[0])
+        }
+    }
+    assert saw_first_pass && saw_later_pass
+    assert s.metrics().1 == 3
+    let (first, second) = s.top_two()
+    assert first.is_some() && second.is_some()
+}
+
+test "engine TT scores respect the reversible clock and preserve moves" {
+    let p = Position.start(diagram("6k1/8/8/8/8/8/R7/6K1", .White))
+    p.quiet = 98
+    let board = FastBoard.from_layout(p.layout)
+    let moves: Vec<Move> = []
+    board.generate_legal(.All, mut moves)
+    let tt = TranspositionTable.with_entries(4096)
+    for m in moves {
+        let child = p.layout.after(m)
+        if child is .Some(layout) {
+            let key = FastBoard.from_layout(layout).key()
+            tt.store(key, -20_000, 30, TT_EXACT, .None, 1, 1)
+        }
+    }
+    let warm = Search.start_bounded_with_tt(p, 2, 4, std.u64.MAX, std.u64.MAX,
+        Personality.balanced(), false, move tt)
+    let cold = Search.start_bounded(p, 2, 4, std.u64.MAX, std.u64.MAX, Personality.balanced())
+    engine_finish(mut warm, 1)
+    engine_finish(mut cold, 1)
+    assert warm.score() == cold.score()
+    assert warm.best() == cold.best()
+    assert warm.metrics().1 == 2 && cold.metrics().1 == 2
+
+    // High-clock entries are stored too; mismatches expose only their ordering move.
+    let key = board.key()
+    let .Some(best) = cold.best() else { assert false; return }
+    let .Some((_, _, same_bound, same_move)) = cold.tt.probe(key, 0, 98) else { assert false; return }
+    assert same_bound == TT_EXACT && same_move == .Some(best)
+    let .Some((_, _, other_bound, other_move)) = cold.tt.probe(key, 0, 1) else { assert false; return }
+    assert other_bound == TT_NONE && other_move == .Some(best)
+}
+
 test "engine Beginner, Adaptive, and start_styled produce legal replies and adaptive_next updates bounds" {
     let p = Position.opening()
     assert p.play(52, 36)
