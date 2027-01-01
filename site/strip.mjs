@@ -292,18 +292,22 @@ export function createStrip(root, action, preview) {
     const moves = button('Moves', () => navigate('Moves'), 'next')
     const history = button('Game history', () => action('history'), 'next')
     history.setAttribute('aria-haspopup', 'dialog')
+    const drillsBtn = button(prefs.drillsDue ? `Mistake notebook (${prefs.drillsDue} due)` : 'Mistake notebook',
+      () => action('drills'), 'next')
+    drillsBtn.setAttribute('aria-haspopup', 'dialog')
     moves.dataset.link = 'Moves'
     moves.disabled = !prefs.moves.length
     items.append(moves)
-    if (prefs.study) {
-      if (!game.over && !game.bot) items.append(button('Hint', () => action('hint')))
-      items.append(button('Flip board', () => action('flip')))
+    if (!game.over && !game.bot) {
+      if (prefs.study) items.append(button('Hint', () => action('hint')))
+      items.append(button('Show threat', () => action('threat')))
     }
+    if (prefs.study) items.append(button('Flip board', () => action('flip')))
     if (game.over && game.moves.length) items.append(button('Turning point', () => action('turning')))
     if (!game.over && !prefs.practice) items.append(button('Play Rook from here', () => action('practice')))
     if (prefs.study) items.append(button('Return to game', () => action('return')))
     history.classList.add('separate')
-    items.append(history, saveGame, openGame,
+    items.append(history, drillsBtn, saveGame, openGame,
       button('Export PGN', () => action('pgn')),
       button('Copy FEN', () => action('fen')), saveMessage)
   }

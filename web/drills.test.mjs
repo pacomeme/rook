@@ -1,0 +1,168 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createDrills } from '../site/study.mjs';
+
+function storage(t) {
+  const data = new Map();
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const store = {
+    writable: true,
+    beforeWrite: null,
+    get length() { return data.size; },
+    key(i) { return [...data.keys()][i] ?? null; },
+    getItem(key) { return data.get(key) ?? null; },
+    setItem(key, value) {
+      if (!this.writable) throw new DOMException('Storage full', 'QuotaExceededError');
+      const hook = this.beforeWrite;
+      this.beforeWrite = null;
+      hook?.();
+      data.set(key, String(value));
+    },
+    removeItem(key) {
+      if (!this.writable) throw new DOMException('Storage disabled', 'SecurityError');
+      data.delete(key);
+    },
+  };
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: store });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
+    else delete globalThis.localStorage;
+  });
+  return store;
+}
+
+const snapshots = [
+  { fen: '6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1', board: '......k......ppp' + '.'.repeat(32) + '.....PPP...R..K.', turn: 'white', over: false },
+  { fen: 'rnbqkbnr/pppp1ppp/8/4p3/6P1/5P2/PPPPP2P/RNBQKBNR b KQkq - 0 2', board: 'rnbqkbnrpppp.ppp........' + '....p...' + '......P.' + '.....P..' + 'PPPPP..PRNBQKBNR', turn: 'black', over: false },
+];
+const moments = [
+  { ply: 0, kind: 'MissedChance', from: 59, to: 3 },
+  { ply: 1, kind: 'TurningPoint', from: 3, to: 39 },
+];
+// The engine supplies a position; the real notebook owns all persistence.
+const engine = { positionAt: (_record, ply) => snapshots[ply] };
+const id = i => snapshots[i].fen.split(' ').slice(0, 4).join(' ');
+
+function seed() {
+  const drills = createDrills(engine);
+  for (const moment of moments) assert.ok(drills.bookmark('record', [], moment, 10));
+  return [createDrills(engine), createDrills(engine)];
+}
+
+function progress() {
+  return createDrills(engine).entries().map(({ id, box, attempts, solved }) => [id, box, attempts, solved]).sort();
+}
+
+test('two preloaded tabs retain progress on different drills', t => {
+  storage(t);
+  const [a, b] = seed();
+  assert.equal(a.entries().length, 2);
+  assert.equal(b.entries().length, 2);
+  assert.equal(a.record(id(0), true, 20).box, 1);
+  assert.equal(b.record(id(1), true, 30).box, 1);
+  assert.deepEqual(progress(), [[id(0), 1, 1, 1], [id(1), 1, 1, 1]].sort());
+});
+
+test('interleaved writes on different drills cannot replace each other', t => {
+  const store = storage(t);
+  const [a, b] = seed();
+  a.entries();
+  b.entries();
+  store.beforeWrite = () => assert.equal(b.record(id(1), true, 30).box, 1);
+  assert.equal(a.record(id(0), true, 20).box, 1);
+  assert.deepEqual(progress(), [[id(0), 1, 1, 1], [id(1), 1, 1, 1]].sort());
+});
+
+test('another tab cannot resurrect a removed drill by practicing a different one', t => {
+  storage(t);
+  const [a, b] = seed();
+  a.entries();
+  b.entries();
+  assert.ok(a.remove(id(0)));
+  assert.equal(b.record(id(1), true, 30).box, 1);
+  assert.deepEqual(progress(), [[id(1), 1, 1, 1]]);
+});
+
+test('sequential practice of the same drill uses the latest progress', t => {
+  storage(t);
+  const [a, b] = seed();
+  a.entries();
+  b.entries();
+  assert.equal(a.record(id(0), true, 20).box, 1);
+  assert.equal(b.record(id(0), true, 30).box, 2);
+  assert.deepEqual(progress(), [[id(0), 2, 2, 2], [id(1), 0, 0, 0]].sort());
+});
+
+test('failed writes remain available locally and can be retried without replacing other drills', t => {
+  const store = storage(t);
+  const [a, b] = seed();
+  store.writable = false;
+  assert.equal(a.record(id(0), true, 20).box, 1);
+  assert.match(a.message, /only be kept in this tab/);
+  assert.equal(a.entries().find(d => d.id === id(0)).box, 1);
+  store.writable = true;
+  assert.equal(b.record(id(1), true, 30).box, 1);
+  assert.equal(a.record(id(0), true, 40).box, 2);
+  assert.equal(a.message, '');
+  assert.deepEqual(progress(), [[id(0), 2, 2, 2], [id(1), 1, 1, 1]].sort());
+});
+
+test('removal in unavailable storage stays local and is retried on the next save', t => {
+  const store = storage(t);
+  const [a, b] = seed();
+  store.writable = false;
+  assert.ok(a.remove(id(0)));
+  assert.match(a.message, /only be kept in this tab/);
+  assert.deepEqual(a.entries().map(d => d.id), [id(1)]);
+  store.writable = true;
+  assert.equal(b.record(id(1), true, 30).box, 1);
+  assert.equal(a.record(id(1), true, 40).box, 2);
+  assert.deepEqual(progress(), [[id(1), 2, 2, 2]]);
+});
+
+test('concurrent additions keep the 120-drill limit', t => {
+  const store = storage(t);
+  // Distinct snapshots stand in for distinct positions supplied by the engine.
+  const source = { positionAt: record => ({
+    ...snapshots[0],
+    fen: record,
+    board: record.split(' ')[0].replaceAll('/', '').replace(/[1-8]/g, n => '.'.repeat(Number(n))),
+  }) };
+  const a = createDrills(source);
+  const b = createDrills(source);
+  // Generate distinct placement strings for the storage-limit test.
+  const fen = i => {
+    const king = i % 8;
+    const rook = 8 + Math.floor(i / 8);
+    const ranks = Array.from({ length: 8 }, (_, rank) => {
+      const chars = Array.from({ length: 8 }, (_, file) => {
+        const square = rank * 8 + file;
+        return square === king ? 'k' : square === rook ? 'R' : square === 63 ? 'K' : '1';
+      }).join('');
+      return chars.replace(/1+/g, run => String(run.length));
+    });
+    return ranks.join('/') + ' w - - 0 1';
+  };
+  for (let i = 0; i < 120; i++) assert.ok(a.bookmark(fen(i), [], moments[0], i));
+  assert.equal(a.counts().total, 120);
+  store.beforeWrite = () => assert.ok(b.bookmark(fen(120), [], moments[0], 120));
+  assert.ok(a.bookmark(fen(121), [], moments[0], 121));
+  const reloaded = createDrills(source);
+  assert.equal(reloaded.counts().total, 120);
+  assert.ok(reloaded.has(fen(120)));
+  assert.ok(reloaded.has(fen(121)));
+});
+
+test('notebooks from the earlier preview are preserved without resurrecting removed drills', t => {
+  const store = storage(t);
+  const entries = snapshots.map((snap, i) => ({
+    id: id(i), fen: snap.fen, board: snap.board, side: snap.turn,
+    from: moments[i].from, to: moments[i].to, box: 1, attempts: 1,
+    solved: 1, created: 10, due: 86410,
+  }));
+  store.setItem('rook.drills.v1', JSON.stringify([...entries, { id: 'corrupt' }]));
+  const a = createDrills(engine);
+  assert.deepEqual(progress(), [[id(0), 1, 1, 1], [id(1), 1, 1, 1]].sort());
+  assert.ok(a.remove(id(0)));
+  assert.deepEqual(progress(), [[id(1), 1, 1, 1]]);
+});

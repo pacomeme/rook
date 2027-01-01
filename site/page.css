@@ -233,16 +233,19 @@ h1 svg { width: 24px; height: 26px; }
 #review [data-action="main"] { color: #ffb577; }
 #progress { color: #bcbfb9; font-variant-numeric: tabular-nums; margin-right: auto; }
 #insight { color: #e3dfd2; padding: 4px 8px; width: 100%; text-wrap: pretty; }
+.game-arc { margin: 0; color: #bcbfb9; font-size: .92em; line-height: 1.35; text-wrap: pretty; }
+#finish .game-arc { width: 100%; padding: 0 8px 4px; }
+#opening-banner .game-arc { display: block; margin-top: 2px; }
 [data-action="dismiss"], #dismiss-guard, dialog form button:only-child { font-size: 18px; }
 #advice, #guard-prompt { padding-block: 8px; }
 #advice div, #guard-prompt div { flex: 1 1 160px; padding-inline: 4px; line-height: 1.5; }
 #advice strong, #guard-prompt strong { display: block; padding: 0; }
-#advice.blunder strong { color: #ff9792; }
+#advice.blunder strong, #advice.threat strong { color: #ff9792; }
 #advice span, #guard-prompt span { color: #e3dfd2; }
 #advice .primary { margin-left: 0; }
 #review-moments { color: #ffb577; }
 @container game-window (width < 460px) {
-  #games span { display: none; }
+  #games span, #drills-btn > span:not(.badge) { display: none; }
   .rail { padding-inline: 6px; gap: 2px; }
   .rail .tool { padding-inline: 6px; }
 }
@@ -259,7 +262,7 @@ h1 svg { width: 24px; height: 26px; }
 @media (min-height: 561px) {
   #review { padding-block: 3px; gap: 2px; }
   #review .tool { min-height: 32px; }
-  #review .opening-banner { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #review-opening { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #review #ribbon { scrollbar-width: none; }
 }
 footer {
@@ -328,11 +331,43 @@ dialog textarea, dialog input {
 }
 dialog :is(textarea, input):focus-visible { outline-color: #ffb577; }
 #game-file-error { color: #ff9792; }
-#library { width: min(420px, 100vw - 24px); }
-#library p { margin: 6px 0 14px; }
-#records { max-height: min(56svh, 480px); overflow-y: auto; overscroll-behavior: contain; }
-#library-import { margin-top: 12px; background: #191b1e; }
-#library-import:hover { background: #41464b; }
+#library, #drills { width: min(420px, 100vw - 24px); }
+#library p, #drills p { margin: 6px 0 12px; }
+#records, #drill-list { max-height: min(56svh, 480px); overflow-y: auto; overscroll-behavior: contain; }
+.dialog-actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+#library-import, #library-drills { background: #191b1e; }
+#library-import:hover, #library-drills:hover { background: #41464b; }
+#drills-btn .badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 99px;
+  background: #ffb577;
+  color: #101316;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+#drills-btn .badge[hidden] { display: none; }
+.motif-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
+.motif-chip {
+  padding: 3px 8px;
+  border-radius: 99px;
+  background: #191b1e;
+  color: #ffb577;
+  font-size: 12px;
+  font-weight: 550;
+}
+#practice-drills { width: 100%; justify-content: center; margin-bottom: 12px; }
+.drill-row { display: flex; align-items: center; gap: 4px; }
+.drill-row .record { flex: 1; min-width: 0; }
+.drill-status { font-size: .92em; color: #b6bdc5; }
+.drill-status[data-state="due"] { color: #ffb577; font-weight: 600; }
+.drill-status[data-state="mastered"] { color: #8cd8a0; font-weight: 600; }
+.drill-remove { flex: 0 0 auto; min-width: 32px; justify-content: center; color: #b6bdc5; font-size: 17px; }
+.drill-remove:hover { color: #ff9792; }
 .record {
   display: grid;
   grid-template-columns: auto 1fr;

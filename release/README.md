@@ -40,8 +40,9 @@ desktop packages and the offline game from one green `main` push. The
 5. **Verify the release.** The approved job rechecks the run and digest,
    stages a draft, checks GitHub's asset digests and publishes `v<version>`
    at the frozen SHA. Only that job has `contents: write`. The separate
-   verification job downloads the public files without credentials, checks
-   the latest tag and hashes, and plays `1. e4` in the embedded engine.
+    verification job uses a read-only token for GitHub API metadata, downloads
+    the public files without credentials, checks the latest tag and hashes,
+    and plays `1. e4` in the embedded engine.
    It also runs on Mondays. To repeat it locally with the same Nix-provided Node:
 
    ```sh

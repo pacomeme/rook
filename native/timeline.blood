@@ -142,6 +142,18 @@ fn fit_eco_line(mut v: ui.View<Msg>, info: OpeningInfo, font: ui.Font, max_w: f6
     eco_only
 }
 
+priv fn fit_text_line(mut v: ui.View<Msg>, text: str, font: ui.Font, max_w: f64) -> str {
+    if v.measure_text(text, font).to_f64() <= max_w { return text.clone() }
+    let n = text.len()
+    for cut in 1..n {
+        let len = n - cut
+        if text.byte(len) != 32u8 { continue }
+        let candidate = "${text[0..len]}…"
+        if v.measure_text(candidate, font).to_f64() <= max_w { return candidate }
+    }
+    ""
+}
+
 fn review_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
     block(mut v, "strip", 0.0, 0.0, w, STRIP, solid(mut v, b.preview().set.palette().strip))
     let p = b.line().position
@@ -153,6 +165,7 @@ fn review_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
     let progress = if b.game.bot_turn() { "Thinking…" } else { "$ply/$end" }
     let wide = w >= 464.0
     let eco = p.opening_info()
+    let arc = if b.variation.is_none() && b.game.mode == .Local { b.review_arc() } else { "" }
     let moment_count = b.story_count()
     let has_finish_story = finished && (moment_count > 0 || b.insight.is_some())
     let back = if wide { 116.0f64 } else { 62.0f64 }
@@ -165,6 +178,14 @@ fn review_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
         label(mut v, "mode", 12.0, 3.0, top, text_style(mut v, 11.0, ui.FACE_MEDIUM, 0xBCBFB9))
         label(mut v, "result", 12.0, 20.0, b.game.status(),
             text_style(mut v, if wide { 12.0 } else { 10.0 }, ui.FACE_SEMIBOLD, LABEL), true)
+    } else if wide && x >= 130.0 && !arc.is_empty() {
+        label(mut v, "mode", 12.0, 3.0, "$mode  ·  $progress", text_style(mut v, 12.0, ui.FACE_SEMIBOLD, mode_color))
+        let sub_font = ui.Font.sized(11.0, ui.FACE_MEDIUM)
+        let sub = fit_text_line(mut v, arc, sub_font, x - 18.0)
+        v.stack("arc", at(12.0, 21.0)) { mut v =>
+            v.text_box("summary", sub, .Hug, .Hug, text_style(mut v, 11.0, ui.FACE_MEDIUM, 0xBCBFB9))
+            v.describe_label(arc)
+        }
     } else if eco is .Some(info) {
         let top = if wide { "$mode  ·  $progress" } else { mode }
         label(mut v, "mode", 12.0, 3.0, top, text_style(mut v, 12.0, ui.FACE_SEMIBOLD, mode_color))

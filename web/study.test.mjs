@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { createEngine } from '../site/engine.mjs';
-import { createHistory, createStudy } from '../site/study.mjs';
+import { createEngine, threatPreviewFen } from '../site/engine.mjs';
+import { createHistory, createStudy, createDrills } from '../site/study.mjs';
 
 const bytes = readFileSync('build/rook.wasm');
 const mate = '1. f3 e5 2. g4 Qh4# 0-1';
@@ -362,4 +362,136 @@ test('practice as Black can be reviewed and discarded without changing the saved
   assert.equal(game.record(), original);
   assert.equal(game.state().over, true);
   assert.deepEqual(history.entries().map(entry => entry.record), [original]);
+});
+
+test('mistake notebook harvests human blunders, schedules spaced repetition, and restores live play', async t => {
+  const store = storage(t);
+  const { game, study } = await tab(t);
+  const drills = createDrills(game);
+
+  // Import Fool's Mate and run review to harvest White's 2. g4 blunder.
+  assert.ok(game.importPgn(mate));
+  const gameRecord = game.record();
+  const gameMoves = game.state().moves;
+  assert.ok(game.reviewStart());
+  let steps = 0;
+  while (game.reviewStep(1, 8000) === 1 && steps < 20) steps++;
+  const data = game.reviewData();
+  assert.equal(data.finished, true);
+
+  const added = drills.harvest(gameRecord, gameMoves, data.moments, 'white', 10000);
+  assert.ok(added >= 1);
+  assert.equal(drills.counts(10000).total, added);
+  assert.equal(drills.counts(10000).due, added);
+  const first = drills.practiceQueue(10000, true)[0];
+  assert.equal(first.side, 'white');
+  assert.equal(first.playedSan, 'g4');
+  assert.match(drills.promptDetail(first), /^You played g4 here\./);
+  assert.ok(drills.topMotifs(3).length >= 1);
+
+  // Practice the drill via study.enterDrill without losing an active game.
+  assert.ok(game.importPgn('1. e4 e5 *'));
+  const liveRecord = game.record();
+  assert.ok(study.enterDrill(first.fen));
+  const wrong = game.checkRetry({ from: 54, to: 38 }, first);
+  assert.equal(wrong.accepted, false);
+  const solved = game.checkRetry({ from: first.from, to: first.to, promotion: first.promotion }, first);
+  assert.equal(solved.accepted, true);
+  const res = drills.record(first.id, true, 10000);
+  assert.equal(res.box, 1);
+  assert.equal(res.interval, '1 day');
+  assert.equal(drills.counts(10000).due, added - 1);
+  assert.equal(drills.counts(10000 + 86400).due, added);
+  assert.ok(study.leave());
+  assert.equal(game.record(), liveRecord);
+
+  // Persistence survives reload and ignores corrupt entries.
+  store.setItem('rook.drills.v1.corrupt', JSON.stringify({ id: 'corrupt', fen: 'bad' }));
+  const reloaded = createDrills(game);
+  assert.equal(reloaded.entries().length, added);
+  assert.equal(reloaded.entries()[0].box, 1);
+
+  // Removing a drill persists cleanly.
+  assert.ok(reloaded.remove(first.id));
+  assert.equal(reloaded.entries().length, added - 1);
+});
+
+test('threat lens detects tactical threats with legal preview lines and stays quiet when safe', async t => {
+  const { game } = await tab(t);
+  // Scholar's mate setup: White threatens Qxf7# (31 -> 13).
+  assert.ok(game.importPgn('1. e4 e5 2. Qh5 Nc6 3. Bc4 *'));
+  const threat = game.threat();
+  assert.ok(threat);
+  assert.equal(threat.title, 'Mate threat');
+  assert.deepEqual([threat.from, threat.to], [31, 13]);
+  assert.ok(Array.isArray(threat.line) && threat.line.length >= 1);
+  const record = game.record();
+  const frames = game.previewLine(threat.line, threatPreviewFen(game.fen()));
+  assert.equal(frames.length, threat.line.length);
+  assert.equal(frames[0].over, true);
+  assert.equal(game.record(), record);
+
+  for (const [fen, title, from, to, promotion] of [
+    ['3r2k1/5ppp/8/8/3Q4/8/5PPP/6K1 w - - 0 1', 'Threatens queen', 3, 35, null],
+    ['6k1/5ppp/8/8/1n6/8/5PPP/R3K3 w Q - 0 1', 'Fork threat', 33, 50, null],
+    ['6k1/5ppp/8/8/8/7P/p3RPP1/6K1 w - - 149 1', 'Promotion threat', 48, 56, 'Q'],
+  ]) {
+    assert.ok(game.importFen(fen));
+    const result = game.threat();
+    assert.equal(result?.title, title);
+    assert.deepEqual(result.line[0], { from, to, promotion });
+    assert.ok(result.line.length <= 4);
+    assert.equal(game.previewLine(result.line, threatPreviewFen(game.fen())).length, result.line.length);
+    assert.equal(game.fen(), fen);
+  }
+
+  // Quiet opening position returns null.
+  assert.ok(game.importPgn('1. e4 e5 2. Nf3 Nc6 *'));
+  assert.equal(game.threat(), null);
+
+  // Already in check returns null.
+  assert.ok(game.importFen('4r1k1/5ppp/8/8/8/8/5PPP/4K3 w - - 0 1'));
+  assert.equal(game.threat(), null);
+
+  // Terminal position returns null.
+  assert.ok(game.importPgn(mate));
+  assert.equal(game.threat(), null);
+});
+
+test('reviewData exposes a deterministic 2-sentence game arc on completion', async t => {
+  const { game } = await tab(t);
+  assert.ok(game.importPgn(mate));
+  assert.ok(game.reviewStart());
+  assert.equal(game.reviewData().arc, '');
+  let steps = 0;
+  while (game.reviewStep(1, 4000) === 1 && steps < 20) steps++;
+  const data = game.reviewData();
+  assert.equal(data.finished, true);
+  assert.equal(typeof data.arc, 'string');
+  assert.ok(data.arc.length > 20 && data.arc.length <= 150);
+  assert.doesNotMatch(data.arc, /\bYou\b/);
+  assert.match(data.arc, /\bBlack\b.*move 2|Black won by checkmate/);
+  assert.equal(data.arc.split('. ').length, 2);
+  assert.ok(game.reviewStart());
+  assert.equal(game.reviewStep(10, 4000), 2);
+  assert.equal(game.reviewData().arc, data.arc);
+
+  // Quiet draw arc notes no tactical swings.
+  assert.ok(game.importPgn('1. d4 d5 2. c4 e6 3. Nc3 Nf6 4. Nf3 Be7 1/2-1/2'));
+  assert.ok(game.reviewStart());
+  steps = 0;
+  while (game.reviewStep(1, 2000) === 1 && steps < 20) steps++;
+  const drawData = game.reviewData();
+  assert.equal(drawData.finished, true);
+  assert.match(drawData.arc, /Draw by agreement, with no clear turning point/);
+});
+
+test('review returns comparative reasoning for a positional move', async t => {
+  const { game } = await tab(t);
+  assert.ok(game.importPgn('1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 4. O-O Nf6 5. d3 O-O 6. g4 d6 7. h3 Be6 *'));
+  assert.ok(game.reviewStart());
+  assert.equal(game.reviewStep(20, 4000), 2);
+  const moment = game.reviewData().moments.find(m => m.ply === 10);
+  assert.match(moment?.detail, /^g4 weakens king shelter; Nc3 keeps more pawns/);
+  assert.doesNotMatch(moment.nudge, /\b(?:c3|Nc3)\b/);
 });

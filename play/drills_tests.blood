@@ -1,0 +1,144 @@
+namespace rook
+
+test "drill record round-trips canonically and rejects tampered lines" {
+    let .Some(pos) = Position.from_fen("rnbqkbnr/pppp1ppp/8/4p3/6P1/5P2/PPPPP2P/RNBQKBNR b KQkq - 0 2") else {
+        assert false
+        return
+    }
+    // 2...Qh4# (3 -> 39) vs 2...d5 (11 -> 27)
+    let best = Move { origin: Square(3), target: Square(39) }
+    let played = Move { origin: Square(11), target: Square(27) }
+    let a = Advice {
+        ply: 3,
+        title: "Mate in one",
+        detail: "Qh4# delivers checkmate.",
+        suggestion: best,
+        kind: .MissedChance,
+        nudge: "Black to move. Can you find checkmate in one?",
+        line: [best],
+    }
+    let .Some(drill) = drill_from_moment(pos, played, a, 1_700_000_000) else {
+        assert false
+        return
+    }
+    assert drill.id == pos.layout.zobrist()
+    assert drill.played_san() == "d5"
+    assert drill.prompt_detail().starts_with("You played d5 here.")
+    assert drill.is_due(1_700_000_000)
+    assert drill.status_label(1_700_000_000) == "Due now"
+
+    let encoded = drill.encode()
+    let .Some(decoded) = Drill.decode(encoded) else {
+        assert false
+        return
+    }
+    assert decoded.encode() == encoded
+    assert decoded.id == drill.id
+    assert decoded.best == best
+    assert decoded.played == played
+    assert decoded.motif == "Mate in one"
+    assert decoded.line.len() == 1
+
+    // Tampered hash, illegal move, or invalid box must be rejected.
+    assert Drill.decode(encoded.replace("D1|", "D2|")).is_none()
+    assert Drill.decode("D1|12345|${pos.fen()}|11,27,0|3,39,0|M|10|10|0|0|0|3,39,0|Mate|Nudge|Detail").is_none()
+    assert Drill.decode("D1|${drill.id}|${pos.fen()}|11,27,0|0,63,0|M|10|10|0|0|0||Mate|Nudge|Detail").is_none()
+    assert Drill.decode("D1|${drill.id}|${pos.fen()}|11,27,0|3,39,0|M|10|10|9|0|0||Mate|Nudge|Detail").is_none()
+    assert Drill.decode("D1|${drill.id}|${pos.fen()}|11,27,0|3,39,0|M|10|10|0|1|2||Mate|Nudge|Detail").is_none()
+}
+
+test "leitner scheduling advances on clean solve, resets on miss, and orders urgent drills first" {
+    let .Some(p1) = Position.from_fen("rnbqkbnr/pppp1ppp/8/4p3/6P1/5P2/PPPPP2P/RNBQKBNR b KQkq - 0 2") else { assert false; return }
+    let .Some(p2) = Position.from_fen("6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1") else { assert false; return }
+    let a1 = Advice { ply: 0, title: "Mate in one", detail: "Qh4# mates.", suggestion: Move { origin: Square(3), target: Square(39) }, kind: .MissedChance }
+    let a2 = Advice { ply: 0, title: "Back-rank mate", detail: "Rd8# mates.", suggestion: Move { origin: Square(59), target: Square(3) }, kind: .TurningPoint }
+    let .Some(d1) = drill_from_moment(p1, Move { origin: Square(11), target: Square(27) }, a1, 1000) else { assert false; return }
+    let .Some(d2) = drill_from_moment(p2, Move { origin: Square(53), target: Square(45) }, a2, 1010) else { assert false; return }
+
+    let deck: Vec<Drill> = []
+    assert upsert_drill(mut deck, move d1, 1000)
+    assert upsert_drill(mut deck, move d2, 1010)
+    assert deck.len() == 2
+
+    // Clean solve moves box 0 -> 1 (+1 day).
+    let .Some(after_solve) = record_drill_result(mut deck, p1.layout.zobrist(), true, 2000) else { assert false; return }
+    assert after_solve.box == 1
+    assert after_solve.attempts == 1
+    assert after_solve.solved == 1
+    assert after_solve.due == 2000 + 86_400
+    assert !after_solve.is_due(2000)
+    assert after_solve.status_label(2000) == "In 1d"
+
+    let (total, due, mastered) = drill_counts(deck, 2000)
+    assert total == 2 && due == 1 && mastered == 0
+
+    // Only p2 is due at t=2000.
+    let q = drill_practice_queue(deck, 2000, false)
+    assert q.len() == 1 && deck[q[0]].id == p2.layout.zobrist()
+
+    // Solve p1 four more times to reach mastered (box 5).
+    for step in 1..5 {
+        let t = 2000 + step * 3_000_000
+        let .Some(res) = record_drill_result(mut deck, p1.layout.zobrist(), true, t) else { assert false; return }
+        assert res.box == std.num.min(1 + step, DRILL_MAX_BOX)
+    }
+    let (_, _, mastered2) = drill_counts(deck, 2000)
+    assert mastered2 == 1
+
+    // Miss resets box back to 0 and makes it immediately due again.
+    let .Some(after_miss) = record_drill_result(mut deck, p1.layout.zobrist(), false, 20_000_000) else { assert false; return }
+    assert after_miss.box == 0
+    assert after_miss.due == 20_000_000
+    assert after_miss.is_due(20_000_000)
+}
+
+test "harvest captures only focused human mistakes, deduplicates, and summarizes motifs" {
+    let .Some(game_pos) = Position.from_pgn("1. f3 e5 2. g4 Qh4# 0-1") else { assert false; return }
+    // Ply 2 is White's blunder 2. g4 (54 -> 38); suggestion 2. e4 (52 -> 36).
+    let white_mistake = Advice {
+        ply: 2,
+        title: "King safety",
+        detail: "e4 opens the center safely.",
+        suggestion: Move { origin: Square(52), target: Square(36) },
+        kind: .TurningPoint,
+        nudge: "Your pawn on e2 can claim central space.",
+        line: [Move { origin: Square(52), target: Square(36) }],
+    }
+    // Ply 3 is Black's move; should be ignored when focus is .Some(.White).
+    let black_moment = Advice {
+        ply: 3,
+        title: "Mate in one",
+        detail: "Qh4# mates.",
+        suggestion: Move { origin: Square(3), target: Square(39) },
+        kind: .MissedChance,
+    }
+    let deck: Vec<Drill> = []
+    let added = harvest_drills(mut deck, game_pos, [white_mistake.clone(), black_moment], .Some(.White), 5000)
+    assert added == 1
+    assert deck.len() == 1
+    assert deck[0].played_san() == "g4"
+    assert deck[0].motif == "King safety"
+
+    // Solve it once, then repeat the same mistake -> deduplicates and steps box down.
+    let _ = record_drill_result(mut deck, deck[0].id, true, 6000)
+    assert deck[0].box == 1
+    let repeated = harvest_drills(mut deck, game_pos, [white_mistake], .Some(.White), 7000)
+    assert repeated == 1
+    assert deck.len() == 1
+    assert deck[0].box == 0
+    assert deck[0].due == 7000
+
+    let motifs = drill_top_motifs(deck, 3)
+    assert motifs.len() == 1 && motifs[0].0 == "King safety" && motifs[0].1 == 1
+
+    // Encode/decode deck tolerates corrupt lines and flags warning.
+    let text = encode_drills(deck)
+    let (clean, warn_clean) = decode_drills(text)
+    assert !warn_clean && clean.len() == 1
+    let (partial, warn_bad) = decode_drills("${text}corrupt|line\n")
+    assert warn_bad && partial.len() == 1
+
+    // Removal works cleanly.
+    assert remove_drill(mut deck, clean[0].id)
+    assert deck.is_empty()
+}

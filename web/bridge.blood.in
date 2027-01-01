@@ -244,24 +244,32 @@ priv fn write_line(mut w: std.json.Writer, moves: Vec<Move>) {
     }
 }
 
+priv fn write_move_fields(mut w: std.json.Writer, m: Move) {
+    w.field_u64("from", m.origin)
+    w.field_u64("to", m.target)
+    if m.promotion is .Some(promo) {
+        w.field_str("promotion", promo.kind().letter())
+    } else { w.field_null("promotion") }
+}
+
+priv fn write_focal(mut w: std.json.Writer, focal: [Option<Square>; 2]) {
+    w.field_array("focal") { mut arr =>
+        for sq in focal {
+            if sq is .Some(s) { arr.u64(s) }
+        }
+    }
+}
+
 priv fn write_advice(mut w: std.json.Writer, a: Advice) {
     w.begin_object()
     w.field_u64("ply", a.ply)
-    w.field_u64("from", a.suggestion.origin)
-    w.field_u64("to", a.suggestion.target)
-    if a.suggestion.promotion is .Some(promotion) {
-        w.field_str("promotion", promotion.kind().letter())
-    } else { w.field_null("promotion") }
+    write_move_fields(mut w, a.suggestion)
     w.field_str("title", a.title)
     w.field_str("detail", a.detail)
     w.field_str("nudge", a.nudge)
     w.field_str("kind", a.kind.web_name())
     write_line(mut w, a.line)
-    w.field_array("focal") { mut focal =>
-        for sq in a.focal {
-            if sq is .Some(s) { focal.u64(s) }
-        }
-    }
+    write_focal(mut w, a.focal)
     write_refutation(mut w, a.refutation)
     w.field_u64("winBefore", a.win_before)
     w.field_u64("winAfter", a.win_after)
@@ -361,11 +369,11 @@ pub fn rook_review_step(handle: u64, plies: u32, nodes: u32) -> u32 {
 @export("rook_review_data")
 pub fn rook_review_data(handle: u64, mut out: [u8]) -> u32 {
     let bytes = std.hot.with_box<WebGame, std.bytes.Bytes>(handle) { s =>
-        let (done, total, finished, win_pct, moments) = if s.review is .Some(r) {
+        let (done, total, finished, win_pct, moments, arc) = if s.review is .Some(r) {
             let (d, t) = r.progress()
-            (d, t, r.is_finished(), r.win_series(), r.moments())
+            (d, t, r.is_finished(), r.win_series(), r.moments(), r.arc())
         } else {
-            (0u64, 0u64, false, Vec.with_capacity<u64>(0), Vec.with_capacity<Advice>(0))
+            (0u64, 0u64, false, Vec.with_capacity<u64>(0), Vec.with_capacity<Advice>(0), "")
         }
         let w = std.json.Writer.with_capacity(512)
         w.begin_object()
@@ -378,6 +386,33 @@ pub fn rook_review_data(handle: u64, mut out: [u8]) -> u32 {
         w.field_array("moments") { mut arr =>
             for m in moments { write_advice(mut arr, m) }
         }
+        w.field_str("arc", arc)
+        w.end_object()
+        w.finish_bytes()
+    }
+    if bytes.len() <= out.len() { let _ = std.slice.copy_from(mut out, bytes) }
+    bytes.len().to_u32()
+}
+
+@export("rook_threat")
+pub fn rook_threat(handle: u64, mut out: [u8]) -> u32 {
+    let bytes = std.hot.with_box<WebGame, std.bytes.Bytes>(handle) { s =>
+        let opp = if s.game.mode == .Computer && s.game.position.layout.turn == s.game.human {
+            "Rook"
+        } else { "" }
+        let found = s.game.position.threat(opp)
+        let .Some(t) = move found else {
+            let empty = std.bytes.Bytes.new()
+            empty.push_str("null")
+            return empty
+        }
+        let w = std.json.Writer.with_capacity(256)
+        w.begin_object()
+        write_move_fields(mut w, t.threat)
+        w.field_str("title", t.title)
+        w.field_str("detail", t.detail)
+        write_focal(mut w, t.focal)
+        write_line(mut w, t.line)
         w.end_object()
         w.finish_bytes()
     }

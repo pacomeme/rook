@@ -153,6 +153,9 @@ function createGame(wasm) {
         maxTextBytes,
       )))
     },
+    threat() {
+      return JSON.parse(decoder.decode(read(wasm.rook_threat, maxTextBytes)))
+    },
     hintStart() {
       return wasm.rook_hint_start(game()) >>> 0
     },
@@ -246,6 +249,22 @@ function createGame(wasm) {
       return Boolean(wasm.rook_undo(game()))
     },
 
+    positionAt(record, ply) {
+      const probe = createGame(wasm)
+      try {
+        if (!probe.loadRecord(record) || !probe.seek(ply)) return null
+        const s = probe.state()
+        return {
+          fen: probe.fen(),
+          board: s.cells.map(piece => piece || '.').join(''),
+          turn: s.turn,
+          over: s.over,
+        }
+      } finally {
+        probe.dispose()
+      }
+    },
+
     dispose() {
       if (handle === null) return
       wasm.rook_dispose(handle)
@@ -254,3 +273,9 @@ function createGame(wasm) {
     },
   }
 }
+// Threat search starts fresh on the same board with the other side to move.
+export function threatPreviewFen(fen) {
+  const [pieces, turn, rights, , , fullmove] = fen.split(' ')
+  return `${pieces} ${turn === 'w' ? 'b' : 'w'} ${rights} - 0 ${fullmove}`
+}
+

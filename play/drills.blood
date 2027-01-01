@@ -1,0 +1,522 @@
+namespace rook
+
+// Pure, bounded spaced-repetition mistake notebook shared by desktop and web.
+const DRILL_LIMIT: u64 = 120
+const DRILL_MAX_BOX: u64 = 5
+const DRILL_MAX_LINE: u64 = 4
+const DRILL_MAX_RECORD_BYTES: u64 = 640
+const DRILL_MAX_BYTES: u64 = DRILL_LIMIT * (DRILL_MAX_RECORD_BYTES + 16)
+const DRILL_HARVEST_PER_GAME: u64 = 3
+const DRILL_INTERVALS: [u64; 6] = [0, 86_400, 259_200, 604_800, 1_209_600, 2_592_000]
+
+struct Drill {
+    id: u64
+    fen: str
+    played: Move
+    best: Move
+    kind: MomentKind = .TurningPoint
+    created: u64 = 0
+    due: u64 = 0
+    box: u64 = 0
+    attempts: u64 = 0
+    solved: u64 = 0
+    line: Vec<Move> = []
+    motif: str = ""
+    nudge: str = ""
+    detail: str = ""
+}
+
+priv fn sanitize_drill_field(text: str, max_bytes: u64) -> str {
+    let cleaned = text.replace("|", " ").replace("\n", " ").replace("\r", " ").replace("\t", " ")
+    let trimmed = std.text.trim_view(cleaned).to_owned()
+    let bytes = std.bytes.of_str(trimmed)
+    if bytes.len() <= max_bytes { return trimmed }
+    // Walk back to a UTF-8 character boundary.
+    let end = max_bytes
+    while end > 0 && (bytes[end] & 0xc0) == 0x80 {
+        end -= 1
+    }
+    let slice = std.text.from_utf8_slice(bytes.view_of()[0..end]) catch {
+        std.Malformed { .. } => return ""
+    }
+    std.text.trim_view(slice).to_owned()
+}
+
+priv fn encode_drill_move(m: Move) -> str {
+    let promo: u64 = match m.promotion {
+        .None => 0
+        .Some(.Queen) => 1
+        .Some(.Rook) => 2
+        .Some(.Bishop) => 3
+        .Some(.Knight) => 4
+    }
+    let origin: u64 = m.origin
+    let target: u64 = m.target
+    "$origin,$target,$promo"
+}
+
+priv fn decode_drill_move(text: str) -> Option<Move> {
+    let fields = text.split(",")
+    if fields.len() != 3 { return .None }
+    let a = std.num.parse_u64(fields[0]) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    let b = std.num.parse_u64(fields[1]) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    let promotion: Option<Promotion> = match fields[2] {
+        "0" => .None
+        "1" => .Some(.Queen)
+        "2" => .Some(.Rook)
+        "3" => .Some(.Bishop)
+        "4" => .Some(.Knight)
+        _ => return .None
+    }
+    Move.from_indices(a, b, promotion)
+}
+
+priv fn drill_move_san(before: Layout, m: Move) -> str {
+    let .Some(piece) = before.cells[m.origin] else { return "" }
+    let .Some(after) = before.after(m) else { return "" }
+    let san = before.algebraic(m, piece)
+    if after.checked(after.turn) {
+        san.push(if after.has_move() { "+" } else { "#" })
+    }
+    san
+}
+
+priv fn validate_drill_line(before: Layout, moves: Vec<Move>) -> Vec<Move> {
+    let out = Vec.with_capacity<Move>(DRILL_MAX_LINE)
+    let cur = before.clone()
+    let limit = std.num.min(moves.len(), DRILL_MAX_LINE)
+    for i in 0..limit {
+        let m = moves[i]
+        let .Some(after) = cur.after(m) else { break }
+        out.push(m)
+        cur = after
+    }
+    out
+}
+
+fn Drill.position(d: Drill) -> Option<Position> {
+    Position.from_fen(d.fen)
+}
+
+fn Drill.side(d: Drill) -> Side {
+    if d.position() is .Some(p) { p.layout.turn } else { .White }
+}
+
+fn Drill.is_due(d: Drill, now_sec: u64) -> bool {
+    d.due <= now_sec
+}
+
+fn Drill.mastered(d: Drill) -> bool {
+    d.box >= DRILL_MAX_BOX
+}
+
+fn Drill.played_san(d: Drill) -> str {
+    if d.played == d.best { return "" }
+    let .Some(p) = d.position() else { return "" }
+    drill_move_san(p.layout, d.played)
+}
+
+fn Drill.prompt_detail(d: Drill) -> str {
+    let played = d.played_san()
+    let clue = if !d.nudge.is_empty() { d.nudge.clone() } else { "Find the stronger move here." }
+    if !played.is_empty() {
+        "You played $played here. $clue"
+    } else {
+        clue
+    }
+}
+
+fn Drill.status_label(d: Drill, now_sec: u64) -> str {
+    if d.due <= now_sec { return "Due now" }
+    if d.box >= DRILL_MAX_BOX { return "Mastered" }
+    let remaining = d.due - now_sec
+    if remaining < 3600 {
+        let mins = std.num.max(remaining / 60, 1)
+        return "In ${mins}m"
+    }
+    if remaining < 86_400 {
+        let hrs = std.num.max(remaining / 3600, 1)
+        return "In ${hrs}h"
+    }
+    let days = (remaining + 43_200) / 86_400
+    "In ${std.num.max(days, 1)}d"
+}
+
+fn drill_interval_label(box: u64) -> str {
+    match std.num.min(box, DRILL_MAX_BOX) {
+        0 => "now"
+        1 => "1 day"
+        2 => "3 days"
+        3 => "7 days"
+        4 => "14 days"
+        _ => "30 days"
+    }
+}
+
+fn Drill.advice(d: Drill) -> Advice {
+    let focal: [Option<Square>; 2] = [.None, .None]
+    if d.position() is .Some(p) {
+        let (_, _, f) = classify_move(p.layout, d.best, d.line, 0)
+        focal = f
+    }
+    Advice {
+        ply: 0,
+        title: if d.motif.is_empty() { "Key tactic" } else { d.motif.clone() },
+        detail: if d.detail.is_empty() { "This move improves your position." } else { d.detail.clone() },
+        suggestion: d.best,
+        kind: d.kind,
+        focal,
+        refutation: .None,
+        win_before: 50,
+        win_after: 50,
+        nudge: d.nudge.clone(),
+        line: d.line.clone(),
+    }
+}
+
+fn Drill.encode(d: Drill) -> str {
+    let kind_s = match d.kind {
+        .MissedChance => "M"
+        .TurningPoint | .Hint | .ResourcefulSave => "T"
+    }
+    let line_s = ""
+    let limit = std.num.min(d.line.len(), DRILL_MAX_LINE)
+    for i in 0..limit {
+        if i > 0 { line_s.push(";") }
+        line_s.push(encode_drill_move(d.line[i]))
+    }
+    let motif = sanitize_drill_field(d.motif, 48)
+    let nudge = sanitize_drill_field(d.nudge, 140)
+    let detail = sanitize_drill_field(d.detail, 200)
+    "D1|${d.id}|${d.fen}|${encode_drill_move(d.played)}|${encode_drill_move(d.best)}|$kind_s|${d.created}|${d.due}|${d.box}|${d.attempts}|${d.solved}|$line_s|$motif|$nudge|$detail"
+}
+
+fn Drill.decode(line: str) -> Option<Drill> {
+    if line.is_empty() || line.len() > DRILL_MAX_RECORD_BYTES { return .None }
+    let parts = line.split("|")
+    if parts.len() != 15 || parts[0] != "D1" { return .None }
+    let id = std.num.parse_u64(parts[1]) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    let .Some(pos) = Position.from_fen(parts[2]) else { return .None }
+    if pos.outcome != .Playing { return .None }
+    if pos.layout.zobrist() != id { return .None }
+    let .Some(played) = decode_drill_move(parts[3]) else { return .None }
+    let .Some(best) = decode_drill_move(parts[4]) else { return .None }
+    if pos.layout.after(played).is_none() || pos.layout.after(best).is_none() { return .None }
+    let kind: MomentKind = match parts[5] {
+        "T" => .TurningPoint
+        "M" => .MissedChance
+        _ => return .None
+    }
+    let created = std.num.parse_u64(parts[6]) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    let due = std.num.parse_u64(parts[7]) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    let box = std.num.parse_u64(parts[8]) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    let attempts = std.num.parse_u64(parts[9]) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    let solved = std.num.parse_u64(parts[10]) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    if box > DRILL_MAX_BOX || solved > attempts { return .None }
+    let parsed_line = Vec.with_capacity<Move>(DRILL_MAX_LINE)
+    if !parts[11].is_empty() {
+        let items = parts[11].split(";")
+        if items.len() > DRILL_MAX_LINE { return .None }
+        let cur = pos.layout.clone()
+        for item in items {
+            let .Some(lm) = decode_drill_move(item) else { return .None }
+            let .Some(after) = cur.after(lm) else { return .None }
+            parsed_line.push(lm)
+            cur = after
+        }
+    }
+    let motif = sanitize_drill_field(parts[12], 48)
+    let nudge = sanitize_drill_field(parts[13], 140)
+    let detail = sanitize_drill_field(parts[14], 200)
+    if motif.is_empty() { return .None }
+    let drill = Drill {
+        id,
+        fen: pos.fen(),
+        played,
+        best,
+        kind,
+        created,
+        due,
+        box,
+        attempts,
+        solved,
+        line: move parsed_line,
+        motif,
+        nudge,
+        detail,
+    }
+    if drill.encode() != line { return .None }
+    .Some(drill)
+}
+
+fn drill_from_moment(pos_at_ply: Position, played: Move, a: Advice, now_sec: u64) -> Option<Drill> {
+    if pos_at_ply.outcome != .Playing { return .None }
+    if pos_at_ply.layout.after(a.suggestion).is_none() { return .None }
+    let safe_played = if pos_at_ply.layout.after(played).is_some() { played } else { a.suggestion }
+    let kind: MomentKind = match a.kind {
+        .MissedChance => .MissedChance
+        .TurningPoint | .Hint | .ResourcefulSave => .TurningPoint
+    }
+    let motif = sanitize_drill_field(if a.title.is_empty() { "Key tactic" } else { a.title.clone() }, 48)
+    if motif.is_empty() { return .None }
+    let raw_nudge = if a.nudge.is_empty() { nudge_for_move(pos_at_ply.layout, a.suggestion, motif) } else { a.nudge.clone() }
+    let nudge = sanitize_drill_field(raw_nudge, 140)
+    let detail = sanitize_drill_field(a.detail, 200)
+    let raw_line: Vec<Move> = if a.line.is_empty() {
+        let single = Vec.with_capacity<Move>(1)
+        single.push(a.suggestion)
+        single
+    } else { a.line.clone() }
+    let line = validate_drill_line(pos_at_ply.layout, raw_line)
+    .Some(Drill {
+        id: pos_at_ply.layout.zobrist(),
+        fen: pos_at_ply.fen(),
+        played: safe_played,
+        best: a.suggestion,
+        kind,
+        created: now_sec,
+        due: now_sec,
+        box: 0,
+        attempts: 0,
+        solved: 0,
+        line: move line,
+        motif,
+        nudge,
+        detail,
+    })
+}
+
+fn has_drill(deck: Vec<Drill>, id: u64) -> bool {
+    for d in deck {
+        if d.id == id { return true }
+    }
+    false
+}
+
+priv fn evict_drill_index(deck: Vec<Drill>) -> u64 {
+    let pick: u64 = 0
+    for i in 1..deck.len() {
+        let a = deck[i]
+        let b = deck[pick]
+        let better = a.box > b.box ||
+            (a.box == b.box && a.due > b.due) ||
+            (a.box == b.box && a.due == b.due && a.created < b.created)
+        if better { pick = i }
+    }
+    pick
+}
+
+// Insert a new mistake or refresh an existing one if repeated in a new game.
+fn upsert_drill(mut deck: Vec<Drill>, move drill: Drill, now_sec: u64) -> bool {
+    for i in 0..deck.len() {
+        if deck[i].id == drill.id {
+            let existing = deck[i]
+            deck[i] = Drill {
+                id: existing.id,
+                fen: drill.fen,
+                played: drill.played,
+                best: drill.best,
+                kind: drill.kind,
+                created: existing.created,
+                due: now_sec,
+                box: existing.box.saturating_sub(1),
+                attempts: existing.attempts,
+                solved: existing.solved,
+                line: drill.line,
+                motif: drill.motif,
+                nudge: drill.nudge,
+                detail: drill.detail,
+            }
+            return true
+        }
+    }
+    if deck.len() >= DRILL_LIMIT {
+        let evict = evict_drill_index(deck)
+        let next = Vec.with_capacity<Drill>(DRILL_LIMIT)
+        next.push(move drill)
+        for i in 0..deck.len() {
+            if i != evict { next.push(deck[i].clone()) }
+        }
+        deck = move next
+    } else {
+        let next = Vec.with_capacity<Drill>(deck.len() + 1)
+        next.push(move drill)
+        for item in deck { next.push(item.clone()) }
+        deck = move next
+    }
+    true
+}
+
+// Harvest up to DRILL_HARVEST_PER_GAME human mistakes from a finished game review.
+fn harvest_drills(mut deck: Vec<Drill>, source: Position, moments: Vec<Advice>,
+    focus: Option<Side>, now_sec: u64) -> u64 {
+    if moments.is_empty() || source.played.is_empty() { return 0 }
+    // Replay once and extract positions matching interactive mistake moments.
+    let cur = source.root()
+    let harvested: u64 = 0
+    for ply in 0..source.played.len() {
+        let played_move = source.played[ply]
+        for a in moments {
+            if harvested >= DRILL_HARVEST_PER_GAME { break }
+            if a.ply != ply { continue }
+            if a.kind != .TurningPoint && a.kind != .MissedChance { continue }
+            if focus is .Some(side) && cur.layout.turn != side { continue }
+            if drill_from_moment(cur, played_move, a, now_sec) is .Some(drill) {
+                if upsert_drill(mut deck, move drill, now_sec) {
+                    harvested += 1
+                }
+            }
+        }
+        if !cur.commit(played_move) { break }
+    }
+    harvested
+}
+
+fn bookmark_moment_drill(mut deck: Vec<Drill>, source: Position, a: Advice, now_sec: u64) -> bool {
+    if a.ply > source.played.len() { return false }
+    let cur = source.root()
+    for i in 0..a.ply {
+        if !cur.commit(source.played[i]) { return false }
+    }
+    let played = if a.ply < source.played.len() { source.played[a.ply] } else { a.suggestion }
+    let .Some(drill) = drill_from_moment(cur, played, a, now_sec) else { return false }
+    upsert_drill(mut deck, move drill, now_sec)
+}
+
+fn record_drill_result(mut deck: Vec<Drill>, id: u64, clean_solve: bool, now_sec: u64) -> Option<Drill> {
+    for i in 0..deck.len() {
+        if deck[i].id != id { continue }
+        let cur = deck[i].clone()
+        let next_box: u64 = if clean_solve { std.num.min(cur.box + 1, DRILL_MAX_BOX) } else { 0 }
+        let interval = DRILL_INTERVALS[next_box]
+        let next_due = if now_sec <= std.u64.MAX - interval { now_sec + interval } else { std.u64.MAX }
+        let updated = Drill {
+            id: cur.id,
+            fen: cur.fen,
+            played: cur.played,
+            best: cur.best,
+            kind: cur.kind,
+            created: cur.created,
+            due: next_due,
+            box: next_box,
+            attempts: cur.attempts + 1,
+            solved: cur.solved + (if clean_solve { 1 } else { 0 }),
+            line: cur.line,
+            motif: cur.motif,
+            nudge: cur.nudge,
+            detail: cur.detail,
+        }
+        deck[i] = updated.clone()
+        return .Some(updated)
+    }
+    .None
+}
+
+fn remove_drill(mut deck: Vec<Drill>, id: u64) -> bool {
+    let found = false
+    let next = Vec.with_capacity<Drill>(deck.len())
+    for d in deck {
+        if d.id == id && !found {
+            found = true
+        } else {
+            next.push(d.clone())
+        }
+    }
+    if found { deck = move next }
+    found
+}
+
+fn drill_counts(deck: Vec<Drill>, now_sec: u64) -> (u64, u64, u64) {
+    let total = deck.len()
+    let due: u64 = 0
+    let mastered: u64 = 0
+    for d in deck {
+        if d.is_due(now_sec) { due += 1 }
+        if d.mastered() { mastered += 1 }
+    }
+    (total, due, mastered)
+}
+
+fn drill_practice_queue(deck: Vec<Drill>, now_sec: u64, include_all: bool) -> Vec<u64> {
+    let out = Vec.with_capacity<u64>(deck.len())
+    for i in 0..deck.len() {
+        if deck[i].is_due(now_sec) { out.push(i) }
+    }
+    if out.is_empty() && include_all {
+        for i in 0..deck.len() { out.push(i) }
+    }
+    // Order by lowest Leitner box first, then earliest due date, then newest mistake.
+    out.sort_by { a, b =>
+        let da = deck[a]
+        let db = deck[b]
+        if da.box != db.box { return std.Ord.cmp(da.box, db.box) }
+        if da.due != db.due { return std.Ord.cmp(da.due, db.due) }
+        std.Ord.cmp(db.created, da.created)
+    }
+    out
+}
+
+fn drill_top_motifs(deck: Vec<Drill>, limit: u64) -> Vec<(str, u64)> {
+    let names: Vec<str> = []
+    let counts: Vec<u64> = []
+    for d in deck {
+        let label = if d.motif.is_empty() { "Key tactic" } else { d.motif.clone() }
+        let matched = for i in 0..names.len() {
+            if names[i] == label {
+                counts[i] += 1
+                break true
+            }
+        } else { false }
+        if !matched {
+            names.push(move label)
+            counts.push(1)
+        }
+    }
+    let pairs = Vec.with_capacity<(str, u64)>(names.len())
+    for i in 0..names.len() {
+        pairs.push((names[i].clone(), counts[i]))
+    }
+    pairs.sort_by { a, b =>
+        if a.1 != b.1 { return std.Ord.cmp(b.1, a.1) }
+        std.Ord.cmp(a.0, b.0)
+    }
+    let out = Vec.with_capacity<(str, u64)>(std.num.min(pairs.len(), limit))
+    for i in 0..std.num.min(pairs.len(), limit) {
+        out.push(pairs[i].clone())
+    }
+    out
+}
+
+fn encode_drills(deck: Vec<Drill>) -> str {
+    let out = ""
+    let limit = std.num.min(deck.len(), DRILL_LIMIT)
+    for i in 0..limit {
+        out.push(deck[i].encode())
+        out.push("\n")
+    }
+    out
+}
+
+fn decode_drills(text: str) -> (Vec<Drill>, bool) {
+    let out: Vec<Drill> = []
+    if text.is_empty() { return (out, false) }
+    let warning = !text.ends_with("\n")
+    let lines = text.lines()
+    for line in lines {
+        if out.len() >= DRILL_LIMIT {
+            warning = true
+            break
+        }
+        if line.is_empty() { continue }
+        let .Some(drill) = Drill.decode(line) else {
+            warning = true
+            continue
+        }
+        if has_drill(out, drill.id) {
+            warning = true
+            continue
+        }
+        out.push(move drill)
+    }
+    (out, warning)
+}

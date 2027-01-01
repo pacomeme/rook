@@ -120,15 +120,81 @@ priv fn move_rows(mut v: ui.View<Msg>, b: Board, start: u64, top: f64) {
     }
 }
 
+priv fn drill_miniature(mut v: ui.View<Msg>, images: Pieces, set: ChessSet, layout: Layout, x: f64, y: f64) {
+    let colors = set.palette()
+    let light = solid(mut v, colors.light)
+    let dark = solid(mut v, colors.dark)
+    block(mut v, "light", x, y, 48.0, 48.0, light)
+    for i in 0..64 {
+        let u = x + (i % 8).to_f64() * 6.0
+        let t = y + (i / 8).to_f64() * 6.0
+        if (i + i / 8) % 2 == 1 { block(mut v, "dark$i", u, t, 6.0, 6.0, dark) }
+        if layout.cells[i] is .Some(piece) {
+            image(mut v, "piece$i", u, t, 6.0, images.image(piece, 6.0, set))
+        }
+    }
+}
+
+priv fn drill_rows(mut v: ui.View<Msg>, b: Board, start: u64, count: u64) {
+    let (total, due, mastered) = drill_counts(b.drills, b.clock_sec)
+    if total == 0 {
+        v.stack("empty-drills", at(16.0, 54.0)) { mut v =>
+            v.text_box("msg", "Missed tactics and blunders from games against Rook collect here for spaced practice.",
+                .Fixed { pt: 288.0 }, .Hug, text_style(mut v, 13.0, ui.FACE_MEDIUM, 0xB6BDC5))
+        }
+        return
+    }
+    let summary = "$due due  ·  $total saved"
+    if mastered > 0 { summary.push("  ·  $mastered mastered") }
+    label(mut v, "drill-summary", 16.0, 38.0, summary, text_style(mut v, 11.5, ui.FACE_MEDIUM, 0xBCBFB9))
+    let motifs = drill_top_motifs(b.drills, 2)
+    let cta_y: f64 = 58.0
+    if !motifs.is_empty() {
+        let pattern_line = "Top: ${motifs[0].0} (${motifs[0].1})"
+        if motifs.len() > 1 { pattern_line.push("  ·  ${motifs[1].0} (${motifs[1].1})") }
+        label(mut v, "drill-motifs", 16.0, 54.0, pattern_line, text_style(mut v, 11.0, ui.FACE_MEDIUM, ACCENT))
+        cta_y = 74.0
+    }
+    let cta_label = if due > 0 { "Practice $due due" } else { "Practice all ($total)" }
+    study_button(mut v, "practice-all", 12.0, cta_y, 296.0, cta_label, .PracticeDrills, 0, true, cta_label)
+    let list_y = cta_y + 40.0
+    for i in start..std.num.min(total, start + count) {
+        let d = b.drills[i]
+        let selected = b.study_focus(i)
+        let status = d.status_label(b.clock_sec)
+        let status_color: u32 = if d.is_due(b.clock_sec) { ACCENT } else if d.mastered() { 0x8CD8A0 } else { 0xB6BDC5 }
+        let played = d.played_san()
+        let sub = if !played.is_empty() { "Played $played  ·  $status" } else { status.clone() }
+        v.stack("drill$i", at(12.0, list_y + (i - start).to_f64() * 68.0)) { mut v =>
+            let style = v.style(ui.Style {
+                bg: .Some(ui.Color.from_rgb(if selected > 0 { 0x393E44 } else { 0x303438 }, 1.0)),
+                hover_bg: .Some(ui.Color.from_rgb(0x41464B, 1.0)), radius: 6.0,
+                border: if selected > 0 { .Some(ui.Color.from_rgb(ACCENT, 1.0)) } else { .None },
+                border_w: if selected > 0 { 1.0 } else { 0.0 }
+            })
+            v.button_box("open", "", .Fixed { pt: 262.0 }, .Fixed { pt: 62.0 }, style, .Tool { tool: .StartDrill { id: d.id } })
+            v.describe_label("Practice ${d.motif}, $sub")
+            if selected > 0 { v.request_a11y_focus(selected) }
+            if d.position() is .Some(pos) {
+                drill_miniature(mut v, b.images, b.display.set, pos.layout, 7.0, 7.0)
+            }
+            label(mut v, "motif", 64.0, 11.0, d.motif, text_style(mut v, 13.0, ui.FACE_SEMIBOLD, LABEL))
+            label(mut v, "meta", 64.0, 34.0, sub, text_style(mut v, 11.5, ui.FACE_MEDIUM, status_color))
+            study_button(mut v, "del", 266.0, 15.0, 30.0, "×", .RemoveDrill { id: d.id }, 0, false, "Remove ${d.motif} drill")
+        }
+    }
+}
+
 priv fn shortcut_rows(mut v: ui.View<Msg>) {
     let mod_key = if std.os.target() is .MacOs { "⌘" } else { "Ctrl+" }
-    let rows: [(str, str); 11] = [
+    let rows: [(str, str); 12] = [
         ("Right-click", "Mark square or arrow"),
         ("Shift / Alt / Ctrl", "Coral / Sage / Sky mark"),
         ("Click on Rook’s turn", "Queue premove"),
         ("Scroll on board", "Step review moves"),
         ("← / →  ·  ↑ / ↓", "Step · Start / End"),
         ("H  ·  A", "Hint · Explore"),
+        ("T  ·  D", "Show threat · Notebook"),
         ("F  ·  ${mod_key}Z", "Flip · Undo"),
         ("P  ·  M", "Play options · More"),
         ("R  ·  G", "Moves · Games"),
@@ -139,7 +205,7 @@ priv fn shortcut_rows(mut v: ui.View<Msg>) {
     let key_style = text_style(mut v, 11.5, ui.FACE_MONO, ACCENT)
     let desc_style = text_style(mut v, 12.0, ui.FACE_MEDIUM, LABEL)
     for i in 0..rows.len() {
-        let y = 52.0 + i.to_f64() * 24.0
+        let y = 50.0 + i.to_f64() * 23.0
         if i > 0 { block(mut v, "srule$i", 16.0, y - 3.0, 288.0, 1.0, rule) }
         label(mut v, "skey$i", 16.0, y + 3.0, rows[i].0, key_style)
         label(mut v, "sdesc$i", 156.0, y + 3.0, rows[i].1, desc_style)
@@ -151,20 +217,22 @@ fn study_panel(mut v: ui.View<Msg>, b: Board, grid: Grid) {
         .Moves => "Scoresheet"
         .Tools => "Board tools"
         .History => if b.partial_history { "Some games unreadable" } else { "Recent games" }
+        .Drills => if b.partial_drills { "Notebook (some unreadable)" } else { "Mistake notebook" }
         .Shortcuts => "Shortcuts"
         .Closed => return
     }
     let eco: Option<OpeningInfo> = if b.shelf == .Moves { b.line().position.opening_info() } else { .None }
     let eco_h: f64 = if eco.is_some() { 18.0 } else { 0.0 }
     let height: f64 = match b.shelf {
-        .Tools => 266.0
+        .Tools => 307.0
         .History => if b.recent.is_empty() { 106.0 } else { 58.0 + std.num.min(3, b.recent.len()).to_f64() * 86.0 }
+        .Drills => if b.drills.is_empty() { 116.0 } else { 122.0 + std.num.min(3, b.drills.len()).to_f64() * 68.0 }
         .Moves => {
             let p = b.line().position
             let rows = std.num.min(6, (p.ply + p.sheet_indent() + 1) / 2)
             (if rows == 0 { 140.0 } else { 102.0 + rows.to_f64() * 37.0 }) + eco_h
         }
-        .Shortcuts => 324.0
+        .Shortcuts => 332.0
         .Closed => return
     }
     let x = grid.x + (grid.side - 320.0) * 0.5
@@ -183,7 +251,7 @@ fn study_panel(mut v: ui.View<Msg>, b: Board, grid: Grid) {
         let offset: u64 = if moves { 1 } else { 0 }
         let indent = if moves { b.line().position.sheet_indent() } else { 0u64 }
         let start = (b.tool_cursor + indent).saturating_sub(offset) / page * page
-        if moves || b.shelf == .History {
+        if moves || b.shelf == .History || b.shelf == .Drills {
             if start > 0 {
                 study_button(mut v, "previous", 198.0, 9.0, 32.0, "←",
                     .Focus { index: start + offset - indent - 1 }, 0, false, "Previous page")
@@ -193,18 +261,29 @@ fn study_panel(mut v: ui.View<Msg>, b: Board, grid: Grid) {
                     .Focus { index: start + page + offset - indent }, 0, false, "Next page")
             }
         }
+        if b.shelf == .History && !b.drills.is_empty() && start == 0 {
+            let (_, due, _) = drill_counts(b.drills, b.clock_sec)
+            let lbl = if due > 0 { "Drills ($due)" } else { "Drills" }
+            study_button(mut v, "open-drills", 132.0, 9.0, 98.0, lbl, .Drills, 0, due > 0, "Open mistake notebook")
+        }
         match b.shelf {
             .Moves => move_rows(mut v, b, start, 52.0 + eco_h)
             .History => history_rows(mut v, b, b.images, start, 3)
+            .Drills => drill_rows(mut v, b, start, 3)
             .Tools => {
-                for i in 0..STUDY_TOOLS.len() {
+                for i in 0..8 {
                     let tool = STUDY_TOOLS[i]
                     study_button(mut v, "tool$i", 12.0 + (i % 2).to_f64() * 152.0, 54.0 + (i / 2).to_f64() * 41.0,
                         144.0, tool.caption(), tool, b.study_focus(i))
                 }
-                let s_idx = STUDY_TOOLS.len()
-                study_button(mut v, "tool$s_idx", 12.0, 54.0 + 4.0 * 41.0, 296.0, "Keyboard shortcuts  (?)",
-                    .Shortcuts, b.study_focus(s_idx), false, "Keyboard shortcuts")
+                let (_, due, _) = drill_counts(b.drills, b.clock_sec)
+                let drill_cap = if due > 0 { "Mistake notebook  ·  $due due" } else { "Mistake notebook  (D)" }
+                study_button(mut v, "tool8", 12.0, 218.0, 296.0, drill_cap,
+                    .Drills, b.study_focus(8), due > 0, "Mistake notebook")
+                study_button(mut v, "tool9", 12.0, 259.0, 296.0, "Keyboard shortcuts  (?)",
+                    .Shortcuts, b.study_focus(9), false, "Keyboard shortcuts")
+                study_button(mut v, "tool10", 166.0, 9.0, 102.0, "Show threat",
+                    .Threat, b.study_focus(10))
             }
             .Shortcuts => shortcut_rows(mut v)
             .Closed => {}

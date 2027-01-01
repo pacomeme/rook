@@ -23,8 +23,9 @@ if (!notices) throw Error('THIRD-PARTY-NOTICES.txt must not be empty.');
 const license = readFileSync('LICENSE', 'utf8').trimEnd();
 if (!license) throw Error('LICENSE must not be empty.');
 
-// Allow for LLVM differences across hosts. The page embeds gzipped Wasm.
-const MAX_WASM_BYTES = 344 * 1024;
+// Allow for the coaching code and LLVM size differences across hosts.
+// The standalone page embeds gzipped Wasm and has its own byte budget.
+const MAX_WASM_BYTES = 360 * 1024;
 const MAX_HTML_BYTES = 432 * 1024;
 
 // Keep the Mac UI and its native FFI out of the freestanding Wasm package.

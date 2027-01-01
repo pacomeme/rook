@@ -147,7 +147,14 @@ priv fn result_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
     let moves = if count == 1 { "1 move" } else { "$count moves" }
     let heading = p.status()
     if count > 0 { heading.push("  ·  $moves") }
-    label(mut v, "result", 14.0, 5.0, heading, text_style(mut v, 14.0, ui.FACE_SEMIBOLD, LABEL), true)
+    let arc = b.review_arc()
+    let h_font = ui.Font.sized(11.0, ui.FACE_MEDIUM)
+    let h_w = if b.harvested_notice.is_empty() { 0.0 } else { v.measure_text(b.harvested_notice, h_font).to_f64().ceil() }
+    let head_w = v.measure_text(heading, ui.Font.sized(14.0, ui.FACE_SEMIBOLD)).to_f64().ceil()
+    let show_both = !compact && head_w + 40.0 + h_w <= w
+    let show_arc = b.notice.is_empty() && !b.guard_prompt && !arc.is_empty() && (h_w == 0.0 || show_both)
+    let head_y: f64 = if show_arc { 3.0 } else { 5.0 }
+    label(mut v, "result", 14.0, head_y, heading, text_style(mut v, 14.0, ui.FACE_SEMIBOLD, LABEL), true)
     // Keep the invitation and its hit targets off the final position, even
     // when the mating piece is on the bottom rank.
     let detail_w = w - 28.0 - (if b.guard_prompt { 202.0 } else { 0.0 })
@@ -157,16 +164,25 @@ priv fn result_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
             "Turn on Blunder guard to warn before losing material or allowing mate")
         study_button(mut v, "dismiss-guard", w - 40.0, y, 32.0, "×", .DismissGuard, 0, false,
             "Dismiss Blunder guard suggestion")
+    } else if show_arc && h_w > 0.0 {
+        label(mut v, "harvested", w - 14.0 - h_w, 5.0, b.harvested_notice,
+            text_style(mut v, 11.0, ui.FACE_MEDIUM, ACCENT), true)
     }
     let detail = if !b.notice.is_empty() && !b.guard_prompt {
         b.notice.clone()
+    } else if show_arc {
+        arc
+    } else if !b.harvested_notice.is_empty() && !b.guard_prompt {
+        b.harvested_notice.clone()
     } else if p.opening_info() is .Some(info) {
         fit_eco_line(mut v, info, ui.Font.sized(if compact { 11.0 } else { 13.0 }, ui.FACE_MEDIUM), detail_w)
     } else if p.ply > 0 { "Last move  ${p.notation()}" } else { "Starting position" }
-    v.stack("detail", at(14.0, 24.0)) { mut v =>
+    let detail_y: f64 = if show_arc { 20.0 } else { 24.0 }
+    let detail_size: f32 = if show_arc { if compact { 10.5 } else { 11.5 } } else if compact { 11.0 } else { 13.0 }
+    v.stack("detail", at(14.0, detail_y)) { mut v =>
         v.text_box("message", detail, .Fixed { pt: detail_w.to_f32() }, .Hug,
-            text_style(mut v, if compact { 11.0 } else { 13.0 }, ui.FACE_MEDIUM, 0xBCBFB9))
-        if !b.notice.is_empty() && !b.guard_prompt { v.describe_live_polite() }
+            text_style(mut v, detail_size, ui.FACE_MEDIUM, 0xBCBFB9))
+        if !b.guard_prompt && (show_arc || !b.notice.is_empty() || h_w > 0.0) { v.describe_live_polite() }
     }
     let rematch_width: f64 = if compact { 78.0 } else { 100.0 }
     let new_width: f64 = if compact { 82.0 } else { 100.0 }

@@ -318,6 +318,25 @@ priv fn study(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: r
     assert !board.hint_nudged && board.advice.is_some()
     snapshot(mut window, mut scene, board, "build/hint-revealed.png")
     scene.input(mut board, .Key { key: .Escape })
+    let saved_for_threat = board.game.clone()
+    assert board.load_document("1. e4 e5 2. Qh5 Nc6 3. Bc4 *", false)
+    scene.invalidate()
+    let _ = scene.step_host(board, mut window)
+    scene.input(mut board, .Key { key: .Char { ch: 't' } })
+    assert board.threat is .Found { .. }
+    snapshot(mut window, mut scene, board, "build/threat-lens.png")
+    resize(mut window, mut scene, mut board, rook.MIN_WIDTH, rook.MIN_HEIGHT)
+    snapshot(mut window, mut scene, board, "build/threat-lens-minimum.png")
+    let before_preview = board.game.record()
+    click(mut scene, mut board, 271.0, 375.0)
+    assert board.preview_layout.is_some()
+    assert board.game.record() == before_preview
+    scene.input(mut board, .Key { key: .Escape })
+    assert !board.threat.is_active() && board.preview_layout.is_none()
+    board.game = move saved_for_threat
+    resize(mut window, mut scene, mut board, rook.WIDTH, rook.HEIGHT)
+    scene.invalidate()
+    let _ = scene.step_host(board, mut window)
     for i in 0..4 {
         let g = board.game.clone()
         assert g.seek(3 - i)
@@ -425,6 +444,15 @@ priv fn rules(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: r
     snapshot(mut window, mut scene, board, "build/variation-mate.png")
     scene.input(mut board, .Key { key: .Escape })
     assert board.review.is_none() && board.game.position.ply == 4
+    let rev = rook.GameReview.start(board.game.position)
+    assert rev.advance(5, 8000)
+    assert !rev.arc().is_empty()
+    board.review_pass = .Some(move rev)
+    scene.invalidate()
+    snapshot(mut window, mut scene, board, "build/game-arc.png")
+    resize(mut window, mut scene, mut board, rook.MIN_WIDTH, rook.MIN_HEIGHT)
+    snapshot(mut window, mut scene, board, "build/game-arc-minimum.png")
+    resize(mut window, mut scene, mut board, rook.WIDTH, rook.HEIGHT)
     let _ = scene.step_host(board, mut window)
     click(mut scene, mut board, 410.0, 648.0)
     assert board.game.position.ply == 0
@@ -494,6 +522,49 @@ priv fn native_round_trip(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, 
     assert board.game.record() == record
 }
 
+priv fn drills_notebook(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: rook.Board)
+    needs { ui.WindowHost } {
+    board.clock_sec = 20_000
+    board.drills = []
+    let .Some(p1) = rook.Position.from_fen("6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1") else { assert false; return }
+    let .Some(p2) = rook.Position.from_fen("rnbqkbnr/pppp1ppp/8/4p3/6P1/5P2/PPPPP2P/RNBQKBNR b KQkq - 0 2") else { assert false; return }
+    let a1 = rook.Advice {
+        ply: 0, title: "Back-rank mate", detail: "Rd8# delivers checkmate.",
+        suggestion: rook.Move { origin: rook.Square(59), target: rook.Square(3) }, kind: .MissedChance,
+        nudge: "Your rook on d1 can deliver checkmate in one.",
+        line: [rook.Move { origin: rook.Square(59), target: rook.Square(3) }],
+    }
+    let a2 = rook.Advice {
+        ply: 0, title: "Mate in one", detail: "Qh4# delivers checkmate.",
+        suggestion: rook.Move { origin: rook.Square(3), target: rook.Square(39) }, kind: .TurningPoint,
+        nudge: "Black to move. Can you find checkmate in one?",
+        line: [rook.Move { origin: rook.Square(3), target: rook.Square(39) }],
+    }
+    let .Some(d1) = rook.drill_from_moment(p1, rook.Move { origin: rook.Square(53), target: rook.Square(45) }, a1, 19_000) else { assert false; return }
+    let .Some(d2) = rook.drill_from_moment(p2, rook.Move { origin: rook.Square(11), target: rook.Square(27) }, a2, 19_500) else { assert false; return }
+    assert rook.upsert_drill(mut board.drills, move d1, 19_000)
+    assert rook.upsert_drill(mut board.drills, move d2, 19_500)
+    scene.invalidate()
+    let _ = scene.step_host(board, mut window)
+    scene.input(mut board, .Key { key: .Char { ch: 'd' } })
+    assert board.shelf == .Drills
+    snapshot(mut window, mut scene, board, "build/drills-notebook.png")
+    board.study(.PracticeDrills)
+    assert board.drill_session.is_some()
+    scene.invalidate()
+    snapshot(mut window, mut scene, board, "build/drills-active.png")
+    // Solve White's Rd8# (d1=59 -> d8=3)
+    click(mut scene, mut board, 252.0, 540.0)
+    click(mut scene, mut board, 252.0, 36.0)
+    assert board.retry_feedback is .Some(rf) && rf.accepted
+    snapshot(mut window, mut scene, board, "build/drills-solved.png")
+    board.study(.Return)
+    assert board.drill_session.is_none()
+    board.drills = []
+    scene.invalidate()
+    let _ = scene.step_host(board, mut window)
+}
+
 pub fn main() -> u8 {
     provide { ui.WindowHost, std.sys.SystemStdio, rook.Platform, rook.Feedback, rook.Updater, std.sys.SystemEnv, std.sys.MemFs, std.sys.Clock.Live } {
         let title = rook.title_height()
@@ -549,6 +620,7 @@ pub fn main() -> u8 {
         assert board.game.position.notation() == "2. Nc3"
         snapshot(mut window, mut scene, board, "build/knight.png")
         study(mut window, mut scene, mut board)
+        drills_notebook(mut window, mut scene, mut board)
         rules(mut window, mut scene, mut board)
         continue_game(mut window, mut scene, mut board)
         native_round_trip(mut window, mut scene, mut board)

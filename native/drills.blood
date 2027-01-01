@@ -1,0 +1,229 @@
+namespace rook
+
+// Persistent local storage and interactive session controller for personal drills.
+@derive(Copy, Eq)
+enum DrillOutcome { Solved, Missed, Revealed }
+
+struct DrillSession {
+    queue: Vec<u64>
+    index: u64 = 0
+    had_miss: bool = false
+    completed: bool = false
+    clean_count: u64 = 0
+    last_interval: str = ""
+}
+
+priv fn SaveSlot.drills_path(slot: SaveSlot) -> str {
+    std.path.join_in(std.path.host_flavor(), slot.directory, "drills.save")
+}
+
+// A missing notebook is normal; corrupted lines are skipped and flagged.
+fn SaveSlot.read_drills(slot: SaveSlot) -> (Vec<Drill>, bool) needs { std.sys.Fs } {
+    let path = slot.drills_path()
+    let exists = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => return ([], true) }
+    if !exists { return ([], false) }
+    let data = std.sys.Fs.read_regular_bounded_nofollow(path, DRILL_MAX_BYTES) catch {
+        std.sys.IoError { .. } => return ([], true)
+    }
+    let text = std.text.from_utf8_slice(data.view_of()) catch {
+        std.Malformed { .. } => return ([], true)
+    }
+    decode_drills(text)
+}
+
+fn SaveSlot.store_drills(slot: SaveSlot, deck: Vec<Drill>) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all(slot.directory) catch { std.sys.IoError { .. } => return false }
+    let path = slot.drills_path()
+    let lock = std.sys.Fs.try_lock_path(path) catch { std.sys.IoError { .. } => return false }
+    let .Some(lock) = lock else { return false }
+    defer std.sys.Fs.Lock.release(move lock)
+    let encoded = encode_drills(deck)
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(encoded).view_of()) catch {
+        std.sys.IoError { .. } => return false
+    }
+    true
+}
+
+fn Board.current_drill(b: Board) -> Option<Drill> {
+    let .Some(ds) = b.drill_session else { return .None }
+    if ds.index >= ds.queue.len() { return .None }
+    let id = ds.queue[ds.index]
+    for d in b.drills {
+        if d.id == id { return .Some(d.clone()) }
+    }
+    .None
+}
+
+fn Board.drill_saved_here(b: Board) -> bool {
+    if b.drill_session.is_some() { return true }
+    let id = b.game.position.layout.zobrist()
+    has_drill(b.drills, id)
+}
+
+fn Board.load_active_drill(mut b: Board) -> bool {
+    let .Some(drill) = b.current_drill() else { return false }
+    let .Some(pos) = drill.position() else { return false }
+    let adv = drill.advice()
+    b.stop_preview()
+    b.clear_marks()
+    b.clear_premove()
+    b.search = .None
+    b.bot_tt = .None
+    b.generation += 1
+    b.frame_generation += 1
+    b.variation = .None
+    b.quick = .None
+    b.shelf = .Closed
+    b.game = Game { position: move pos }
+    b.rotated = drill.side() == .Black
+    b.analyzing = true
+    b.hint_nudged = false
+    b.blunder = .None
+    b.threat = .Inactive
+    b.advice = .Some(adv.clone())
+    b.retry_moment = .Some(move adv)
+    b.retry_feedback = .None
+    b.retry_attempt = .None
+    b.retry_hidden = true
+    b.story_index = .None
+    b.solved_base = .None
+    b.solved_line = []
+    if b.drill_session is .Some(ds) {
+        b.drill_session = .Some(DrillSession {
+            queue: ds.queue.clone(),
+            index: ds.index,
+            had_miss: false,
+            completed: false,
+            clean_count: ds.clean_count,
+            last_interval: "",
+        })
+    }
+    true
+}
+
+fn Board.start_drill_session(mut b: Board, start_id: Option<u64>) {
+    let now_sec = b.clock_sec
+    let queue: Vec<u64> = []
+    if start_id is .Some(id) {
+        if has_drill(b.drills, id) { queue.push(id) }
+        let due_indices = drill_practice_queue(b.drills, now_sec, false)
+        for idx in due_indices {
+            let cand = b.drills[idx].id
+            if cand != id { queue.push(cand) }
+        }
+    } else {
+        let indices = drill_practice_queue(b.drills, now_sec, true)
+        for idx in indices {
+            queue.push(b.drills[idx].id)
+        }
+    }
+    if queue.is_empty() {
+        b.dismiss()
+        b.notice = "No saved mistakes yet. Finish a game against Rook to collect drills."
+        return
+    }
+    b.dismiss()
+    if b.review.is_none() {
+        b.review_rotated = b.rotated
+        b.review = .Some(b.game.clone())
+    }
+    b.drill_session = .Some(DrillSession { queue: move queue })
+    if !b.load_active_drill() {
+        b.leave_review()
+        b.notice = "Could not open this drill."
+    }
+}
+
+fn Board.advance_drill(mut b: Board) {
+    let .Some(ds) = b.drill_session else { return }
+    let next_index = ds.index + 1
+    while next_index < ds.queue.len() && !has_drill(b.drills, ds.queue[next_index]) {
+        next_index += 1
+    }
+    if next_index >= ds.queue.len() {
+        b.leave_review()
+        return
+    }
+    b.drill_session = .Some(DrillSession {
+        queue: ds.queue.clone(),
+        index: next_index,
+        had_miss: false,
+        completed: false,
+        clean_count: ds.clean_count,
+        last_interval: "",
+    })
+    if !b.load_active_drill() {
+        b.leave_review()
+    }
+}
+
+fn Board.record_active_drill(mut b: Board, outcome: DrillOutcome) {
+    let .Some(ds) = b.drill_session else { return }
+    if ds.index >= ds.queue.len() { return }
+    let id = ds.queue[ds.index]
+    match outcome {
+        .Solved => {
+            let clean = !ds.had_miss
+            let updated = record_drill_result(mut b.drills, id, clean, b.clock_sec)
+            b.drills_dirty = true
+            let label = if updated is .Some(d) {
+                if d.mastered() { "Mastered" }
+                else if clean { "Next in ${drill_interval_label(d.box)}" }
+                else { "Due again soon" }
+            } else { "" }
+            b.drill_session = .Some(DrillSession {
+                queue: ds.queue.clone(),
+                index: ds.index,
+                had_miss: ds.had_miss,
+                completed: true,
+                clean_count: ds.clean_count + (if clean { 1 } else { 0 }),
+                last_interval: label,
+            })
+        }
+        .Missed | .Revealed => {
+            if !ds.had_miss {
+                let _ = record_drill_result(mut b.drills, id, false, b.clock_sec)
+                b.drills_dirty = true
+            }
+            b.drill_session = .Some(DrillSession {
+                queue: ds.queue.clone(),
+                index: ds.index,
+                had_miss: true,
+                completed: outcome == .Revealed,
+                clean_count: ds.clean_count,
+                last_interval: "Due again soon",
+            })
+        }
+    }
+}
+
+fn Board.save_current_moment_drill(mut b: Board) {
+    let target: Option<Advice> = if b.retry_moment is .Some(rm) { .Some(rm.clone()) }
+        else if b.advice is .Some(a) && b.analyzing { .Some(a.clone()) }
+        else { .None }
+    let .Some(a) = move target else { return }
+    let src_pos = b.source().position.clone()
+    let now_sec = b.clock_sec
+    if bookmark_moment_drill(mut b.drills, src_pos, a, now_sec) {
+        b.drills_dirty = true
+        b.notice = "Saved to mistake notebook."
+    }
+}
+
+fn Board.harvest_review_drills(mut b: Board, moments: Vec<Advice>) {
+    if !b.harvest_pending { return }
+    b.harvest_pending = false
+    if b.source().mode != .Computer { return }
+    let src_pos = b.source().position.clone()
+    let human = b.source().human
+    let now_sec = b.clock_sec
+    let added = harvest_drills(mut b.drills, src_pos, moments, .Some(human), now_sec)
+    if added > 0 {
+        b.drills_dirty = true
+        b.harvested_notice = if added == 1 {
+            "1 mistake saved to notebook"
+        } else {
+            "$added mistakes saved to notebook"
+        }
+    }
+}

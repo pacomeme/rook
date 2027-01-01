@@ -327,8 +327,10 @@ export function createBoard(root, play) {
     if (!move) return
     const hasSuggestion = Number.isInteger(move.from) && move.from >= 0 && move.from < 64 &&
       Number.isInteger(move.to) && move.to >= 0 && move.to < 64 && move.from !== move.to
-    guideSuggestion.toggleAttribute('hidden', !hasSuggestion)
-    if (hasSuggestion) {
+    const isThreat = Boolean(move.threat)
+    guideFocal.setAttribute('stroke', isThreat ? '#ff9792' : '#ffb577')
+    guideSuggestion.toggleAttribute('hidden', isThreat || !hasSuggestion)
+    if (!isThreat && hasSuggestion) {
       const a = orient(move.from)
       const source = guideSuggestion.querySelector('rect')
       source.setAttribute('x', 100 * file(a) + 3)
@@ -347,6 +349,18 @@ export function createBoard(root, play) {
       // Stage-1 nudge must never highlight the destination square.
       if (move.nudgeOnly && sq === move.to) continue
       const s = orient(sq)
+      if (isThreat) {
+        const wash = document.createElementNS(guide.namespaceURI, 'rect')
+        wash.setAttribute('x', String(100 * file(s) + 3))
+        wash.setAttribute('y', String(100 * row(s) + 3))
+        wash.setAttribute('width', '94')
+        wash.setAttribute('height', '94')
+        wash.setAttribute('rx', '5')
+        wash.setAttribute('fill', '#ff9792')
+        wash.setAttribute('fill-opacity', '.14')
+        wash.setAttribute('stroke', 'none')
+        guideFocal.append(wash)
+      }
       // Match the native corner marks. Keep the piece, file and rank readable.
       const corners = document.createElementNS(guide.namespaceURI, 'path')
       corners.setAttribute('transform', `translate(${100 * file(s)} ${100 * row(s)})`)
@@ -358,11 +372,11 @@ export function createBoard(root, play) {
       guideFocal.append(outline, corners)
     }
 
-    // The reply only makes sense on the board after the attempted move.
-    const ref = move.previewReply
+    // Threat Lens reuses the coral arrow directly; otherwise show previewReply.
+    const ref = isThreat && hasSuggestion ? { from: move.from, to: move.to } : move.previewReply
     const hasRefutation = ref && Number.isInteger(ref.from) && ref.from >= 0 && ref.from < 64 &&
       Number.isInteger(ref.to) && ref.to >= 0 && ref.to < 64 && ref.from !== ref.to
-    guideRefutation.setAttribute('opacity', '.88')
+    guideRefutation.setAttribute('opacity', isThreat ? '.76' : '.88')
     guideRefutation.toggleAttribute('hidden', !hasRefutation)
     if (hasRefutation) setArrow(guideRefutation, ref.from, ref.to)
   }
