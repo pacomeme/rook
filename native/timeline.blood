@@ -1,5 +1,36 @@
 namespace rook
 
+// Shared plot geometry; callers keep their own baseline, playhead and hit target.
+fn advantage_contour(mut ctx: ui.canvas.Ctx, series: Vec<u64>, end: u64, w: f32, h: f32,
+    inset: f32, max_samples: u64, white_ink: ui.Color, black_ink: ui.Color, line_style: ui.canvas.StrokeStyle) {
+    let samples = std.num.min(series.len(), max_samples)
+    if samples < 2 || end == 0 { return }
+    let mid = h / 2.0
+    let prev = ui.canvas.Pt.new(0.0, ((100.0 - series[0].to_f32()) / 100.0 * h).clamp(inset, h - inset))
+    for s_i in 1..samples {
+        let idx = if samples == series.len() { s_i } else { s_i * (series.len() - 1) / (samples - 1) }
+        let x = (std.num.min(idx, end).to_f32() / end.to_f32()) * w
+        let y = ((100.0 - series[idx].to_f32()) / 100.0 * h).clamp(inset, h - inset)
+        let cur = ui.canvas.Pt.new(x, y)
+        let y0 = prev.y
+        let y1 = cur.y
+        if (y0 < mid && y1 > mid) || (y0 > mid && y1 < mid) {
+            let frac = (mid - y0) / (y1 - y0)
+            let cross = ui.canvas.Pt.new(prev.x + (cur.x - prev.x) * frac, mid)
+            ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), prev, cross, if y0 < mid { white_ink } else { black_ink }, 0)
+            ctx.tri_solid(cross, cur, ui.canvas.Pt.new(cur.x, mid), if y1 < mid { white_ink } else { black_ink }, 0)
+        } else if y0 < mid || y1 < mid {
+            ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), prev, cur, white_ink, 0)
+            ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), cur, ui.canvas.Pt.new(cur.x, mid), white_ink, 0)
+        } else if y0 > mid || y1 > mid {
+            ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), prev, cur, black_ink, 0)
+            ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), cur, ui.canvas.Pt.new(cur.x, mid), black_ink, 0)
+        }
+        ctx.line(prev, cur, line_style)
+        prev = cur
+    }
+}
+
 // The track spans the entire line, while the ribbon follows the selected ply.
 priv fn scrubber(mut v: ui.View<Msg>, b: Board, ply: u64, end: u64, w: f64) {
     let spec = ui.kit.SliderSpec { max: end.to_f32(), step: 1.0 }
@@ -24,9 +55,7 @@ priv fn scrubber(mut v: ui.View<Msg>, b: Board, ply: u64, end: u64, w: f64) {
             let series = rp.win_series()
             if series.len() >= 2 {
                 let tw = travel.to_f32()
-                let ef = end.to_f32()
                 let mid: f32 = 9.0
-                let samples = std.num.min(series.len(), 60)
                 v.stack("contour", at(6.0, 2.0)) { mut v =>
                     v.canvas_static("sparkline", ui.Size.new(tw, 18.0)) { mut ctx =>
                         let base_style = ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.from_rgb(LABEL, 0.18) }
@@ -34,31 +63,7 @@ priv fn scrubber(mut v: ui.View<Msg>, b: Board, ply: u64, end: u64, w: f64) {
                         let white_ink = ui.Color.from_rgb(0xE3DFD2, 0.28)
                         let black_ink = ui.Color.from_rgb(0xFFB577, 0.24)
                         let line_style = ui.canvas.StrokeStyle { width: 1.5, ink: ui.Color.from_rgb(LABEL, 0.72), caps: ui.CAP_ROUND }
-                        let prev = ui.canvas.Pt.new(0.0, ((100.0 - series[0].to_f32()) / 100.0 * 18.0).clamp(1.0, 17.0))
-                        for s_i in 1..samples {
-                            let idx = if samples == series.len() { s_i } else { s_i * (series.len() - 1) / (samples - 1) }
-                            let ix = std.num.min(idx, end).to_f32()
-                            let x_i = (ix / ef) * tw
-                            let y_i = ((100.0 - series[idx].to_f32()) / 100.0 * 18.0).clamp(1.0, 17.0)
-                            let cur = ui.canvas.Pt.new(x_i, y_i)
-                            let y0 = prev.y
-                            let y1 = cur.y
-                            if (y0 < mid && y1 > mid) || (y0 > mid && y1 < mid) {
-                                let frac = (mid - y0) / (y1 - y0)
-                                let xc = prev.x + (cur.x - prev.x) * frac
-                                let cross = ui.canvas.Pt.new(xc, mid)
-                                ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), prev, cross, if y0 < mid { white_ink } else { black_ink }, 0)
-                                ctx.tri_solid(cross, cur, ui.canvas.Pt.new(cur.x, mid), if y1 < mid { white_ink } else { black_ink }, 0)
-                            } else if y0 < mid || y1 < mid {
-                                ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), prev, cur, white_ink, 0)
-                                ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), cur, ui.canvas.Pt.new(cur.x, mid), white_ink, 0)
-                            } else if y0 > mid || y1 > mid {
-                                ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), prev, cur, black_ink, 0)
-                                ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), cur, ui.canvas.Pt.new(cur.x, mid), black_ink, 0)
-                            }
-                            ctx.line(prev, cur, line_style)
-                            prev = cur
-                        }
+                        advantage_contour(mut ctx, series, end, tw, 18.0, 1.0, 60, white_ink, black_ink, line_style)
                     }
                     v.decorative()
                 }

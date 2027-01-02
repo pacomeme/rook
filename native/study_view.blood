@@ -34,6 +34,17 @@ fn Board.study_focus(b: Board, index: u64) -> u64 {
     if index == b.tool_cursor { b.game.panel_focus } else { 0 }
 }
 
+fn recent_metadata(entry: Recent, game_id: u64) -> (str, str) {
+    let p = entry.game.position
+    let title = if entry.game.mode == .Local { "Two players" } else { "Rook · ${entry.game.level.label()}" }
+    if entry.id == game_id { title.push(" · Current") }
+    let last = if p.ply == 0 { "Start" } else { p.notation() }
+    let date = if entry.timestamp <= 9223372036 {
+        std.time.format_date(std.time.utc(std.time.Timestamp { ns: entry.timestamp.to_i64() * 1000000000 }).date)
+    } else { "" }
+    (title, if date.is_empty() { last } else { "$date · $last" })
+}
+
 priv fn miniature_sized(mut v: ui.View<Msg>, images: Pieces, set: ChessSet, layout: Layout, x: f64, y: f64, sq: f64,
     high_contrast: bool = false, flipped: bool = false) {
     let colors = set.effective_palette(high_contrast)
@@ -68,13 +79,7 @@ fn history_rows(mut v: ui.View<Msg>, b: Board, images: Pieces, start: u64, count
     for i in start..std.num.min(b.recent.len(), start + count) {
         let entry = b.recent[i]
         let p = entry.game.position
-        let title = if entry.game.mode == .Local { "Two players" } else { "Rook · ${entry.game.level.label()}" }
-        let last = if p.ply == 0 { "Start" } else { p.notation() }
-        let date = if entry.timestamp <= 9223372036 {
-            std.time.format_date(std.time.utc(std.time.Timestamp { ns: entry.timestamp.to_i64() * 1000000000 }).date)
-        } else { "" }
-        let info = if date.is_empty() { last } else { "$date · $last" }
-        if entry.id == b.game_id { title.push(" · Current") }
+        let (title, info) = recent_metadata(entry, b.game_id)
         let title_size: f32 = if panel_w < 304.0 { 12.5 } else { 14.0 }
         let title_font = ui.Font.sized(title_size, ui.FACE_SEMIBOLD)
         let title_fit = if v.measure_text(title, title_font).to_f64() > text_w { 11.5f32 } else { title_size }
@@ -1018,7 +1023,6 @@ priv fn folio_terrain_card(mut v: ui.View<Msg>, b: Board, x: f64, y: f64, w: f64
                 let th: f32 = 38.0
                 let mid: f32 = 19.0
                 let ef = end.to_f32()
-                let samples = std.num.min(series.len(), 56)
                 let cur_x = ((cur_ply.to_f32() / ef) * tw).clamp(2.5, tw - 2.5)
                 let cur_idx = std.num.min(cur_ply, series.len() - 1)
                 let cur_y = ((100.0 - series[cur_idx].to_f32()) / 100.0 * th).clamp(3.0, th - 3.0)
@@ -1047,31 +1051,7 @@ priv fn folio_terrain_card(mut v: ui.View<Msg>, b: Board, x: f64, y: f64, w: f64
                         let white_ink = ui.Color.from_rgb(0xE3DFD2, 0.30)
                         let black_ink = ui.Color.from_rgb(0xFFB577, 0.25)
                         let line_style = ui.canvas.StrokeStyle { width: 1.75, ink: ui.Color.from_rgb(LABEL, 0.85), caps: ui.CAP_ROUND }
-                        let prev = ui.canvas.Pt.new(0.0, ((100.0 - series[0].to_f32()) / 100.0 * th).clamp(2.0, th - 2.0))
-                        for s_i in 1..samples {
-                            let idx = if samples == series.len() { s_i } else { s_i * (series.len() - 1) / (samples - 1) }
-                            let ix = std.num.min(idx, end).to_f32()
-                            let x_i = (ix / ef) * tw
-                            let y_i = ((100.0 - series[idx].to_f32()) / 100.0 * th).clamp(2.0, th - 2.0)
-                            let cur = ui.canvas.Pt.new(x_i, y_i)
-                            let y0 = prev.y
-                            let y1 = cur.y
-                            if (y0 < mid && y1 > mid) || (y0 > mid && y1 < mid) {
-                                let frac = (mid - y0) / (y1 - y0)
-                                let xc = prev.x + (cur.x - prev.x) * frac
-                                let cross = ui.canvas.Pt.new(xc, mid)
-                                ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), prev, cross, if y0 < mid { white_ink } else { black_ink }, 0)
-                                ctx.tri_solid(cross, cur, ui.canvas.Pt.new(cur.x, mid), if y1 < mid { white_ink } else { black_ink }, 0)
-                            } else if y0 < mid || y1 < mid {
-                                ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), prev, cur, white_ink, 0)
-                                ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), cur, ui.canvas.Pt.new(cur.x, mid), white_ink, 0)
-                            } else if y0 > mid || y1 > mid {
-                                ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), prev, cur, black_ink, 0)
-                                ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), cur, ui.canvas.Pt.new(cur.x, mid), black_ink, 0)
-                            }
-                            ctx.line(prev, cur, line_style)
-                            prev = cur
-                        }
+                        advantage_contour(mut ctx, series, end, tw, th, 2.0, 56, white_ink, black_ink, line_style)
                         let cur_style = ui.canvas.StrokeStyle { width: 1.25, ink: ui.Color.from_rgb(ACCENT, 0.78), caps: ui.CAP_ROUND }
                         ctx.line(ui.canvas.Pt.new(cur_x, 2.0), ui.canvas.Pt.new(cur_x, th - 2.0), cur_style)
                     }
