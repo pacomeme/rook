@@ -137,41 +137,8 @@ priv fn profile_move_uci(m: Move) -> str {
     out
 }
 
-priv fn profile_parse_uci_sq(s: str, offset: u64) -> Option<u64> {
-    if offset + 2 > s.len() { return .None }
-    let f = s.byte(offset)
-    let r = s.byte(offset + 1)
-    if f < 97 || f > 104 || r < 49 || r > 56 { return .None }
-    let file = (f - 97).to_u64()
-    let rank = 8 - (r - 48).to_u64()
-    .Some(rank * 8 + file)
-}
-
-priv fn profile_parse_uci_move(uci: str) -> Option<Move> {
-    if uci.len() != 4 && uci.len() != 5 { return .None }
-    let .Some(a) = profile_parse_uci_sq(uci, 0) else { return .None }
-    let .Some(b) = profile_parse_uci_sq(uci, 2) else { return .None }
-    let promo: Option<Promotion> = if uci.len() == 5 {
-        match uci[4..5] {
-            "q" | "Q" => .Some(.Queen)
-            "r" | "R" => .Some(.Rook)
-            "b" | "B" => .Some(.Bishop)
-            "n" | "N" => .Some(.Knight)
-            _ => return .None
-        }
-    } else { .None }
-    Move.from_indices(a, b, promo)
-}
-
 priv fn profile_move_san(before: Layout, m: Move) -> str {
-    let .Some(piece) = before.cells[m.origin] else { return "" }
-    let san = before.algebraic(m, piece)
-    if before.after(m) is .Some(after) {
-        if after.checked(after.turn) {
-            san.push(if after.has_move() { "+" } else { "#" })
-        }
-    }
-    san
+    before.san_or_algebraic(m)
 }
 
 priv fn triumph_id(fen: str, move_uci: str) -> u64 {
@@ -376,7 +343,7 @@ fn decode_triumphs(text: str) -> Vec<Triumph> {
             std.Overflow { .. } => continue
         }
         let .Some(pos) = Position.from_fen(parts[2]) else { continue }
-        let .Some(m) = profile_parse_uci_move(parts[3]) else { continue }
+        let .Some(m) = parse_uci_move(parts[3]) else { continue }
         if pos.layout.after(m).is_none() { continue }
         let san = profile_sanitize_field(parts[4], 16)
         let title = profile_sanitize_field(parts[5], 48)

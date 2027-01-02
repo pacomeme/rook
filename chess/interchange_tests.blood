@@ -111,13 +111,27 @@ test "PGN rejects ambiguous destinations and incomplete or incorrect suffixes" {
     let knights = "[SetUp \"1\"] [FEN \"4k3/8/8/8/8/8/8/1N2KN2 w - - 0 1\"] "
     let .Some(p) = Position.from_pgn("${knights}1. Nbd2 *") else { assert false; return }
     assert p.last == .Some(Move { origin: 57, target: 51 })
-    for token in ["Nd2", "Nbd2+", "Nbd2=", "Nb", "=", "+", "?!", "x9"] {
+    for token in ["Nd2", "Nbd2+", "Nbd2=", "Nb", "=", "+", "?!", "x9", "Nβd2"] {
         assert Position.from_pgn("${knights}1. $token *").is_none()
     }
     let promote = "[SetUp \"1\"] [FEN \"r3k3/1P6/8/8/8/8/8/4K3 w - - 0 1\"] "
     assert Position.from_pgn("${promote}1. bxa8=R+! *").is_some()
     assert Position.from_pgn("${promote}1. bxa8=R *").is_none()
+    assert Position.from_pgn("${promote}1. bxa8=r+ *").is_none()
     assert Position.from_pgn("${promote}1. bxa8=N+ *").is_none()
+}
+
+test "Chess960 PGN preserves canonical castling SAN and FEN" {
+    let root = "[SetUp \"1\"] [FEN \"5k2/8/8/8/8/8/8/R2K2R1 w AG - 0 1\"] "
+    let .Some(castle) = Position.from_pgn("${root}1. O-O+ *") else { assert false; return }
+    assert castle.last == .Some(Move { origin: 59, target: 62 })
+    assert castle.root().fen() == "5k2/8/8/8/8/8/8/R2K2R1 w GA - 0 1"
+    assert castle.fen() == "5k2/8/8/8/8/8/8/R4RK1 b - - 1 1"
+    assert castle.notation() == "1. O-O+"
+    let .Some(roundtrip) = Position.from_pgn(castle.pgn()) else { assert false; return }
+    assert roundtrip.fen() == castle.fen()
+    assert Position.from_pgn("${root}1. O-O *").is_none()
+    assert Position.from_pgn("${root}1. d1g1 *").is_none()
 }
 
 test "Shredder-FEN castling rights round trip and KQkq compatibility" {
@@ -150,7 +164,7 @@ test "Shredder-FEN castling rights round trip and KQkq compatibility" {
 
 test "parse_pgn_annotation parses marks and strips directives from prose" {
     assert PgnAnnotation {}.is_empty()
-    let raw = "Control the center [%cal Gg1f3,Rd1h5] [%csl Ge5,Rd4] before castling. [%hint Develop the knight] [%wrong Avoid early queen raids]"
+    let raw = "Control the center [%cal Gg1f3,RG1f3,Gé2e,Rd1h5] [%csl Ge5,RÉ,RE5,Rd4] before castling. [%hint Develop the knight] [%wrong Avoid early queen raids]"
     let ann = parse_pgn_annotation(raw)
     assert !ann.is_empty()
     assert ann.comment == "Control the center before castling."

@@ -256,6 +256,28 @@ test "d1 legacy compatibility, d2 round-trip, move-before-blunder, and endgame d
     assert eg_dec.drill_kind == .Endgame && eg_dec.encode() == eg_enc
 }
 
+test "drill records preserve historical promotion numbers for every move field" {
+    let fen = "4k3/P7/8/8/8/8/8/4K2b w - - 0 2"
+    let setup_fen = "4k3/P7/8/8/8/8/7p/4K3 b - - 0 1"
+    let .Some(pos) = Position.from_fen(fen) else { assert false; return }
+    let promotions: [Promotion; 4] = [.Queen, .Rook, .Bishop, .Knight]
+    let san: [str; 4] = ["a8=Q+", "a8=R+", "a8=B", "a8=N"]
+    for i in 0..4 {
+        let played_number = i + 1
+        let best_number = (i + 1) % 4 + 1
+        let d1 = "D1|${pos.layout.zobrist()}|$fen|8,0,$played_number|8,0,$best_number|T|10|10|0|0|0|8,0,$best_number|Promotion||"
+        let d2 = "${d1.replace("D1|", "D2|")}|0|500|0|T|55,63,3|$setup_fen"
+        let .Some(legacy) = Drill.decode(d1) else { assert false; return }
+        let .Some(extended) = Drill.decode(d2) else { assert false; return }
+        assert legacy.encode() == d1 && extended.encode() == d2
+        assert extended.played.promotion == .Some(promotions[i])
+        assert extended.best.promotion == .Some(promotions[best_number - 1])
+        assert extended.line[0] == extended.best
+        assert extended.setup_move == .Some(Move { origin: Square(55), target: Square(63), promotion: .Some(.Bishop) })
+        assert extended.played_san() == san[i]
+    }
+}
+
 test "daily breath queue caps, prioritizes lowest retrievability, and interleaves kinds" {
     let .Some(p1) = Position.from_fen("6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1") else { assert false; return }
     let .Some(p2) = Position.from_fen("rnbqkbnr/pppp1ppp/8/4p3/6P1/5P2/PPPPP2P/RNBQKBNR b KQkq - 0 2") else { assert false; return }

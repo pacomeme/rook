@@ -211,45 +211,6 @@ priv fn sanitize_drill_field(text: str, max_bytes: u64) -> str {
     std.text.trim_view(slice).to_owned()
 }
 
-priv fn encode_drill_move(m: Move) -> str {
-    let promo: u64 = match m.promotion {
-        .None => 0
-        .Some(.Queen) => 1
-        .Some(.Rook) => 2
-        .Some(.Bishop) => 3
-        .Some(.Knight) => 4
-    }
-    let origin: u64 = m.origin
-    let target: u64 = m.target
-    "$origin,$target,$promo"
-}
-
-priv fn decode_drill_move(text: str) -> Option<Move> {
-    let fields = text.split(",")
-    if fields.len() != 3 { return .None }
-    let a = std.num.parse_u64(fields[0]) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
-    let b = std.num.parse_u64(fields[1]) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
-    let promotion: Option<Promotion> = match fields[2] {
-        "0" => .None
-        "1" => .Some(.Queen)
-        "2" => .Some(.Rook)
-        "3" => .Some(.Bishop)
-        "4" => .Some(.Knight)
-        _ => return .None
-    }
-    Move.from_indices(a, b, promotion)
-}
-
-priv fn drill_move_san(before: Layout, m: Move) -> str {
-    let .Some(piece) = before.cells[m.origin] else { return "" }
-    let .Some(after) = before.after(m) else { return "" }
-    let san = before.algebraic(m, piece)
-    if after.checked(after.turn) {
-        san.push(if after.has_move() { "+" } else { "#" })
-    }
-    san
-}
-
 priv fn validate_drill_line(before: Layout, moves: Vec<Move>) -> Vec<Move> {
     let out = Vec.with_capacity<Move>(DRILL_MAX_LINE)
     let cur = before.clone()
@@ -282,7 +243,7 @@ fn Drill.mastered(d: Drill) -> bool {
 fn Drill.played_san(d: Drill) -> str {
     if d.played == d.best { return "" }
     let .Some(p) = d.position() else { return "" }
-    drill_move_san(p.layout, d.played)
+    p.layout.san_move(d.played)
 }
 
 fn Drill.prompt_detail(d: Drill) -> str {
@@ -361,12 +322,12 @@ priv fn Drill.encode_core(d: Drill) -> str {
     let limit = std.num.min(d.line.len(), DRILL_MAX_LINE)
     for i in 0..limit {
         if i > 0 { line_s.push(";") }
-        line_s.push(encode_drill_move(d.line[i]))
+        line_s.push(encode_record_move(d.line[i]))
     }
     let motif = sanitize_drill_field(d.motif, 48)
     let nudge = sanitize_drill_field(d.nudge, 140)
     let detail = sanitize_drill_field(d.detail, 200)
-    "${d.id}|${d.fen}|${encode_drill_move(d.played)}|${encode_drill_move(d.best)}|$kind_s|${d.created}|${d.due}|${d.box}|${d.attempts}|${d.solved}|$line_s|$motif|$nudge|$detail"
+    "${d.id}|${d.fen}|${encode_record_move(d.played)}|${encode_record_move(d.best)}|$kind_s|${d.created}|${d.due}|${d.box}|${d.attempts}|${d.solved}|$line_s|$motif|$nudge|$detail"
 }
 
 priv fn Drill.encode_d1(d: Drill) -> str {
@@ -380,7 +341,7 @@ priv fn Drill.encode_d2(d: Drill) -> str {
         .Tactic => "T"
         .Endgame => "E"
     }
-    let sm_s = if d.setup_move is .Some(sm) { encode_drill_move(sm) } else { "" }
+    let sm_s = if d.setup_move is .Some(sm) { encode_record_move(sm) } else { "" }
     let sf_s = sanitize_drill_field(d.setup_fen, 100)
     "D2|${d.encode_core()}|$stab_x100|$diff_x100|${d.last_review}|$dk_s|$sm_s|$sf_s"
 }
@@ -400,8 +361,8 @@ fn Drill.decode(line: str) -> Option<Drill> {
     let .Some(pos) = Position.from_fen(parts[2]) else { return .None }
     if pos.outcome != .Playing { return .None }
     if pos.layout.zobrist() != id { return .None }
-    let .Some(played) = decode_drill_move(parts[3]) else { return .None }
-    let .Some(best) = decode_drill_move(parts[4]) else { return .None }
+    let .Some(played) = decode_record_move(parts[3]) else { return .None }
+    let .Some(best) = decode_record_move(parts[4]) else { return .None }
     if pos.layout.after(played).is_none() || pos.layout.after(best).is_none() { return .None }
     let kind: MomentKind = match parts[5] {
         "T" => .TurningPoint
@@ -420,7 +381,7 @@ fn Drill.decode(line: str) -> Option<Drill> {
         if items.len() > DRILL_MAX_LINE { return .None }
         let cur = pos.layout.clone()
         for item in items {
-            let .Some(lm) = decode_drill_move(item) else { return .None }
+            let .Some(lm) = decode_record_move(item) else { return .None }
             let .Some(after) = cur.after(lm) else { return .None }
             parsed_line.push(lm)
             cur = after
@@ -466,7 +427,7 @@ fn Drill.decode(line: str) -> Option<Drill> {
     let setup_fen = ""
     if !parts[19].is_empty() || !parts[20].is_empty() {
         if parts[19].is_empty() || parts[20].is_empty() { return .None }
-        let .Some(sm) = decode_drill_move(parts[19]) else { return .None }
+        let .Some(sm) = decode_record_move(parts[19]) else { return .None }
         let .Some(setup_pos) = Position.from_fen(parts[20]) else { return .None }
         let .Some(after_setup) = setup_pos.layout.after(sm) else { return .None }
         if after_setup.zobrist() != pos.layout.zobrist() { return .None }
@@ -534,6 +495,32 @@ fn drill_from_moment(pos_at_ply: Position, played: Move, a: Advice, now_sec: u64
         nudge,
         detail,
     })
+}
+
+fn OfflinePuzzle.to_drill(p: OfflinePuzzle, now_sec: u64) -> Option<Drill> {
+    if p.line.is_empty() { return .None }
+    let .Some(setup_pos) = Position.from_fen(p.fen) else { return .None }
+    let setup_fen = setup_pos.fen()
+    let cur = setup_pos.clone()
+    if !cur.commit(p.setup) { return .None }
+    if cur.outcome != .Playing { return .None }
+    let best = p.line[0]
+    let kind: MomentKind = if (p.themes & THEME_DEFENSE) != 0 { .TurningPoint } else { .MissedChance }
+    let drill_kind: DrillKind = if (p.themes & THEME_ENDGAME) != 0 { .Endgame } else { .Tactic }
+    let adv = Advice {
+        ply: 0,
+        title: p.motif.clone(),
+        detail: p.detail.clone(),
+        suggestion: best,
+        kind,
+        nudge: p.nudge.clone(),
+        line: p.line.clone(),
+    }
+    let .Some(drill) = drill_from_moment(cur, best, adv, now_sec) else { return .None }
+    drill.setup_fen = setup_fen
+    drill.setup_move = .Some(p.setup)
+    drill.drill_kind = drill_kind
+    .Some(drill)
 }
 
 fn drill_from_endgame(pos: Position, best: Move, title: str, nudge: str, detail: str, now_sec: u64) -> Option<Drill> {

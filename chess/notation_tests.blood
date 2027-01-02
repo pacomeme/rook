@@ -1,5 +1,47 @@
 namespace rook
 
+test "notation coordinate and UCI parsers preserve strict input contracts" {
+    for i in 0..64 {
+        let name = square_name(i)
+        let .Some(sq) = parse_square_bytes(name.byte(0), name.byte(1)) else { assert false; return }
+        let value: u64 = sq
+        assert value == i
+        let .Some(m) = parse_uci_move("$name$name") else { assert false; return }
+        let origin: u64 = m.origin
+        let target: u64 = m.target
+        assert origin == i && target == i
+    }
+    assert parse_square_bytes(65, 49).is_none()
+    assert parse_square_bytes(105, 49).is_none()
+    assert parse_square_bytes(97, 48).is_none()
+    assert parse_square_bytes(97, 57).is_none()
+    assert parse_uci_move("").is_none()
+    assert parse_uci_move("e2e").is_none()
+    assert parse_uci_move("E2e4").is_none()
+    assert parse_uci_move("e2e9").is_none()
+    assert parse_uci_move("e7e8k").is_none()
+    assert parse_uci_move("e7e8qq").is_none()
+    // Non-ASCII tokens can still have the required byte length.
+    assert parse_uci_move("é2e4").is_none()
+    assert parse_uci_move("e7eé").is_none()
+    assert parse_uci_move("≠2").is_none()
+    for suffix in ["q", "Q", "r", "R", "b", "B", "n", "N"] {
+        assert parse_uci_move("e7e8$suffix").is_some()
+    }
+    assert parse_uci_move("e7e8Q") == Move.from_indices(12, 4, .Some(.Queen))
+    assert parse_uci_move("e7e8r") == Move.from_indices(12, 4, .Some(.Rook))
+    assert parse_uci_move("e7e8B") == Move.from_indices(12, 4, .Some(.Bishop))
+    assert parse_uci_move("e7e8n") == Move.from_indices(12, 4, .Some(.Knight))
+}
+
+test "SAN fallback retains algebraic text for illegal moves" {
+    let board = Layout.opening()
+    let illegal = Move { origin: 52, target: 28 }
+    assert board.san_move(illegal) == ""
+    assert board.san_or_algebraic(illegal) == "e5"
+    assert board.san_or_algebraic(Move { origin: 36, target: 28 }) == ""
+}
+
 test "square_name and Kind.spoken_name cover board coordinates and pieces" {
     assert square_name(0) == "a8"
     assert square_name(7) == "h8"
@@ -46,22 +88,29 @@ test "spoken_move formats quiet moves, captures and en passant in both styles" {
 test "spoken_move handles disambiguation across file, rank and square" {
     let file_ambig = diagram("4k3/8/8/8/8/5N2/8/1N2K3", .White)
     let nb_d2 = Move { origin: 57, target: 51 }
+    assert file_ambig.san_move(nb_d2) == "Nbd2"
     assert file_ambig.spoken_move(nb_d2, .Concise) == "Knight b to d2"
     assert file_ambig.spoken_move(nb_d2, .Verbose) == "White knight from b1 to d2"
 
     let rank_ambig = diagram("4k3/8/8/8/8/1N6/8/1N2K3", .White)
+    assert rank_ambig.san_move(nb_d2) == "N1d2"
     assert rank_ambig.spoken_move(nb_d2, .Concise) == "Knight 1 to d2"
     assert rank_ambig.spoken_move(nb_d2, .Verbose) == "White knight from b1 to d2"
 
     let full_ambig = diagram("4k3/8/8/8/8/1Q6/8/1Q1QK3", .White)
     let qb1_d3 = Move { origin: 57, target: 43 }
+    assert full_ambig.san_move(qb1_d3) == "Qb1d3"
     assert full_ambig.spoken_move(qb1_d3, .Concise) == "Queen b1 to d3"
     assert full_ambig.spoken_move(qb1_d3, .Verbose) == "White queen from b1 to d3"
 
     let cap_ambig = diagram("4k3/8/8/8/4p3/2N3N1/8/4K3", .White)
     let nce4 = Move { origin: 42, target: 36 }
+    assert cap_ambig.san_move(nce4) == "Ncxe4"
     assert cap_ambig.spoken_move(nce4, .Concise) == "Knight c takes e4"
     assert cap_ambig.spoken_move(nce4, .Verbose) == "White knight from c3 takes Black pawn on e4"
+
+    let pinned = diagram("k3r3/8/8/8/8/8/4N3/1N2K3", .White)
+    assert pinned.san_move(Move { origin: 57, target: 42 }) == "Nc3"
 }
 
 test "spoken_move formats standard and Chess960 castling" {
@@ -84,6 +133,8 @@ test "spoken_move formats standard and Chess960 castling" {
     f960.castle_rooks = [0, 7, 0, 6]
     let oo_960 = Move { origin: 59, target: 62 }
     let ooo_960 = Move { origin: 59, target: 56 }
+    assert f960.san_move(oo_960) == "O-O"
+    assert f960.san_move(ooo_960) == "O-O-O"
     assert f960.spoken_move(oo_960, .Concise) == "Kingside castle"
     assert f960.spoken_move(oo_960, .Verbose) == "White castles kingside"
     assert f960.spoken_move(ooo_960, .Concise) == "Queenside castle"
@@ -93,6 +144,7 @@ test "spoken_move formats standard and Chess960 castling" {
     adj960.rights = [false, false, false, true]
     adj960.castle_rooks = [0, 7, 0, 5]
     let adj_oo = Move { origin: 60, target: 61 }
+    assert adj960.san_move(adj_oo) == "O-O"
     assert adj960.spoken_move(adj_oo, .Concise) == "Kingside castle"
     assert adj960.spoken_move(adj_oo, .Verbose) == "White castles kingside"
 }

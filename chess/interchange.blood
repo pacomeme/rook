@@ -567,11 +567,6 @@ priv fn mark_color_char(c: PgnColor) -> str {
     }
 }
 
-priv fn parse_square_bytes(f: u8, r: u8) -> Option<Square> {
-    if f < 97 || f > 104 || r < 49 || r > 56 { return .None }
-    Square.check((56 - r.to_u64()) * 8 + (f.to_u64() - 97))
-}
-
 priv fn square_str(sq: Square) -> str {
     let i: u64 = sq
     "${file_name(i)}${8 - i / 8}"

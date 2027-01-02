@@ -375,38 +375,12 @@ priv const OFFLINE_PUZZLES: [PuzzleEntry; 40] = [
     },
 ]
 
-priv fn parse_uci_square(s: str, offset: u64) -> Option<u64> {
-    if offset + 2 > s.len() { return .None }
-    let f = s.byte(offset)
-    let r = s.byte(offset + 1)
-    if f < 97 || f > 104 || r < 49 || r > 56 { return .None }
-    let file = (f - 97).to_u64()
-    let rank = 8 - (r - 48).to_u64()
-    .Some(rank * 8 + file)
-}
-
-priv fn parse_uci_move(uci: str) -> Option<Move> {
-    if uci.len() != 4 && uci.len() != 5 { return .None }
-    let .Some(a) = parse_uci_square(uci, 0) else { return .None }
-    let .Some(b) = parse_uci_square(uci, 2) else { return .None }
-    let promo: Option<Promotion> = if uci.len() == 5 {
-        match uci[4..5] {
-            "q" | "Q" => .Some(.Queen)
-            "r" | "R" => .Some(.Rook)
-            "b" | "B" => .Some(.Bishop)
-            "n" | "N" => .Some(.Knight)
-            _ => return .None
-        }
-    } else { .None }
-    Move.from_indices(a, b, promo)
-}
-
 priv fn ascii_lower_puzzle(s: str) -> str {
     let bytes = std.bytes.of_str(s)
     let out = Vec.with_capacity<u8>(bytes.len())
     for i in 0..bytes.len() {
         let b = bytes[i]
-        out.push(if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b })
+        out.push(std.text.ascii_lower(b))
     }
     let text = std.text.from_utf8_slice(out.view_of()) catch {
         std.Malformed { .. } => return s.clone()
@@ -509,30 +483,4 @@ fn accuracy_streak_puzzle(solved_count: u64, seed: u64) -> Option<u64> {
     }
     let pick = (seed + solved_count * 7) % count
     .Some(pick)
-}
-
-fn OfflinePuzzle.to_drill(p: OfflinePuzzle, now_sec: u64) -> Option<Drill> {
-    if p.line.is_empty() { return .None }
-    let .Some(setup_pos) = Position.from_fen(p.fen) else { return .None }
-    let setup_fen = setup_pos.fen()
-    let cur = setup_pos.clone()
-    if !cur.commit(p.setup) { return .None }
-    if cur.outcome != .Playing { return .None }
-    let best = p.line[0]
-    let kind: MomentKind = if (p.themes & THEME_DEFENSE) != 0 { .TurningPoint } else { .MissedChance }
-    let drill_kind: DrillKind = if (p.themes & THEME_ENDGAME) != 0 { .Endgame } else { .Tactic }
-    let adv = Advice {
-        ply: 0,
-        title: p.motif.clone(),
-        detail: p.detail.clone(),
-        suggestion: best,
-        kind,
-        nudge: p.nudge.clone(),
-        line: p.line.clone(),
-    }
-    let .Some(drill) = drill_from_moment(cur, best, adv, now_sec) else { return .None }
-    drill.setup_fen = setup_fen
-    drill.setup_move = .Some(p.setup)
-    drill.drill_kind = drill_kind
-    .Some(drill)
 }

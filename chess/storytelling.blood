@@ -31,14 +31,7 @@ priv fn story_sqrt(x: f64) -> f64 {
 }
 
 priv fn story_move_san(before: Layout, m: Move) -> str {
-    let .Some(piece) = before.cells[m.origin] else { return "" }
-    let san = before.algebraic(m, piece)
-    if before.after(m) is .Some(after) {
-        if after.checked(after.turn) {
-            san.push(if after.has_move() { "+" } else { "#" })
-        }
-    }
-    san
+    before.san_or_algebraic(m)
 }
 
 priv fn story_side_wp(white_wp: u64, side: Side) -> u64 {

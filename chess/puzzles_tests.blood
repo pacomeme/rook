@@ -49,6 +49,7 @@ test "all 40 offline puzzles have valid FENs, legal setup and solution lines, an
 }
 
 test "motif_theme_mask, puzzles_for_motif, and accuracy_streak_puzzle work reliably" {
+    assert ascii_lower_puzzle(" \tFORK É \n") == "fork É"
     assert (motif_theme_mask("Back-rank mate") & THEME_BACK_RANK) != 0
     assert (motif_theme_mask("Knight Fork") & THEME_FORK) != 0
     assert (motif_theme_mask("Smothered Mate") & THEME_SMOTHERED) != 0

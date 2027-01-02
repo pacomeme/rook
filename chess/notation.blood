@@ -33,17 +33,7 @@ fn Layout.algebraic(p: Layout, m: Move, piece: Piece) -> str {
     if piece.kind == .Pawn {
         if capture { s.push(file_name(a)) }
     } else {
-        let ambiguous = false
-        let same_file = false
-        let same_rank = false
-        for i in 0..64 {
-            if i == a || p.cells[i] != .Some(piece) || !p.allows(i, b) { continue }
-            ambiguous = true
-            if i % 8 == a % 8 { same_file = true }
-            if i / 8 == a / 8 { same_rank = true }
-        }
-        if ambiguous && (!same_file || same_rank) { s.push(file_name(a)) }
-        if same_file { s.push("${8 - a / 8}") }
+        s.push(p.disambiguation(a, b, piece))
     }
     if capture { s.push("x") }
     s.push("${file_name(b)}${8 - b / 8}")
@@ -74,7 +64,7 @@ priv fn Kind.figurine(k: Kind, side: Side) -> str {
     }
 }
 
-priv fn Layout.san_move(p: Layout, m: Move) -> str {
+fn Layout.san_move(p: Layout, m: Move) -> str {
     let .Some(piece) = p.cells[m.origin] else { return "" }
     let .Some(next) = p.after(m) else { return "" }
     let s = p.algebraic(m, piece)
@@ -82,6 +72,16 @@ priv fn Layout.san_move(p: Layout, m: Move) -> str {
         s.push(if next.has_move() { "+" } else { "#" })
     }
     s
+}
+
+// Some coaching and review callers display an algebraic fallback for invalid moves.
+fn Layout.san_or_algebraic(p: Layout, m: Move) -> str {
+    let .Some(piece) = p.cells[m.origin] else { return "" }
+    let san = p.algebraic(m, piece)
+    if p.after(m) is .Some(next) && next.checked(next.turn) {
+        san.push(if next.has_move() { "+" } else { "#" })
+    }
+    san
 }
 
 fn Layout.fan(p: Layout, m: Move) -> str {
@@ -115,6 +115,28 @@ fn Layout.fan(p: Layout, m: Move) -> str {
 fn square_name(square: u64) -> str {
     if square >= 64 { return "" }
     "${file_name(square)}${8 - square / 8}"
+}
+
+// Coordinates are deliberately lowercase; UCI promotion letters accept either case.
+fn parse_square_bytes(f: u8, r: u8) -> Option<Square> {
+    if f < 97 || f > 104 || r < 49 || r > 56 { return .None }
+    Square.check((56 - r.to_u64()) * 8 + (f.to_u64() - 97))
+}
+
+fn parse_uci_move(uci: str) -> Option<Move> {
+    if uci.len() != 4 && uci.len() != 5 { return .None }
+    let .Some(a) = parse_square_bytes(uci.byte(0), uci.byte(1)) else { return .None }
+    let .Some(b) = parse_square_bytes(uci.byte(2), uci.byte(3)) else { return .None }
+    let promo: Option<Promotion> = if uci.len() == 5 {
+        match uci.byte(4) {
+            113 | 81 => .Some(.Queen)
+            114 | 82 => .Some(.Rook)
+            98 | 66 => .Some(.Bishop)
+            110 | 78 => .Some(.Knight)
+            _ => return .None
+        }
+    } else { .None }
+    Move.from_indices(a, b, promo)
 }
 
 fn Kind.spoken_name(k: Kind) -> str {

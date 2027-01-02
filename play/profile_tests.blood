@@ -82,6 +82,18 @@ test "triumph harvesting, deduplication, capacity cap, and round-trip encode/dec
     assert clean.len() == 2
 }
 
+test "triumph decoding canonicalizes promotion case and skips malformed UCI" {
+    let fen = "7k/4P3/8/8/8/8/8/4K3 w - - 0 1"
+    let log = ""
+    for (index, uci) in [(1u64, "e7e8Q"), (2u64, "e7e8r"), (3u64, "E7e8Q"), (4u64, "e7eé"), (5u64, "e7e8")] {
+        log.push("T1|$index|$fen|$uci|Promotion|Title|Detail|H|10\n")
+    }
+    let decoded = decode_triumphs(log)
+    assert decoded.len() == 2
+    assert decoded[0].move_uci == "e7e8q"
+    assert decoded[1].move_uci == "e7e8r"
+}
+
 test "profile_six_pillars enforces 12-game minimum gate and produces qualitative summary at 12+" {
     let eleven: Vec<GameRecord> = []
     for i in 0..11 {

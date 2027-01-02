@@ -162,14 +162,7 @@ priv fn piece_attacks_bb(kind: u64, side_idx: u64, sq: u64, occ: u64) -> u64 {
 }
 
 priv fn format_san(before: Layout, m: Move) -> str {
-    let .Some(piece) = before.cells[m.origin] else { return "" }
-    let san = before.algebraic(m, piece)
-    if before.after(m) is .Some(after) {
-        if after.checked(after.turn) {
-            san.push(if after.has_move() { "+" } else { "#" })
-        }
-    }
-    san
+    before.san_or_algebraic(m)
 }
 
 priv fn piece_kind_name(kind: Kind) -> str {

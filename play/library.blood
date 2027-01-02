@@ -4,6 +4,30 @@ namespace rook
 const LIBRARY_MAX_PLIES: u64 = 20000
 const LIBRARY_MAX_BYTES: u64 = 300000
 
+// R2 and drill records share this numeric move representation, unlike the
+// python-chess verification protocol's promotion piece-type numbers.
+fn encode_record_move(m: Move) -> str {
+    let promo: u64 = match m.promotion {
+        .None => 0, .Some(.Queen) => 1, .Some(.Rook) => 2
+        .Some(.Bishop) => 3, .Some(.Knight) => 4
+    }
+    let origin: u64 = m.origin
+    let target: u64 = m.target
+    "$origin,$target,$promo"
+}
+
+fn decode_record_move(text: str) -> Option<Move> {
+    let fields = text.split(",")
+    if fields.len() != 3 { return .None }
+    let a = std.num.parse_u64(fields[0]) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    let b = std.num.parse_u64(fields[1]) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    let promotion: Option<Promotion> = match fields[2] {
+        "0" => .None, "1" => .Some(.Queen), "2" => .Some(.Rook)
+        "3" => .Some(.Bishop), "4" => .Some(.Knight), _ => return .None
+    }
+    Move.from_indices(a, b, promotion)
+}
+
 fn Game.record(g: Game) -> str {
     let p = g.position
     let mode = if g.mode == .Local { "L" } else { "C" }
@@ -39,14 +63,7 @@ fn Game.record(g: Game) -> str {
     let out = "R2|${p.root().fen()}|$mode|$level_field|$human|$offer|$outcome|"
     for i in 0..p.played.len() {
         if i > 0 { out.push(";") }
-        let m = p.played[i]
-        let promo: u64 = match m.promotion {
-            .None => 0, .Some(.Queen) => 1, .Some(.Rook) => 2
-            .Some(.Bishop) => 3, .Some(.Knight) => 4
-        }
-        let origin: u64 = m.origin
-        let target: u64 = m.target
-        out.push("$origin,$target,$promo")
+        out.push(encode_record_move(p.played[i]))
     }
     out
 }
@@ -89,15 +106,7 @@ fn Game.load_record(text: str) -> Option<Game> {
         let moves = parts[7].split(";")
         if moves.len() > LIBRARY_MAX_PLIES { return .None }
         for item in moves {
-            let fields = item.split(",")
-            if fields.len() != 3 { return .None }
-            let a = std.num.parse_u64(fields[0]) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
-            let b = std.num.parse_u64(fields[1]) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
-            let promotion: Option<Promotion> = match fields[2] {
-                "0" => .None, "1" => .Some(.Queen), "2" => .Some(.Rook)
-                "3" => .Some(.Bishop), "4" => .Some(.Knight), _ => return .None
-            }
-            let .Some(m) = Move.from_indices(a, b, promotion) else { return .None }
+            let .Some(m) = decode_record_move(item) else { return .None }
             if !p.commit(m) { return .None }
         }
     }

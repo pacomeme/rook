@@ -13,21 +13,6 @@ struct BlindTactic {
     solution_san: str
 }
 
-priv fn etude_san(layout: Layout, m: Move) -> str {
-    let .Some(piece) = layout.cells[m.origin] else { return "" }
-    let is_kxr = piece.kind == .King &&
-        layout.cells[m.target] == .Some(Piece { side: piece.side, kind: .Rook })
-    let text = if is_kxr {
-        if m.target > m.origin { "O-O" } else { "O-O-O" }
-    } else {
-        layout.algebraic(m, piece)
-    }
-    if layout.after(m) is .Some(next) && next.checked(next.turn) {
-        text.push(if next.has_move() { "+" } else { "#" })
-    }
-    text
-}
-
 fn blind_tactic_from_position(pos: Position, rewind_plies: u64, solution: Move) -> Option<BlindTactic> {
     let available = std.num.min(pos.ply, pos.played.len())
     if available < 2 || pos.outcome != .Playing { return .None }
@@ -47,13 +32,13 @@ fn blind_tactic_from_position(pos: Position, rewind_plies: u64, solution: Move) 
 
     for i in prefix_len..available {
         let m = pos.played[i]
-        let san = etude_san(replay.layout, m)
+        let san = replay.layout.san_move(m)
         if !replay.commit(m) { return .None }
         hidden_moves.push(m)
         hidden_sans.push(san)
     }
 
-    let solution_san = etude_san(pos.layout, solution)
+    let solution_san = pos.layout.san_move(solution)
     .Some(BlindTactic {
         stale_layout,
         stale_fen,
