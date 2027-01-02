@@ -83,7 +83,7 @@ test "bot timers wait for the human glide and pause while the menu is open" {
 
 test "a paced book reply commits once when its delay expires" {
     let board = bot_board(false)
-    board.configure_tt_budget(65_536)
+    board.tt_budget_bytes = 65_536
     board.pacing = true
     board.display.animate = false
     let cmds = ui.Cmds.new<Msg>()

@@ -138,7 +138,7 @@ priv struct TimerReplay {
 priv fn timer_replay_board() -> Board {
     let board = bot_board(false)
     // Replay controls when a slice settles; it does not need a desktop-sized TT.
-    board.configure_tt_budget(65_536)
+    board.tt_budget_bytes = 65_536
     move board
 }
 
