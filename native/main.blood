@@ -43,12 +43,12 @@ pub fn main() -> u8 {
         Platform.install_menu(host)
         let .Some(board) = Board.load(mut window, Preferences.reduce_motion()) else { return 3 }
         if SaveSlot.for_user() is .Some(slot) { board.load_save(move slot) }
-        board.launch(std.os.args())
+        let scene = ui.Scene.open<Msg>(CAPACITY, WIDTH, HEIGHT + title_height())
+        board.launch(std.os.args(), mut scene)
         board.init_updates(host)
         if board.game.bot_turn() && !window.post_event(ui.engine.EV_KEY, 0, ui.engine.HOST_KEY_ESCAPE, 0) {
             board.notice = "Press Escape to start the computer’s turn."
         }
-        let scene = ui.Scene.open<Msg>(CAPACITY, WIDTH, HEIGHT + title_height())
         run_windows(mut window, mut scene, mut board)
         0
     }

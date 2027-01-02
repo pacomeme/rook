@@ -13,9 +13,9 @@ test "minimum toolbar routes each action and keeps empty undo inert" {
     board.images.pieces = Vec.filled(36, (none, none))
     let scene = ui.Scene.open<Msg>(CAPACITY, MIN_WIDTH, MIN_HEIGHT + title_height())
     let window = ui.Window.headless(.Dark)
-    press_control(mut scene, mut window, mut board, 45.0, 424.0)
+    press_control(mut scene, mut window, mut board, 192.0, 424.0)
     assert board.notice.is_empty()
-    press_control(mut scene, mut window, mut board, 203.0, 424.0)
+    press_control(mut scene, mut window, mut board, 257.0, 424.0)
     assert board.rotated
     press_control(mut scene, mut window, mut board, 278.0, 424.0)
     assert board.editor.is_some()
@@ -27,11 +27,11 @@ test "minimum toolbar routes each action and keeps empty undo inert" {
     assert board.game.panel == .Closed
     assert board.game.position.play(52, 36)
     scene.invalidate()
-    press_control(mut scene, mut window, mut board, 124.0, 424.0)
+    press_control(mut scene, mut window, mut board, 225.0, 424.0)
     assert board.advice.is_none()
-    press_control(mut scene, mut window, mut board, 45.0, 424.0)
+    press_control(mut scene, mut window, mut board, 192.0, 424.0)
     assert board.game.position.ply == 0
-    press_control(mut scene, mut window, mut board, 124.0, 424.0)
+    press_control(mut scene, mut window, mut board, 225.0, 424.0)
     assert board.advice.is_some()
 }
 
@@ -385,7 +385,7 @@ test "thinking breath, style pip, due-drills indicator and sculpted advantage te
     let _ = idle_s.step_outline(b, mut quiet_w, ui.OutlineText {})
     assert !idle_s.wants_frame()
 
-    // Due-drills dot keeps More clickable at both widths
+    // The expanded toolbar keeps More clickable at both widths.
     b.game = Game.opening()
     scene.invalidate()
     press_control(mut scene, mut window, mut b, 530.0, 648.0)

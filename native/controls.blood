@@ -271,75 +271,50 @@ priv fn notation_button(mut v: ui.View<Msg>, b: Board, w: f64, start: f64, end: 
 
 priv fn result_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
     let p = b.game.position
-    let compact = w < 470.0
+    let moment = b.postgame_moment()
+    let scan = b.review_pass is .Some(rp) && !rp.is_finished()
     let count = (p.ply + 1) / 2
     let moves = if count == 1 { "1 move" } else { "$count moves" }
-    let heading = p.status()
-    if count > 0 { heading.push("  ·  $moves") }
-    let arc = if b.story_arc is .Some(sa) && !sa.phase_summary.is_empty() {
-        sa.phase_summary.clone()
-    } else {
-        b.review_arc()
-    }
-    let h_font = ui.Font.sized(11.0, ui.FACE_MEDIUM)
-    let h_w = if b.harvested_notice.is_empty() { 0.0 } else { v.measure_text(b.harvested_notice, h_font).to_f64().ceil() }
-    let head_w = v.measure_text(heading, ui.Font.sized(14.0, ui.FACE_SEMIBOLD)).to_f64().ceil()
-    let show_both = !compact && head_w + 40.0 + h_w <= w
-    let show_arc = b.notice.is_empty() && !b.guard_prompt && !arc.is_empty() && (h_w == 0.0 || show_both)
-    let head_y: f64 = if show_arc { 3.0 } else { 5.0 }
-    label(mut v, "result", 14.0, head_y, heading, text_style(mut v, 14.0, ui.FACE_SEMIBOLD, LABEL), true)
-    // Keep the invitation and its hit targets off the final position, even
-    // when the mating piece is on the bottom rank.
-    let detail_w = w - 28.0 - (if b.guard_prompt { 202.0 } else { 0.0 })
-    if b.guard_prompt {
-        let y: f64 = if compact { 18.0 } else { 9.0 }
-        study_button(mut v, "enable-guard", w - 206.0, y, 162.0, "Enable Blunder guard", .EnableGuard, 0, false,
-            "Turn on Blunder guard to warn before losing material or allowing mate")
-        study_button(mut v, "dismiss-guard", w - 40.0, y, 32.0, "×", .DismissGuard, 0, false,
-            "Dismiss Blunder guard suggestion")
-    } else if show_arc && h_w > 0.0 {
-        label(mut v, "harvested", w - 14.0 - h_w, 5.0, b.harvested_notice,
-            text_style(mut v, 11.0, ui.FACE_MEDIUM, ACCENT), true)
-    }
+    let heading = if count > 0 && !b.guard_prompt { "${p.status()}  ·  $moves" } else { p.status() }
     let detail = if !b.notice.is_empty() && !b.guard_prompt {
-        b.notice.clone()
-    } else if show_arc {
-        arc
-    } else if !b.harvested_notice.is_empty() && !b.guard_prompt {
-        b.harvested_notice.clone()
-    } else if p.opening_info() is .Some(info) {
-        fit_eco_line(mut v, info, ui.Font.sized(if compact { 11.0 } else { 13.0 }, ui.FACE_MEDIUM), detail_w)
-    } else if p.ply > 0 { "Last move  ${p.notation()}" } else { "Starting position" }
-    let detail_y: f64 = if show_arc { 20.0 } else { 24.0 }
-    let detail_size: f32 = if show_arc { if compact { 10.5 } else { 11.5 } } else if compact { 11.0 } else { 13.0 }
-    v.stack("detail", at(14.0, detail_y)) { mut v =>
-        v.text_box("message", detail, .Fixed { pt: detail_w.to_f32() }, .Hug,
-            text_style(mut v, detail_size, ui.FACE_MEDIUM, 0xBCBFB9))
-        if !b.guard_prompt && (show_arc || !b.notice.is_empty() || h_w > 0.0) { v.describe_live_polite() }
+        fit_text_line(mut v, b.notice, ui.Font.sized(12.0, ui.FACE_MEDIUM), w - 28.0)
+    } else if moment is .Some(a) {
+        let number = b.postgame_move_number(a.ply)
+        if b.guard_prompt && w < 464.0 { "Turning point: $number" } else { "Turning point · Move $number" }
     }
-    let rematch_width: f64 = if compact { 78.0 } else { 100.0 }
-    let new_width: f64 = if compact { 82.0 } else { 100.0 }
-    let new_x = w - rematch_width - new_width - 16.0
+        else if scan { "Analyzing the game…" }
+        else if b.review_pass.is_none() && p.ply > 0 { "Open Review to analyze the game." }
+        else if p.ply > 0 && b.game.mode == .Computer { "No clear retry found." }
+        else if p.ply > 0 { "Review the moves and evaluation." }
+        else { "No moves played." }
+    label(mut v, "result", 14.0, 5.0, heading, text_style(mut v, 14.0, ui.FACE_SEMIBOLD, LABEL), true)
+    label(mut v, "detail", 14.0, 26.0, detail,
+        text_style(mut v, 12.0, ui.FACE_MEDIUM, if moment.is_some() { ACCENT } else { CONTROL_MUTED }), true)
+    let wide = w >= 464.0
+    if b.guard_prompt {
+        let y: f64 = if wide { 9.0 } else { 18.0 }
+        study_button(mut v, "enable-guard", w - 206.0, y, 162.0, "Enable Blunder guard", .EnableGuard)
+        study_button(mut v, "dismiss-guard", w - 40.0, y, 32.0, "×", .DismissGuard, 0, false, "Dismiss Blunder guard suggestion")
+    } else if wide && b.notice.is_empty() && !b.harvested_notice.is_empty() {
+        let font = ui.Font.sized(11.0, ui.FACE_MEDIUM)
+        let saved_w = v.measure_text(b.harvested_notice, font).to_f64().ceil()
+        label(mut v, "harvested", w - 14.0 - saved_w, 27.0, b.harvested_notice,
+            text_style(mut v, 11.0, ui.FACE_MEDIUM, CONTROL_MUTED), true)
+    }
     block(mut v, "divider", 14.0, 48.0, w - 28.0, 1.0, study_rule(mut v))
-    study_button(mut v, "review", 6.0, 55.0, 62.0, "Review", .Review)
-    let moment_count = b.story_count()
-    if moment_count >= 2 {
-        let explore = if compact { "Explore $moment_count" } else { "Explore $moment_count moments" }
-        study_button(mut v, "explore", 72.0, 55.0, (new_x - 76.0).min(176.0), explore, .Analyze, 0, false,
-            "Explore $moment_count key moments")
-    } else if b.insight is .Some(a) {
-        let number = p.scoresheet[a.ply].split(".")[0]
-        let explore = if compact { "Explore $number" } else { "Explore move $number" }
-        study_button(mut v, "explore", 72.0, 55.0, (new_x - 76.0).min(150.0), explore, .Analyze)
-    } else if moment_count == 1 {
-        let moments = b.story_moments()
-        let number = if moments[0].ply < p.scoresheet.len() { p.scoresheet[moments[0].ply].split(".")[0] } else { "${moments[0].ply / 2 + 1}" }
-        let explore = if compact { "Explore $number" } else { "Explore move $number" }
-        study_button(mut v, "explore", 72.0, 55.0, (new_x - 76.0).min(150.0), explore, .Analyze)
+    let rematch_width: f64 = if wide { 96.0 } else { 72.0 }
+    let new_x = w - rematch_width - 84.0
+    study_button(mut v, "review", 4.0, 55.0, 62.0, "Review", .Review, 0, moment.is_none(), "Review full game (R)")
+    if moment is .Some(a) {
+        let caption = "Retry move ${b.postgame_move_number(a.ply)}"
+        let retry_x = 68.0
+        let available = new_x - retry_x - 4.0
+        let retry_w = fit_study_w(mut v, caption, 96.0)
+        let shown = if retry_w <= available { caption.clone() } else { "Retry" }
+        study_button(mut v, "retry", retry_x, 55.0, retry_w.min(available), shown, .RetryGameMoment, 0, true, "$caption (A)")
     }
-    command_button(mut v, "new", new_x, 54.0, new_width, "New game", .New, false)
-    let soften_rematch = b.cooldown_prompt.is_some() && !b.cooldown_dismissed
-    study_button(mut v, "rematch", w - rematch_width - 10.0, 55.0, rematch_width, "Rematch", .Rematch, 0, !soften_rematch)
+    command_button(mut v, "new", new_x, 54.0, 74.0, "New game", .New, false)
+    study_button(mut v, "rematch", w - rematch_width - 6.0, 55.0, rematch_width, "Rematch", .Rematch)
 }
 
 fn strip(mut v: ui.View<Msg>, board: Board, w: f64) {
@@ -444,36 +419,70 @@ fn strip(mut v: ui.View<Msg>, board: Board, w: f64) {
 
 priv fn toolbar(mut v: ui.View<Msg>, b: Board, w: f64, offered: bool) {
     block(mut v, "divider", 14.0, 48.0, w - 28.0, 1.0, v.style(ui.Style { bg: .Some(ui.Color.from_rgb(LABEL, 0.105)) }))
-    let compact = w < 440.0
-    let pitch = std.num.min(86.0, ((w - (if compact { 114.0 } else { 206.0 })) / 3.0).floor())
     let ready = b.editor.is_none() && !(b.game.panel is .Promotion { .. })
-    toolbar_button(mut v, "undo", 6.0, pitch, "Undo", b.images.undo, .Tool { tool: .Undo }, ready && b.game.can_undo())
-    toolbar_button(mut v, "hint", 6.0 + pitch, pitch, "Hint", b.images.hint, .Tool { tool: .Hint }, ready && !b.game.bot_turn())
-    toolbar_button(mut v, "flip", 6.0 + pitch * 2.0, pitch, "Flip", b.images.flip, .Tool { tool: .Flip }, ready)
-    let width: f64 = if compact { 44.0 } else { 80.0 }
-    let settings: f64 = if compact { 44.0 } else { 100.0 }
+    let learning = b.shelf == .Learn || b.learn_browsing
+    let (_, due, _) = drill_counts(b.drills, b.clock_sec)
+    toolbar_destination(mut v, "nav-play", 6.0, 44.0, .Play, !learning && b.shelf != .History, ready)
+    toolbar_destination(mut v, "nav-learn", 50.0, 55.0, .Learn, learning, ready, due)
+    toolbar_destination(mut v, "nav-games", 105.0, 59.0, .History, b.shelf == .History, ready)
+    block(mut v, "nav-divider", 170.0, 62.0, 1.0, 20.0, study_rule(mut v))
+    let compact = w < 526.0
+    let width: f64 = if compact { ((w - 182.0) / 5.0).floor() } else { 72.0 }
+    let settings: f64 = if compact { width } else { 86.0 }
+    let left = 176.0
+    let pitch = std.num.min(78.0, ((w - left - width - settings - 10.0) / 3.0).floor())
+    toolbar_button(mut v, "undo", left, pitch, "Undo", b.images.undo, .Tool { tool: .Undo }, ready && b.game.can_undo())
+    toolbar_button(mut v, "hint", left + pitch, pitch, "Hint", b.images.hint, .Tool { tool: .Hint }, ready && !b.game.bot_turn())
+    toolbar_button(mut v, "flip", left + pitch * 2.0, pitch, "Flip", b.images.flip, .Tool { tool: .Flip }, ready)
     toolbar_button(mut v, "settings", w - width - settings - 8.0, settings, "Settings", b.images.settings,
         .Settings { control: .Open }, b.can_edit(), b.editor.is_some())
-    let active = b.game.panel == .More && b.editor.is_none()
-    let (_, due_drills, _) = if b.drills.is_empty() { (0u64, 0u64, 0u64) } else { drill_counts(b.drills, b.clock_sec) }
+    let opened = b.game.panel == .More && b.editor.is_none()
+    let active = opened && (b.shelf == .Closed || b.shelf == .Tools)
     toolbar_button(mut v, "more", w - width - 6.0, width, "More", ui.ImageId.none(),
-        .Choose { command: if active { .Cancel } else { .More } }, b.game.panel == .Closed || active, active, offered, due_drills)
+        .Choose { command: if opened { .Cancel } else { .More } }, b.game.panel == .Closed || opened, active, offered)
+}
+
+priv fn toolbar_destination(mut v: ui.View<Msg>, key: str, x: f64, width: f64, tool: Tool, active: bool,
+    enabled: bool, due: u64 = 0) {
+    let title = tool.caption()
+    let style = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(ACCENT, if active { 0.12 } else { 0.0 })),
+        hover_bg: .Some(ui.Color.from_rgb(LABEL, 0.085)), radius: 6.0
+    })
+    let box = at(x, 53.0)
+    if !enabled { box.style = v.style(ui.Style { opacity: 0.42 }) }
+    let font = ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+    let inset = ((width - v.measure_text(title, font).to_f64()) / 2.0).round()
+    v.stack(key, box) { mut v =>
+        if enabled {
+            v.button_box("action", "", .Fixed { pt: width.to_f32() }, .Fixed { pt: 38.0 }, style, .Tool { tool })
+            v.describe_label(if due > 0 { "Learn, $due due for practice" } else { title })
+        }
+        label(mut v, "caption", inset, 10.0, title, text_style(mut v, 13.0, ui.FACE_SEMIBOLD, if active { ACCENT } else { LABEL }))
+        v.decorative()
+        if due > 0 {
+            v.stack("due", at(width - 7.0, 7.0)) { mut v =>
+                let pip = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(ACCENT, 1.0)), corners: .Circle })
+                v.rect("pip", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fixed { pt: 4.0 }, style: pip })
+                v.decorative()
+            }
+            v.decorative()
+        }
+    }
 }
 
 priv fn toolbar_button(mut v: ui.View<Msg>, key: str, x: f64, width: f64, title: str, icon: ui.ImageId,
-    msg: Msg, enabled: bool, active: bool = false, offered: bool = false, due_drills: u64 = 0) {
+    msg: Msg, enabled: bool, active: bool = false, offered: bool = false) {
     let box = at(x, 53.0)
     if !enabled { box.style = v.style(ui.Style { opacity: 0.42 }) }
-    let show = width > 44.0
     let font = ui.Font.sized(13.0, ui.FACE_MEDIUM)
-    let inset = ((width - 18.0 - (if show { v.measure_text(title, font).to_f64() + 6.0 } else { 0.0 })) / 2.0).round()
+    let text_w = v.measure_text(title, font).to_f64()
+    let show = width >= text_w + 34.0
+    let inset = ((width - 18.0 - (if show { text_w + 6.0 } else { 0.0 })) / 2.0).round()
     v.stack(key, box) { mut v =>
         if enabled {
             v.button_box("action", "", .Fixed { pt: width.to_f32() }, .Fixed { pt: 38.0 }, strip_style(mut v, active), msg)
-            let desc = if offered { "More: draw offered" }
-                else if key == "more" && due_drills == 1 { "More: 1 drill due" }
-                else if key == "more" && due_drills > 1 { "More: $due_drills drills due" }
-                else { title }
+            let desc = if offered { "More: draw offered" } else { title }
             v.describe_label(desc)
         } else {
             v.describe_label("$title, unavailable")
@@ -482,14 +491,6 @@ priv fn toolbar_button(mut v: ui.View<Msg>, key: str, x: f64, width: f64, title:
             let dot = v.style(ui.Style { radius: 1.5, bg: .Some(ui.Color.from_rgb(if offered { ACCENT } else { LABEL }, 1.0)) })
             for i in 0..3 {
                 block(mut v, "dot$i", inset + 1.5 + i.to_f64() * 6.0, 17.5, 3.0, 3.0, dot)
-            }
-            if due_drills > 0 {
-                let due_dot = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(ACCENT, 1.0)), corners: .Circle })
-                v.stack("due-dot", at(width - 9.5, 7.5)) { mut v =>
-                    v.rect("pip", ui.Box { w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 5.0 }, style: due_dot })
-                    v.decorative()
-                }
-                v.decorative()
             }
         } else {
             image(mut v, "symbol", inset, 10.0, 18.0, icon)

@@ -1,0 +1,274 @@
+namespace rook
+
+priv fn finish_postgame_fixture(mut b: Board, mut cmds: ui.Cmds<Msg>) {
+    assert b.game.position.play(53, 45)
+    assert b.game.position.play(12, 28)
+    assert b.game.position.play(54, 38)
+    b.search = .Some(Search.start(b.game.position, .Easy, std.u64.MAX))
+    b.generation = 1
+    b.update_with_search(.Think { generation: 1, ply: 3 }, mut cmds, 0) { mut search, _now =>
+        let _ = search.advance(std.u64.MAX, 4096)
+        true
+    }
+    assert b.game.position.outcome == .Won { side: .Black, reason: .Mate }
+}
+
+priv fn assert_postgame_strip(scene: ui.Scene<Msg>) {
+    let bottom = MIN_WIDTH + title_height()
+    for issue in ui.lint_layout(scene, ui.LayoutLintConfig {}) {
+        if issue.rect.y < bottom { continue }
+        assert issue.rule != .ContentOverflow
+        assert issue.rule != .ClipSlice
+        assert issue.rule != .SiblingOverlap
+    }
+}
+
+test "postgame retry starts at the human mistake and returns to the original score" {
+    let b = bot_board(true)
+    b.game.level = .Adaptive
+    let cmds = ui.Cmds.new<Msg>()
+    let none = ui.ImageId.none()
+    b.images.pieces = Vec.filled(36, (none, none))
+    finish_postgame_fixture(mut b, mut cmds)
+    let rating = b.display.adaptive
+    let original = b.game.record()
+    b.game_id = 42
+    let generation = b.review_generation
+    assert b.postgame_moment().is_none()
+    for _ in 0..12 {
+        if b.review_pass is .Some(pass) && pass.is_finished() { break }
+        b.update(.ReviewTick { generation }, mut cmds, 0)
+    }
+    let .Some(moment) = b.postgame_moment() else { assert false; return }
+    assert moment.ply == 2 && b.postgame_move_number(moment.ply) == "2"
+    assert b.drills.len() == 1 && b.drills[0].played_san() == "g4"
+
+    let scene = ui.Scene.open<Msg>(CAPACITY, MIN_WIDTH, MIN_HEIGHT + title_height())
+    let window = ui.Window.headless(.Dark)
+    let _ = scene.step_outline(b, mut window, ui.OutlineText {})
+    assert_postgame_strip(scene)
+    press_control(mut scene, mut window, mut b, 124.0, 423.0)
+    assert b.postgame_retry && b.retry_hidden && b.game.position.ply == 2
+    assert b.game.position.layout.turn == .White && b.preview_source_moves().is_empty()
+    assert b.source().record() == original
+    // A wheel event and the Hint shortcut must not expose the original line or solution.
+    b.update(.Wheel { dy: 40.0, precise: false }, mut cmds, 0)
+    b.update(.Tool { tool: .Hint }, mut cmds, 0)
+    assert b.postgame_retry && b.retry_hidden && b.game.position.ply == 2
+
+    let grid = Grid.fit(MIN_WIDTH.to_f64(), MIN_HEIGHT.to_f64(), 1.0)
+    for sq in [54u64, 38u64, moment.suggestion.origin, moment.suggestion.target] {
+        let pt = grid.center(sq)
+        press_control(mut scene, mut window, mut b, pt.x.to_f32(), pt.y.to_f32())
+        if sq == 38 {
+            assert b.postgame_retry && b.retry_hidden && b.game.position.ply == 2
+            assert b.retry_feedback is .Some(feedback) && !feedback.accepted
+            let _ = scene.step_outline(b, mut window, ui.OutlineText {})
+            assert_postgame_strip(scene)
+        }
+    }
+    assert b.retry_feedback is .Some(feedback) && feedback.accepted
+    assert b.game.position.ply == 3 && b.search.is_none() && b.variation.is_none()
+    press_control(mut scene, mut window, mut b, 52.0, 428.0)
+    assert b.postgame_retry && b.retry_hidden && b.retry_feedback.is_none() && b.game.position.ply == 2
+    press_control(mut scene, mut window, mut b, 52.0, 428.0)
+    assert b.postgame_retry && !b.retry_hidden && b.advice.is_some()
+    let _ = scene.step_outline(b, mut window, ui.OutlineText {})
+    scene.input(mut b, .Key { key: .Escape })
+    assert b.review.is_none() && !b.postgame_retry && b.game.record() == original && b.game_id == 42
+    assert !b.harvest_pending && b.display.adaptive == rating
+    let _ = scene.step_outline(b, mut window, ui.OutlineText {})
+    scene.input(mut b, .Key { key: .Char { ch: 'a' } })
+    assert b.postgame_retry && b.retry_hidden
+}
+
+test "postgame preview and retry leave saved history intact" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let temp = std.test.TempDir.with_prefix("rook-postgame")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let b = bot_board(true)
+        let cmds = ui.Cmds.new<Msg>()
+        let slot = SaveSlot.in_directory(temp.path())
+        b.load_save(SaveSlot.in_directory(temp.path()))
+        finish_postgame_fixture(mut b, mut cmds)
+        let original = b.game.record()
+        b.dirty_document = true
+        let generation = b.review_generation
+        for _ in 0..12 {
+            if b.postgame_moment().is_some() { break }
+            b.update_native(.ReviewTick { generation }, mut cmds)
+        }
+        let id = b.game_id
+        assert id != 0 && !b.dirty_document && !b.drills_dirty && slot.read_drills().0.len() == 1
+        for exit in [Tool.RetryGameMoment, .Return] {
+            b.update_native(.Tool { tool: .RetryGameMoment }, mut cmds)
+            autosave_click(mut b, 54, mut cmds)
+            autosave_click(mut b, 38, mut cmds)
+            b.update_native(.Tool { tool: .PreviewLine }, mut cmds)
+            assert b.preview_layout.is_some() && b.preview_step == 1
+            let token = b.preview_generation
+            b.update_native(.PreviewStep { generation: token }, mut cmds)
+            assert b.preview_step == 2 && b.source().record() == original
+            b.update_native(.Tool { tool: exit }, mut cmds)
+            b.update_native(.PreviewStep { generation: token }, mut cmds)
+            assert b.preview_layout.is_none() && b.game_id == id
+            if exit == .RetryGameMoment { assert b.postgame_retry && b.retry_hidden && b.retry_feedback.is_none() }
+        }
+        let games = slot.recent()
+        assert games.len() == 1 && games[0].id == id && games[0].game.record() == original
+        assert b.review.is_none() && b.game.record() == original && !b.harvest_pending
+    }
+}
+
+test "postgame capture promotion survives shortcuts and returns to the original result" {
+    let b = bot_board(true)
+    let cmds = ui.Cmds.new<Msg>()
+    let fen = "r6k/1P4pp/8/8/8/8/8/7K w - - 0 42"
+    assert b.load_document("[SetUp \"1\"]\n[FEN \"$fen\"]\n\n42. b8=Q+ Rxb8 0-1", false)
+    b.game.mode = .Computer
+    let original = b.game.record()
+    b.update(.Tool { tool: .Review }, mut cmds, 0)
+    let generation = b.review_generation
+    b.update(.ReviewTick { generation }, mut cmds, 0)
+    let .Some(a) = b.postgame_moment() else { assert false; return }
+    assert a.ply == 0 && b.postgame_move_number(a.ply) == "42"
+    let grid = Grid.fit(352.0, 448.0, 1.0)
+    for target in [1u64, 0u64] {
+        b.update(.Tool { tool: .RetryGameMoment }, mut cmds, 0)
+        for sq in [9u64, target] {
+            let point = grid.center(sq)
+            b.update(.Input { action: .Down, point, grid }, mut cmds, 0)
+            b.update(.Input { action: .Up, point, grid }, mut cmds, 0)
+        }
+        assert b.game.panel is .Promotion { .. } && b.game.position.fen() == fen
+        b.update(.Choose { command: .New }, mut cmds, 0)
+        assert b.game.panel is .Promotion { .. }
+        b.update(.Choose { command: .Promote { kind: .Queen } }, mut cmds, 0)
+        assert b.retry_feedback is .Some(rf) && rf.accepted == (target == 0)
+        if target == 1 { assert b.game.position.fen() == fen && b.game.panel == .Closed }
+    }
+    assert b.game.position.notation() == "42. bxa8=Q#"
+    b.update(.Tool { tool: .Return }, mut cmds, 0)
+    assert b.game.record() == original && b.review.is_none()
+}
+
+test "postgame annotated imports retry a mistake by either side and preserve the study" {
+    let b = bot_board(true)
+    let cmds = ui.Cmds.new<Msg>()
+    let pgn = "[Result \"0-1\"]\n\n1. f3 {Weakens the king [%cal Ge2e4]} e5 2. g4 Qh4# 0-1"
+    assert b.load_document(pgn, false)
+    assert b.game.mode == .Local && b.active_story.is_some()
+    let mark = BoardMark { origin: Square(62), target: Square(45), color: .Sky }
+    b.marks.push(mark)
+    let original = b.game.record()
+    b.update(.Wheel { dy: -40.0, precise: false }, mut cmds, 0)
+    assert b.finished_review() && b.game.position.ply == 3 && b.review_pass.is_some()
+    let generation = b.review_generation
+    for _ in 0..3 { b.update(.ReviewTick { generation }, mut cmds, 0) }
+    assert b.postgame_moment() is .Some(a) && a.ply == 2 && b.drills.is_empty()
+    b.update(.Tool { tool: .Seek { ply: 1 } }, mut cmds, 0)
+    b.update(.Tool { tool: .RetryGameMoment }, mut cmds, 0)
+    assert b.postgame_retry && b.game.position.ply == 2 && b.retry_hidden
+    b.update(.Tool { tool: .Return }, mut cmds, 0)
+    assert b.game.record() == original && b.export_study_pgn().contains("[%cal Ge2e4]")
+    assert b.marks == [mark]
+    b.game.mode = .Computer
+    b.game.human = .Black
+    assert b.postgame_moment().is_none()
+    b.update(.Choose { command: .New }, mut cmds, 0)
+    assert b.active_story.is_none() && b.game.position.ply == 0
+    assert b.load_document("[SetUp \"1\"]\n[FEN \"6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1\"]\n\n1. Rd8# 1-0", false)
+    b.update(.Tool { tool: .Review }, mut cmds, 0)
+    let token = b.review_generation
+    b.update(.ReviewTick { generation: token }, mut cmds, 0)
+    assert b.story_count() > 0 && b.postgame_moment().is_none()
+    b.update(.Tool { tool: .Analyze }, mut cmds, 0)
+    assert b.finished_review() && b.game.position.ply == 1 && b.retry_moment.is_none()
+}
+
+test "postgame Studio review keeps the original opponent and retry works through keyboard input" {
+    let b = bot_board(true)
+    let cmds = ui.Cmds.new<Msg>()
+    let none = ui.ImageId.none()
+    b.images.pieces = Vec.filled(36, (none, none))
+    finish_postgame_fixture(mut b, mut cmds)
+    let original = b.game.record()
+    let generation = b.review_generation
+    for _ in 0..3 { b.update(.ReviewTick { generation }, mut cmds, 0) }
+    for size in [(MIN_WIDTH, MIN_HEIGHT), (780.0f32, 560.0f32), (960.0, 700.0)] {
+        let scene = ui.Scene.open<Msg>(CAPACITY, size.0, size.1 + title_height())
+        let window = ui.Window.headless(.Dark)
+        let shortcuts: Vec<u32> = ['r', 'a', 'f', 'f']
+        for key in shortcuts {
+            let _ = scene.step_outline(b, mut window, ui.OutlineText {})
+            for f in ui.lint_layout(scene, ui.LayoutLintConfig {}) {
+                if f.rule == .ContentOverflow || f.rule == .ClipSlice || f.rule == .SiblingOverlap {
+                    std.test.fail_msg("width ${size.0}, key $key: ${f.rect.x},${f.rect.y} ${f.rect.w}x${f.rect.h}")
+                }
+            }
+            scene.input(mut b, .Key { key: .Char { ch: key } })
+        }
+        assert b.postgame_retry && b.source().mode == .Computer && b.game.position.ply == 2
+        assert !b.allows_tool(.PasteFen) && !b.allows_tool(.ImportPgn) && !b.allows_tool(.ExportPgn)
+        for key in [ui.KeyIn.Right, .Right, .Enter, .Up, .Up, .Enter] {
+            let _ = scene.step_outline(b, mut window, ui.OutlineText {})
+            scene.input(mut b, .Key { key })
+        }
+        assert b.retry_feedback is .Some(rf) && !rf.accepted && b.preview_source_moves().len() == 2
+        let _ = scene.step_outline(b, mut window, ui.OutlineText {})
+        scene.input(mut b, .Key { key: .Escape })
+        assert b.game.record() == original && b.review.is_none()
+    }
+}
+
+test "postgame review navigates a quiet score and preserves a non-move result" {
+    let b = bot_board(true)
+    let none = ui.ImageId.none()
+    b.images.pieces = Vec.filled(36, (none, none))
+    assert b.load_document("1. e4 e5 2. Nf3 Nc6 *", false)
+    b.game.mode = .Computer
+    assert b.game.position.concede(.White, .Resignation)
+    let original = b.game.record()
+    let scene = ui.Scene.open<Msg>(CAPACITY, MIN_WIDTH, MIN_HEIGHT + title_height())
+    let window = ui.Window.headless(.Dark)
+    press_control(mut scene, mut window, mut b, 38.0, 423.0)
+    assert b.finished_review() && b.game.position.outcome == .Won { side: .Black, reason: .Resignation }
+    let cmds = ui.Cmds.new<Msg>()
+    let generation = b.review_generation
+    for _ in 0..12 {
+        if b.review_pass is .Some(pass) && pass.is_finished() { break }
+        b.update(.ReviewTick { generation }, mut cmds, 0)
+    }
+    assert b.review_pass is .Some(pass) && pass.is_finished() && pass.win_series().len() == 5
+    assert b.postgame_moment().is_none()
+    let _ = scene.step_outline(b, mut window, ui.OutlineText {})
+    assert_postgame_strip(scene)
+    scene.input(mut b, .Key { key: .Left })
+    assert b.game.position.ply == 3
+    press_control(mut scene, mut window, mut b, 16.0, 400.0)
+    assert b.game.position.ply == 0
+    scene.input(mut b, .Key { key: .Down })
+    assert b.game.position.ply == 4 && b.game.position.outcome == .Won { side: .Black, reason: .Resignation }
+    press_control(mut scene, mut window, mut b, 306.0, 374.0)
+    assert b.review.is_none() && b.game.record() == original
+    press_control(mut scene, mut window, mut b, 229.0, 423.0)
+    assert b.review.is_none() && b.game.position.ply == 0 && b.game.position.outcome == .Playing
+}
+
+test "postgame rematch leaves the pending notebook review attached to its original game" {
+    let b = bot_board(true)
+    let cmds = ui.Cmds.new<Msg>()
+    finish_postgame_fixture(mut b, mut cmds)
+    let generation = b.review_generation
+    assert b.harvest_pending && b.drills.is_empty()
+    b.update(.Tool { tool: .Rematch }, mut cmds, 0)
+    assert b.game.position.ply == 0 && b.game.position.outcome == .Playing && b.game.human == .Black
+    assert b.postgame_moment().is_none() && b.deferred_reviews.len() == 1
+    for _ in 0..12 {
+        if b.deferred_reviews.is_empty() { break }
+        b.update(.ReviewTick { generation }, mut cmds, 0)
+    }
+    assert b.deferred_reviews.is_empty()
+    assert b.drills.len() == 1 && b.drills[0].side() == .White && b.drills[0].played_san() == "g4"
+    assert b.game.position.ply == 0
+}

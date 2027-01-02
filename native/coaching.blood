@@ -49,6 +49,10 @@ fn coaching_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
     block(mut v, "strip", 0.0, 0.0, w, STRIP, solid(mut v, b.preview().palette().strip))
     let previewing = b.preview_layout.is_some()
     let can_preview = previewing || b.preview_source_moves().len() >= 2
+    if b.postgame_retry {
+        postgame_retry_controls(mut v, b, w, can_preview)
+        return
+    }
     if !b.threat.is_active() && b.blunder is .Some(bw) {
         strip_accent_bar(mut v, alert_rgb)
         let play_cap = if w >= 380.0 { "Play anyway" } else { "Play" }
@@ -653,6 +657,61 @@ fn coaching_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
         v.text_box("message", body, .Fixed { pt: (w - 32.0).to_f32() }, .Hug,
             text_style(mut v, 13.0, ui.FACE_MEDIUM, LABEL))
         v.describe_live_polite()
+    }
+}
+
+priv fn postgame_retry_controls(mut v: ui.View<Msg>, b: Board, w: f64, can_preview: bool) {
+    let before = if b.retry_moment.is_some() || b.advice.is_some() { b.game.position.ply } else { b.game.position.ply.saturating_sub(1) }
+    let number = b.postgame_move_number(before)
+    let color = if b.retry_feedback is .Some(rf) {
+        if rf.accepted { ui_good_color(b.preview().high_contrast) } else { ui_alert_color(b.preview().high_contrast) }
+    } else { ui_accent_color(b.preview().high_contrast) }
+    let title = if b.retry_feedback is .Some(rf) { rf.title.clone() }
+        else if !b.retry_hidden && b.advice is .Some(a) { a.title.clone() }
+        else { "Retry move $number" }
+    let detail = if b.game.panel is .Promotion { .. } { "Choose a promotion piece." }
+        else if b.preview_layout.is_some() && !b.preview_label.is_empty() { b.preview_label.clone() }
+        else if b.retry_feedback is .Some(rf) { rf.detail.clone() }
+        else if b.advice is .Some(a) && !b.retry_hidden { a.detail.clone() }
+        else { "${b.game.position.layout.turn.name()} to move. Find a stronger move." }
+    strip_accent_bar(mut v, color)
+    let font = ui.Font.sized(14.0, ui.FACE_SEMIBOLD)
+    label(mut v, "retry-title", 16.0, 4.0, fit_text_line(mut v, title, font, w - 30.0),
+        text_style(mut v, 14.0, ui.FACE_SEMIBOLD, color), true)
+    let body_font = ui.Font.sized(12.0, ui.FACE_MEDIUM)
+    let body_style = text_style(mut v, 12.0, ui.FACE_MEDIUM, LABEL)
+    let width = w - 28.0
+    let break_at: u64 = 0
+    if v.measure_text(detail, body_font).to_f64() > width {
+        for i in 1..detail.len() {
+            if detail.byte(i) != 32u8 { continue }
+            if v.measure_text(detail[0..i], body_font).to_f64() > width { break }
+            break_at = i
+        }
+    }
+    v.stack("explanation", at(16.0, 25.0)) { mut v =>
+        if break_at > 0 {
+            label(mut v, "message", 0.0, 0.0, detail[0..break_at], body_style)
+            let rest = detail[break_at + 1..detail.len()].clone()
+            label(mut v, "continued", 0.0, 16.0, fit_text_line(mut v, rest, body_font, width), body_style)
+        } else {
+            label(mut v, "message", 0.0, 0.0, fit_text_line(mut v, detail, body_font, width), body_style)
+        }
+        v.describe_label(detail)
+        v.describe_live_polite()
+    }
+    let back_w = fit_study_w(mut v, "Back to result", 104.0)
+    study_button(mut v, "return", w - back_w - 8.0, 62.0, back_w, "Back to result", .Return)
+    if b.game.panel != .Closed { return }
+    if b.retry_hidden {
+        study_button(mut v, "reveal", 12.0, 62.0, 86.0, "Show idea", .RevealIdea)
+    } else {
+        study_button(mut v, "retry-again", 12.0, 62.0, 86.0, "Try again", .RetryGameMoment, 0, true)
+    }
+    if can_preview {
+        let previewing = b.preview_layout.is_some()
+        let caption = if previewing { "Stop" } else if b.retry_hidden { "See reply" } else { "Preview" }
+        study_button(mut v, "preview", 102.0, 62.0, fit_study_w(mut v, caption, 86.0), caption, .PreviewLine)
     }
 }
 

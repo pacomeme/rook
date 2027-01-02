@@ -3,13 +3,17 @@ namespace rook
 // The board owns one live game. A study borrows its position and keeps the
 // original game intact until Return, including any draw offer and the opponent.
 @derive(Copy, Eq)
-enum Shelf { Closed, Moves, History, Tools, Shortcuts, Drills, Palette, Dojo, Stories, Plans, Etudes, Variations, Profile }
+enum Shelf { Closed, Learn, Puzzles, Moves, History, Tools, Shortcuts, Drills, Palette, Dojo, Stories, Plans, Etudes, Variations, Profile }
 
 @derive(Copy, Eq)
 enum EtudeMode { None, BlindTactic, CctRadar, KnightMaze, TouchCoords, DeGrootSnapshot }
 
 @derive(Copy, Eq)
 enum Tool {
+    Play
+    Learn
+    Puzzles
+    StartPuzzle { index: u64 }
     Moves
     History
     Tools
@@ -19,6 +23,7 @@ enum Tool {
     Undo
     Flip
     Review
+    RetryGameMoment
     Return
     Practice
     MainLine
@@ -100,8 +105,19 @@ enum Tool {
 }
 
 const QUICK: [Tool; 3] = [.Moves, .History, .Tools]
-const STUDY_TOOLS: [Tool; 18] = [.Undo, .Flip, .Hint, .Analyze, .ImportPgn, .ExportPgn, .CopyFen, .PasteFen,
-    .Drills, .Shortcuts, .Threat, .EndgameDojo, .Stories, .Plans, .Etudes, .Variations, .Profile, .InspectPiece]
+const STUDY_TOOLS: [Tool; 14] = [.Hint, .Threat, .Analyze, .InspectPiece, .Undo, .Flip,
+    .ImportPgn, .ExportPgn, .CopyFen, .PasteFen, .Variations, .Profile, .Palette, .Shortcuts]
+const LEARN_TOPICS: [Tool; 6] = [.Puzzles, .Etudes, .EndgameDojo, .Stories, .Plans, .Drills]
+const STARTER_PUZZLE: u64 = 5 // The first back-rank mate in the bundled set.
+
+fn Shelf.learn_topic(shelf: Shelf) -> bool {
+    shelf == .Puzzles || shelf == .Etudes || shelf == .Dojo || shelf == .Stories || shelf == .Plans || shelf == .Drills
+}
+
+fn Board.learn_warmup(b: Board) -> Tool {
+    let (_, due, _) = drill_counts(b.drills, b.clock_sec)
+    if due > 0 { .PracticeDrills } else { .StartPuzzle { index: STARTER_PUZZLE } }
+}
 
 const VARIANT_CHOICES: [ChessVariant; 4] = [.Chess960, .KingOfTheHill, .ThreeCheck, .FogOfWar]
 const HANDICAP_CHOICES: [HandicapPreset; 4] = [.PawnF7, .KnightOdds, .RookOdds, .QueenOdds]
@@ -120,6 +136,9 @@ fn dojo_ordered_indices() -> Vec<u64> {
 
 fn Tool.caption(tool: Tool) -> str {
     match tool {
+        .Play => "Play"
+        .Learn => "Learn"
+        .Puzzles => "Puzzles"
         .Moves => "Moves"
         .History => "Games"
         .Tools => "Tools"
@@ -134,6 +153,7 @@ fn Tool.caption(tool: Tool) -> str {
         .ExportPgn => "Export PGN…"
         .Window => "New window"
         .Review => "Review"
+        .RetryGameMoment => "Retry turning point"
         .Return => "Return"
         .Practice => "Play Rook"
         .MainLine => "Main line"
@@ -197,7 +217,7 @@ fn Tool.caption(tool: Tool) -> str {
         .CycleNotation => "Cycle notation style"
         .Seek { .. } | .Open { .. } | .Focus { .. } | .Quick { .. } | .JumpMoment { .. } |
         .StartDrill { .. } | .RemoveDrill { .. } | .StartEndgame { .. } |
-        .StartStory { .. } | .StartTabiya { .. } | .InspectSquare { .. } |
+        .StartStory { .. } | .StartTabiya { .. } | .StartPuzzle { .. } | .InspectSquare { .. } |
         .ReplayTriumph { .. } => ""
     }
 }
@@ -220,6 +240,7 @@ fn Board.close_shelf(mut b: Board) {
     b.stop_preview()
     b.quick = .None
     b.shelf = .Closed
+    b.learn_browsing = false
     b.advice = .None
     b.threat = .Inactive
     b.hint_nudged = false
@@ -235,6 +256,7 @@ fn Board.close_shelf(mut b: Board) {
     b.retry_feedback = .None
     b.retry_attempt = .None
     b.retry_hidden = false
+    b.postgame_retry = false
     b.story_index = .None
     b.solved_base = .None
     b.solved_line = []
@@ -247,6 +269,11 @@ fn Board.dismiss(mut b: Board) {
 }
 
 priv fn Board.show_shelf(mut b: Board, shelf: Shelf, index: u64) {
+    // Shelves replace the coaching strip, so restore the game before clearing
+    // the prompt. Otherwise the puzzle remains on the board without grading.
+    if b.guided_exercise() || (b.review_overlays.training && (shelf == .Learn || shelf == .History)) {
+        b.leave_review()
+    }
     b.stop_preview()
     b.game.open_panel(.More)
     b.advice = .None
@@ -267,8 +294,9 @@ priv fn Board.show_shelf(mut b: Board, shelf: Shelf, index: u64) {
     b.story_index = .None
     b.solved_line = []
     b.quick = .None
+    b.learn_browsing = shelf.learn_topic() && (b.shelf == .Learn || b.learn_browsing)
     b.shelf = shelf
-    b.tool_cursor = index
+    b.tool_cursor = if shelf == .Moves { std.num.min(b.game.position.ply, b.line().position.ply) } else { index }
 }
 
 priv fn Board.clear_etude_state(mut b: Board) {
@@ -289,6 +317,27 @@ priv fn Board.clear_etude_state(mut b: Board) {
     b.degroot_score = .None
     b.sandbox_active = false
     b.sandbox_validation = .None
+}
+
+struct ReviewOverlays {
+    training: bool = false
+    rotated: bool = false
+    lens: bool = false
+    arrows: bool = false
+    marks: Vec<BoardMark> = []
+    premove: Option<(Square, Square)> = .None
+    annotations: Option<PgnStudy> = .None
+    resistance: Option<ResistanceState> = .None
+    start_win: u64 = 50
+}
+
+priv fn Board.save_review_overlays(mut b: Board) {
+    b.review_overlays = ReviewOverlays {
+        rotated: b.rotated,
+        lens: b.endgame_lens_on, arrows: b.plan_arrows_on,
+        marks: std.mem.replace(mut b.marks, []), premove: b.premove.take(),
+        resistance: b.resistance.take(), start_win: b.resistance_start_win,
+    }
 }
 
 priv fn Board.clear_practice_overlays(mut b: Board) {
@@ -316,14 +365,23 @@ fn Board.leave_review(mut b: Board) {
     b.streak_active = false
     b.ephemeral_drills = []
     b.drill_transform = .None
-    b.active_story = .None
+    // Imported annotations belong to the document, unlike a guided master story.
+    if b.active_story_idx.is_some() { b.active_story = .None }
+    if b.review_overlays.annotations.is_some() { b.active_story = b.review_overlays.annotations.take() }
     b.story_key_list = []
     b.story_cursor = 0
     b.active_story_idx = .None
     b.story_feedback = .None
     b.clear_practice_overlays()
     b.clear_etude_state()
-    b.rotated = b.review_rotated
+    b.rotated = b.review_overlays.rotated
+    b.endgame_lens_on = b.review_overlays.lens
+    b.plan_arrows_on = b.review_overlays.arrows
+    b.marks = std.mem.replace(mut b.review_overlays.marks, [])
+    b.premove = b.review_overlays.premove.take()
+    b.resistance = b.review_overlays.resistance.take()
+    b.resistance_start_win = b.review_overlays.start_win
+    b.review_overlays = ReviewOverlays {}
     b.variation = .None
     b.game = move game
     b.game.gesture = .Idle
@@ -332,17 +390,25 @@ fn Board.leave_review(mut b: Board) {
     b.dismiss()
 }
 
+fn Board.guided_exercise(b: Board) -> bool {
+    b.drill_session.is_some() || b.etude_mode != .None || b.active_story_idx.is_some()
+}
+
 priv fn Board.seek_review(mut b: Board, ply: u64) {
-    if b.drill_session.is_some() { return }
+    if b.guided_exercise() { return }
     if ply > b.line().position.ply { return }
     let flipped = b.flipped()
     let trial = b.line().to_owned()
     if !trial.seek(ply) { return }
+    // Replaying the moves alone cannot reproduce resignation or an agreed draw.
+    if ply == b.line().position.ply && b.line().position.outcome != .Playing {
+        trial.position = b.line().position.clone()
+    }
+    if b.review.is_none() { b.save_review_overlays() }
     b.clear_marks()
     b.clear_premove()
     b.dismiss()
     if b.review.is_none() {
-        b.review_rotated = b.rotated
         b.review = .Some(std.mem.replace(mut b.game, move trial))
     } else {
         b.game = move trial
@@ -354,6 +420,8 @@ fn Board.palette_tools(b: Board) -> Vec<Tool> {
     let tools: Vec<Tool> = []
     let (_, due, _) = if b.drills.is_empty() { (0u64, 0u64, 0u64) } else { drill_counts(b.drills, b.clock_sec) }
     if due > 0 { tools.push(.PracticeDrills) }
+    if b.review.is_none() { tools.push(.Learn) }
+    tools.push(.Puzzles)
     tools.push(.Drills)
     tools.push(.Profile)
     tools.push(.Etudes)
@@ -401,10 +469,12 @@ fn Board.palette_tools(b: Board) -> Vec<Tool> {
 
 fn Board.study_count(b: Board) -> u64 {
     match b.shelf {
+        .Learn => LEARN_TOPICS.len() + 1
+        .Puzzles => offline_puzzle_count() + 1
         .Moves => b.line().position.ply + 1
         .History => b.recent.len()
         .Tools => STUDY_TOOLS.len()
-        .Drills => b.drills.len()
+        .Drills => std.num.max(1u64, b.drills.len())
         .Palette => b.palette_tools().len()
         .Dojo => endgame_dojo_count()
         .Stories => story_count()
@@ -429,6 +499,35 @@ fn Board.review_arc(b: Board) -> str {
         return rp.arc()
     }
     ""
+}
+
+fn Board.postgame_moment(b: Board) -> Option<Advice> {
+    let source = b.source()
+    if source.position.outcome == .Playing || b.guided_exercise() { return .None }
+    if b.variant_game is .Some(vg) && vg.variant != .Standard && vg.variant != .Chess960 { return .None }
+    let moments = b.story_moments()
+    if moments.is_empty() { return .None }
+    let pos = source.position
+    let human_at_end = pos.layout.turn == source.human
+    let pick: Option<Advice> = .None
+    let best: u64 = 0
+    for a in moments {
+        if a.ply >= pos.played.len() { continue }
+        if source.mode == .Computer && ((pos.ply - a.ply) % 2 == 0) != human_at_end { continue }
+        if (a.kind != .TurningPoint && a.kind != .MissedChance) || a.suggestion == pos.played[a.ply] { continue }
+        let drop = a.win_before.saturating_sub(a.win_after)
+        if pick.is_none() || drop > best {
+            pick = .Some(a.clone())
+            best = drop
+        }
+    }
+    pick
+}
+
+fn Board.postgame_move_number(b: Board, ply: u64) -> str {
+    let sheet = b.source().position.scoresheet
+    if ply < sheet.len() { return sheet[ply].split(".")[0].clone() }
+    "${ply / 2 + 1}"
 }
 
 fn Board.story_count(b: Board) -> u64 {
@@ -493,6 +592,9 @@ fn Board.dismiss_threat(mut b: Board) {
 }
 
 fn Board.study_key(b: Board, action: Action) -> Option<Tool> {
+    if (b.postgame_retry || b.guided_exercise()) && b.game.panel == .Closed && action == .Cancel {
+        return .Some(.Return)
+    }
     if b.threat.is_active() && action == .Cancel && b.game.panel == .Closed {
         return .Some(.Threat)
     }
@@ -510,13 +612,15 @@ fn Board.study_key(b: Board, action: Action) -> Option<Tool> {
     }
     let left = action == .Left || action == .UpArrow
     let right = action == .Right || action == .DownArrow || action == .Tab
-    if b.game.panel == .Closed && b.review.is_some() && b.game.focus.is_none() && b.game.selected().is_none() {
+    if b.game.panel == .Closed && b.review.is_some() && !b.postgame_retry && b.game.focus.is_none() && b.game.selected().is_none() {
         let ply = b.game.position.ply
         let end = b.line().position.ply
         if action == .Cancel {
             if !b.marks.is_empty() || b.mark_drag.is_some() { return .None }
             return .Some(.Return)
         }
+        // A guided exercise has its own position. Arrows move keyboard focus on it.
+        if b.guided_exercise() { return .None }
         if action == .Left { return .Some(.Seek { ply: std.num.min(ply.saturating_sub(1), end) }) }
         if action == .Right { return .Some(.Seek { ply: std.num.min(ply + 1, end) }) }
         if action == .UpArrow { return .Some(.Seek { ply: 0 }) }
@@ -535,16 +639,18 @@ fn Board.study_key(b: Board, action: Action) -> Option<Tool> {
         }
         return .None
     }
-    if action == .Cancel { return .Some(.Dismiss) }
+    if action == .Cancel { return .Some(if b.learn_browsing { .Learn } else { .Dismiss }) }
     let n = b.study_count()
     if n == 0 { return if action == .Confirm { .Some(.Dismiss) } else { .None } }
     let i = if b.tool_cursor < n { b.tool_cursor } else { 0 }
     if action == .Confirm {
         return .Some(match b.shelf {
+            .Learn => if i == 0 { b.learn_warmup() } else { LEARN_TOPICS[i - 1] }
+            .Puzzles => if i == 0 { .AccuracyStreak } else { .StartPuzzle { index: i - 1 } }
             .Moves => if i == 0 && b.variation.is_some() { .MainLine } else { .Seek { ply: i } }
             .History => .Open { index: i }
             .Tools => STUDY_TOOLS[i]
-            .Drills => if i < b.drills.len() { .StartDrill { id: b.drills[i].id } } else { .Dismiss }
+            .Drills => if b.drills.is_empty() { .Puzzles } else { .StartDrill { id: b.drills[i].id } }
             .Palette => {
                 let tools = b.palette_tools()
                 if i < tools.len() { tools[i] } else { .Dismiss }
@@ -580,9 +686,38 @@ fn Board.study_key(b: Board, action: Action) -> Option<Tool> {
     .None
 }
 
+// Native file dialogs and clipboard actions run before the controller update.
+fn Board.allows_tool(b: Board, tool: Tool) -> bool {
+    if b.editor.is_some() { return false }
+    if b.game.panel is .Promotion { .. } { return b.postgame_retry && tool == .Return }
+    !b.postgame_retry || tool == .Return || tool == .RetryGameMoment || tool == .RevealIdea ||
+        tool == .Flip || tool == .PreviewLine
+}
+
 fn Board.study(mut b: Board, tool: Tool) {
-    if b.editor.is_some() || b.game.panel is .Promotion { .. } { return }
+    if !b.allows_tool(tool) { return }
+    if b.guided_exercise() && (tool == .Undo || tool == .Analyze || tool == .RetryGameMoment) { return }
     match tool {
+        .Play => {
+            if b.review.is_some() { b.leave_review() }
+            else if b.game.panel != .Closed { b.dismiss() }
+        }
+        .Learn => {
+            if b.review.is_some() && !b.review_overlays.training { return }
+            let topic = b.shelf
+            let index: u64 = match topic {
+                .Puzzles => 1
+                .Etudes => 2
+                .Dojo => 3
+                .Stories => 4
+                .Plans => 5
+                .Drills => 6
+                _ => 0
+            }
+            b.show_shelf(.Learn, if b.learn_browsing { index } else { 0 })
+        }
+        .Puzzles => b.show_shelf(.Puzzles, 0)
+        .StartPuzzle { index } => b.start_offline_puzzle(index)
         .Focus { index } => if index < b.study_count() {
             b.tool_cursor = index
             b.game.panel_focus += 1
@@ -592,10 +727,7 @@ fn Board.study(mut b: Board, tool: Tool) {
             b.game.cursor = 0
             b.game.panel_focus += 1
         }
-        .Moves => {
-            let index = std.num.min(b.game.position.ply, b.line().position.ply)
-            b.show_shelf(.Moves, index)
-        }
+        .Moves => b.show_shelf(.Moves, 0)
         .History => b.show_shelf(.History, 0)
         .Tools => b.show_shelf(.Tools, 0)
         .Drills => if b.shelf == .Drills { b.dismiss() } else { b.show_shelf(.Drills, 0) }
@@ -645,8 +777,20 @@ fn Board.study(mut b: Board, tool: Tool) {
             else if finished && b.review.is_none() { b.game_id = 0 }
         }
         .Review => {
+            if b.source().position.outcome != .Playing { b.variation = .None }
             let ply = b.source().position.ply
             b.seek_review(ply)
+            b.notice = ""
+        }
+        .RetryGameMoment => {
+            let .Some(a) = b.postgame_moment() else { return }
+            b.variation = .None
+            b.seek_review(a.ply)
+            if b.game.position.ply != a.ply || b.game.position.outcome != .Playing ||
+                b.game.position.layout.after(a.suggestion).is_none() { return }
+            b.present_advice(move a, true)
+            b.postgame_retry = true
+            b.notice = ""
         }
         .Seek { ply } => b.seek_review(ply)
         .Return => b.leave_review()
@@ -685,15 +829,9 @@ fn Board.study(mut b: Board, tool: Tool) {
             if b.review.is_some() && b.source().position.outcome != .Playing {
                 b.leave_review()
             }
-            if b.review.is_none() && b.game.rematch() {
-                b.clear_marks()
-                b.clear_premove()
-                b.bot_tt = .None
-                b.active_tabiya = .None
-                b.resistance = .None
-                b.dojo_mirror_fen = .None
-                b.endgame_lens_on = false
-                b.plan_arrows_on = false
+            if b.review.is_none() && b.game.position.outcome != .Playing {
+                b.reset_play_context()
+                let _ = b.game.rematch()
                 b.game_id = 0
                 b.rotated = false
                 b.dismiss()
@@ -701,29 +839,7 @@ fn Board.study(mut b: Board, tool: Tool) {
         }
         .Open { index } => {
             if index >= b.recent.len() { return }
-            b.generation += 1
-            b.frame_generation += 1
-            b.stop_review_pass()
-            b.clear_marks()
-            b.clear_premove()
-            b.search = .None
-            b.bot_tt = .None
-            b.review = .None
-            b.variation = .None
-            b.drill_session = .None
-            b.woodpecker = .None
-            b.streak_active = false
-            b.ephemeral_drills = []
-            b.active_story = .None
-            b.story_key_list = []
-            b.story_cursor = 0
-            b.active_story_idx = .None
-            b.story_feedback = .None
-            b.active_tabiya = .None
-            b.resistance = .None
-            b.dojo_mirror_fen = .None
-            b.endgame_lens_on = false
-            b.plan_arrows_on = false
+            b.reset_play_context()
             b.game_id = b.recent[index].id
             b.game = b.recent[index].game.clone()
             b.revision = b.game.record()
@@ -779,6 +895,11 @@ fn Board.study(mut b: Board, tool: Tool) {
             }
         }
         .Analyze => {
+            if b.source().position.outcome != .Playing &&
+                (b.source().mode == .Computer || (b.review_pass is .Some(pass) && pass.is_finished())) {
+                b.study(if b.postgame_moment().is_some() { .RetryGameMoment } else { .Review })
+                return
+            }
             b.dismiss()
             let moments = b.story_moments()
             if !moments.is_empty() {
@@ -885,6 +1006,7 @@ fn Board.study(mut b: Board, tool: Tool) {
             b.clear_marks()
             b.clear_premove()
             b.review = .None
+            b.review_overlays = ReviewOverlays {}
             b.variation = .None
             b.drill_session = .None
             b.woodpecker = .None
@@ -989,16 +1111,7 @@ fn Board.study(mut b: Board, tool: Tool) {
                 return
             }
             let keys = story_key_plies(study)
-            b.dismiss()
-            if b.review.is_none() {
-                b.review_rotated = b.rotated
-                b.review = .Some(b.game.clone())
-            }
-            b.drill_session = .None
-            b.woodpecker = .None
-            b.streak_active = false
-            b.ephemeral_drills = []
-            b.clear_practice_overlays()
+            b.enter_training()
             b.active_story = .Some(move study)
             b.active_story_idx = .Some(index)
             b.story_key_list = move keys
@@ -1224,7 +1337,7 @@ priv fn Board.replay_triumph(mut b: Board, index: u64) {
     }
     b.dismiss()
     if b.review.is_none() {
-        b.review_rotated = b.rotated
+        b.save_review_overlays()
         b.review = .Some(b.game.clone())
     }
     b.clear_etude_state()
@@ -1253,13 +1366,17 @@ priv fn Board.practice_position(mut b: Board, move pos: Position) {
     b.rotated = false
 }
 
-priv fn Board.enter_training(mut b: Board) {
+fn Board.enter_training(mut b: Board) {
     b.dismiss()
     b.notice = ""
     if b.review.is_none() {
-        b.review_rotated = b.rotated
+        b.save_review_overlays()
         b.review = .Some(b.game.clone())
     }
+    if b.active_story_idx.is_none() && b.active_story.is_some() {
+        b.review_overlays.annotations = b.active_story.take()
+    }
+    b.review_overlays.training = true
     b.drill_session = .None
     b.woodpecker = .None
     b.streak_active = false
@@ -1396,6 +1513,7 @@ priv fn Board.reset_play_context(mut b: Board) {
     b.clear_marks()
     b.clear_premove()
     b.review = .None
+    b.review_overlays = ReviewOverlays {}
     b.variation = .None
     b.drill_session = .None
     b.woodpecker = .None
@@ -1603,6 +1721,7 @@ fn Board.load_document(mut b: Board, text: str, fen: bool) -> bool {
     b.clear_premove()
     b.editor = .None
     b.review = .None
+    b.review_overlays = ReviewOverlays {}
     b.variation = .None
     b.drill_session = .None
     b.woodpecker = .None

@@ -62,6 +62,13 @@ enum Msg {
     PreviewStep { generation: u64 }
 }
 
+struct DeferredReview {
+    generation: u64
+    position: Position
+    human: Side
+    pass: GameReview
+}
+
 struct Board {
     game: Game
     images: Pieces
@@ -75,8 +82,9 @@ struct Board {
     rotated: bool = false
     review: Option<Game> = .None
     variation: Option<Game> = .None
-    review_rotated: bool = false
+    review_overlays: ReviewOverlays = ReviewOverlays {}
     shelf: Shelf = .Closed
+    learn_browsing: bool = false
     tool_cursor: u64 = 0
     quick: Option<u64> = .None
     advice: Option<Advice> = .None
@@ -94,6 +102,7 @@ struct Board {
     retry_feedback: Option<RetryOutcome> = .None
     retry_attempt: Option<Move> = .None
     retry_hidden: bool = false
+    postgame_retry: bool = false
     story_index: Option<u64> = .None
     story_solved: [bool; 4] = [false; 4]
     solved_base: Option<Layout> = .None
@@ -115,6 +124,7 @@ struct Board {
     drills_dirty: bool = false
     drill_session: Option<DrillSession> = .None
     harvest_pending: bool = false
+    deferred_reviews: Vec<DeferredReview> = []
     harvested_notice: str = ""
     clock_sec: u64 = 0
     game_id: u64 = 0
@@ -373,7 +383,7 @@ priv fn Board.handle_premove_input(mut b: Board, action: Action, point: Point, g
 }
 
 priv fn Board.handle_wheel(mut b: Board, dy: f32, precise: bool, now_ns: u64) {
-    if b.game.panel != .Closed || b.editor.is_some() || b.shelf != .Closed { return }
+    if b.postgame_retry || b.game.panel != .Closed || b.editor.is_some() || b.shelf != .Closed { return }
     let in_review = b.review.is_some()
     let finished_live = !in_review && b.game.position.outcome != .Playing && b.game.position.ply > 0
     if !in_review && !finished_live { return }
@@ -441,8 +451,15 @@ priv fn Board.schedule_think(mut b: Board, mut cmds: ui.Cmds<Msg>) {
 }
 
 fn Board.stop_review_pass(mut b: Board) {
+    let pending = b.review_pass.take()
+    if b.harvest_pending && move pending is .Some(pass) && !pass.is_finished() {
+        let position = b.source().position.clone()
+        let human = b.source().human
+        // Keep the pending notebook work on its original timer and game.
+        b.deferred_reviews.push(DeferredReview { generation: b.review_generation, position, human, pass: move pass })
+    }
+    b.harvest_pending = false
     b.review_generation += 1
-    b.review_pass = .None
     b.story_index = .None
     b.story_solved = [false; 4]
     b.stop_preview()
@@ -455,6 +472,34 @@ priv fn Board.start_review_pass(mut b: Board, mut cmds: ui.Cmds<Msg>) {
     let focus: Option<Side> = if b.source().mode == .Computer { .Some(b.source().human) } else { .None }
     b.review_pass = .Some(GameReview.start(b.source().position, focus))
     cmds.after(std.time.millis(1), .ReviewTick { generation: b.review_generation })
+}
+
+priv fn advance_review(mut pass: GameReview, now_ns: u64) -> bool {
+    // Each position is indivisible; yield between positions and after at most three.
+    for _ in 0..3 {
+        if pass.advance(1, 8000) { return true }
+        if now_ns != 0 && std.perf.now_ns() >= now_ns + THINK_NS / 2 { break }
+    }
+    false
+}
+
+priv fn Board.continue_deferred_review(mut b: Board, generation: u64, now_ns: u64, mut cmds: ui.Cmds<Msg>) {
+    for i in 0..b.deferred_reviews.len() {
+        if b.deferred_reviews[i].generation != generation { continue }
+        if !advance_review(mut b.deferred_reviews[i].pass, now_ns) {
+            cmds.after(std.time.millis(1), .ReviewTick { generation })
+            return
+        }
+        let position = b.deferred_reviews[i].position.clone()
+        let human = b.deferred_reviews[i].human
+        let moments = b.deferred_reviews[i].pass.moments()
+        let last = b.deferred_reviews.pop() catch { std.NotFound { .. } => { assert false; return } }
+        if i < b.deferred_reviews.len() {
+            b.deferred_reviews[i] = move last
+        }
+        let _ = b.harvest_finished_game(position, human, moments)
+        return
+    }
 }
 
 priv fn format_preview_step(base: Layout, moves: Vec<Move>, step: u64) -> str {
@@ -736,7 +781,13 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
     let was_playing = b.game.position.outcome == .Playing
     let layout = b.game.position.layout.clone()
     let old_human = b.game.human
+    let was_reviewing = b.review.is_some()
     let promoting = b.game.panel is .Promotion { .. }
+    if b.postgame_retry {
+        if msg is .Settings { .. } || msg is .Continue { return }
+        if msg is .Tool { tool } && !b.allows_tool(tool) { return }
+        if msg is .Choose { command } && !(promoting && (command is .Promote { .. } || command == .Cancel)) { return }
+    }
     let pre_retry_game: Option<Game> = if (b.retry_moment.is_some() || b.story_expected_move().is_some() || b.etude_mode == .BlindTactic) &&
         !(msg is .Frame { .. } || msg is .Think { .. } || msg is .HintTick { .. } || msg is .ReviewTick { .. } || msg is .PreviewStep { .. } || msg is .Tool { .. } || msg is .Update { .. } || msg is .Mark { .. } || msg is .Wheel { .. }) {
         .Some(b.game.clone())
@@ -818,6 +869,10 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
         }
         .Tool { tool: .Hint } => {
             if b.editor.is_some() || b.game.panel is .Promotion { .. } || b.game.bot_turn() { return }
+            if b.drill_session.is_some() {
+                if b.retry_hidden { b.study(.RevealIdea) }
+                return
+            }
             if b.threat.is_active() { b.dismiss_threat() }
             if b.advice.is_some() && !b.analyzing && b.hint_nudged {
                 b.hint_nudged = false
@@ -875,16 +930,20 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
         }
         .Wheel { dy, precise } => {
             b.handle_wheel(dy, precise, now_ns)
+            if !was_reviewing && b.review.is_some() && b.review_pass.is_none() {
+                b.start_review_pass(mut cmds)
+            }
             return
         }
         .Settings { control } => {
             b.clear_marks()
             b.clear_premove()
-            b.close_shelf()
+            if !b.guided_exercise() { b.close_shelf() }
             b.edit(control)
         }
         .Input { action, point, grid, docked, folio_w } => {
             if was_previewing_threat { return }
+            if b.postgame_retry && b.retry_moment.is_none() { return }
             if b.editor.is_some() { b.editor_input(action, grid, point, docked, folio_w) }
             else if b.shelf != .Closed || b.quick.is_some() {
                 let detached_history = b.shelf == .History && b.history_window
@@ -959,7 +1018,7 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
             if !promoting {
                 b.clear_marks()
                 b.clear_premove()
-                b.close_shelf()
+                if !b.guided_exercise() { b.close_shelf() }
             }
             if b.review.is_some() && command == .New {
                 // The displayed position may be ply zero or a finished trial.
@@ -973,10 +1032,14 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
                     b.dirty_document = true
                     b.rotated = false
                 }
+                if b.harvest_pending && (command == .New || (command == .Restart && b.game.panel == .ConfirmNew)) {
+                    b.stop_review_pass()
+                }
                 b.game.command(command, random_side)
                 let reset_cmd = command == .New || command == .Restart || command == .ConfirmMode ||
                     command == .ChooseLocal || command == .ChooseRandom || command is .ChooseSide { .. }
                 if b.game.panel == .Closed && b.review.is_none() && reset_cmd {
+                    if b.game.position.ply == 0 { b.active_story = .None }
                     b.active_tabiya = .None
                     b.resistance = .None
                     b.dojo_mirror_fen = .None
@@ -1101,7 +1164,10 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
             }
         }
         .ReviewTick { generation } => {
-            if generation != b.review_generation { return }
+            if generation != b.review_generation {
+                b.continue_deferred_review(generation, now_ns, mut cmds)
+                return
+            }
             let pending = b.review_pass.take()
             let .Some(rp) = move pending else { return }
             if rp.is_finished() {
@@ -1109,13 +1175,7 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
                 b.review_pass = .Some(move rp)
                 return
             }
-            // Each ply is indivisible. Leave half the slice for the next
-            // position and always yield after three, even without a clock.
-            for _ in 0..3 {
-                if rp.advance(1, 8000) { break }
-                if now_ns != 0 && std.perf.now_ns() >= now_ns + THINK_NS / 2 { break }
-            }
-            if !rp.is_finished() {
+            if !advance_review(mut rp, now_ns) {
                 cmds.after(std.time.millis(1), .ReviewTick { generation: b.review_generation })
                 b.review_pass = .Some(move rp)
             } else {
@@ -1137,9 +1197,16 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
         b.game.position.ply == target_ply + 1 && !(msg is .Tool { .. }) {
         if pre_retry_game is .Some(prior_game) && b.game.position.last is .Some(played_move) {
             let outcome = prior_game.position.check_retry(played_move, suggested)
+            if b.postgame_retry && outcome.accepted && b.source().position.played[target_ply] == played_move {
+                outcome.accepted = false
+                outcome.title = "Try another move"
+                outcome.detail = "That was the move from the game. Look for a different continuation."
+            }
             if outcome.accepted {
                 retry_accepted = true
-                let line: Vec<Move> = if b.retry_moment is .Some(rm) { rm.line.clone() } else { [] }
+                let line: Vec<Move> = if b.retry_moment is .Some(rm) && (!b.postgame_retry || suggested == played_move) {
+                    rm.line.clone()
+                } else { [] }
                 b.solved_base = .Some(prior_game.position.layout.clone())
                 b.solved_line = move line
                 if b.story_index is .Some(idx) && idx < 4 { b.story_solved[idx] = true }
@@ -1153,7 +1220,7 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
             } else {
                 if b.threat.is_active() { b.dismiss_threat() }
                 if b.drill_session.is_some() { b.record_active_drill(.Missed) }
-                if is_endgame_position(prior_game.position.layout) {
+                if !b.postgame_retry && is_endgame_position(prior_game.position.layout) {
                     let eg_note = endgame_invariant_note(prior_game.position.layout, played_move, suggested)
                     if !eg_note.is_empty() { outcome.detail = eg_note }
                 }
@@ -1246,16 +1313,20 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
     }
     if b.game.position.ply != previous_ply && !retry_accepted && !story_graded && !blunder_caught &&
         !(msg is .Tool { tool: .Analyze }) && !(msg is .Tool { tool: .JumpMoment { .. } }) &&
+        !(msg is .Tool { tool: .RetryGameMoment }) &&
         !(msg is .Tool { tool: .PrevMoment }) && !(msg is .Tool { tool: .NextMoment }) &&
         !(msg is .Tool { tool: .RevealIdea }) && !(msg is .Tool { tool: .PracticeDrills }) &&
         !(msg is .Tool { tool: .StartDrill { .. } }) && !(msg is .Tool { tool: .NextDrill }) &&
         !(msg is .Tool { tool: .AccuracyStreak }) && !(msg is .Tool { tool: .Woodpecker }) &&
-        !(msg is .Tool { tool: .SimilarPuzzles }) && !(msg is .Tool { tool: .StartStory { .. } }) &&
+        !(msg is .Tool { tool: .SimilarPuzzles }) && !(msg is .Tool { tool: .StartPuzzle { .. } }) &&
+        !(msg is .Tool { tool: .StartStory { .. } }) &&
         !(msg is .Tool { tool: .NextStoryMoment }) && !(msg is .Tool { tool: .StartEndgame { .. } }) &&
         !(msg is .Tool { tool: .MirrorEndgame }) && !(msg is .Tool { tool: .StartTabiya { .. } }) &&
         !(msg is .Tool { tool: .Chess960 }) {
-        b.clear_marks()
-        if !(msg is .Think { .. }) { b.clear_premove() }
+        if !was_reviewing || b.review.is_some() {
+            b.clear_marks()
+            if !(msg is .Think { .. }) { b.clear_premove() }
+        }
         b.advice = .None
         b.threat = .Inactive
         b.hint_nudged = false
@@ -1291,7 +1362,7 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
             b.guard_prompt = false
             b.harvest_pending = false
             b.harvested_notice = ""
-        } else if was_playing {
+        } else if was_playing && !was_reviewing {
             b.insight = b.game.position.turning_point()
             b.harvest_pending = b.game.mode == .Computer && b.game.position.ply >= 4
             b.harvested_notice = ""
@@ -1316,19 +1387,19 @@ fn Board.update_with_search(mut b: Board, msg: Msg, mut cmds: ui.Cmds<Msg>, now_
         if b.review_pass.is_some() { b.stop_review_pass() }
     } else if b.review_pass.is_none() {
         let src = b.source().position
-        if src.ply >= 1 && (b.review.is_some() || src.outcome != .Playing) {
+        if src.ply >= 1 && (src.outcome != .Playing || (b.review.is_some() && !b.review_overlays.training)) {
             b.start_review_pass(mut cmds)
         }
     }
-    if old_human != b.game.human && b.review.is_none() && !(msg is .Tool { tool: .Return }) {
+    if old_human != b.game.human && b.review.is_none() && !was_reviewing {
         b.rotated = false
     }
     if b.game.position.ply == previous_ply + 1 {
-        if promoting { b.game.glide = .Some(now) }
+        if promoting && !(msg is .Tool { .. }) { b.game.glide = .Some(now) }
         if b.game.glide.is_some() { b.prior = .Some(move layout) }
-        if b.review.is_some() && b.drill_session.is_none() && b.active_story.is_none() && !(msg is .Tool { .. }) { b.variation = .Some(b.game.clone()) }
+        if b.review.is_some() && !b.postgame_retry && b.drill_session.is_none() && b.active_story_idx.is_none() && !(msg is .Tool { .. }) { b.variation = .Some(b.game.clone()) }
     }
-    if b.game.position.ply != previous_ply && b.game.position.ply > 0 {
+    if b.review.is_none() && b.game.position.ply != previous_ply && b.game.position.ply > 0 {
         b.pending_resume = .None
     }
     b.game.resume_available = b.can_continue()

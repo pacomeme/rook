@@ -359,7 +359,8 @@ fn Board.update_native(mut b: Board, raw: Msg, mut cmds: ui.Cmds<Msg>) needs { s
         b.recent = move games
         b.partial_history = partial
     }
-    if event is .Tool { tool: .Drills } && b.save_slot is .Some(slot) && !b.drills_dirty {
+    if (event is .Tool { tool: .Drills } || event is .Tool { tool: .Learn }) &&
+        b.save_slot is .Some(slot) && !b.drills_dirty {
         let (drills, partial_drills) = slot.read_drills()
         b.drills = move drills
         b.partial_drills = partial_drills

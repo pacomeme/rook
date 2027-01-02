@@ -528,7 +528,7 @@ fn present_window(mut window: ui.Window, mut scene: ui.Scene<Msg>, frame: ui.eng
 fn native_event(mut scene: ui.Scene<Msg>, mut board: Board, msg: Msg, host: u64)
     needs { ui.WindowHost, Platform, Feedback, Updater, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let event = board.menu_message(msg)
-    if event is .Tool { .. } && (board.editor.is_some() || board.game.panel is .Promotion { .. }) { return }
+    if event is .Tool { tool } && !board.allows_tool(tool) { return }
     let notice = if event is .Update { action } {
         board.update_action(action, host)
     } else {
@@ -544,6 +544,10 @@ fn native_event(mut scene: ui.Scene<Msg>, mut board: Board, msg: Msg, host: u64)
     } else if board.notice.is_empty() && !notice.is_empty() {
         board.notice = notice
     }
+    board.dispatch_pending(mut scene, msg, mut pending)
+}
+
+fn Board.dispatch_pending(board: Board, mut scene: ui.Scene<Msg>, msg: Msg, mut pending: ui.Cmds<Msg>) {
     ui.dispatch_with(mut scene, mut pending, msg,
         |_, mut v| { ui.App.draw(board, mut v) },
         |mut effects, move _raw, move cmds| { std.mem.replace(mut effects, move cmds) })

@@ -6,11 +6,12 @@ priv fn scrubber(mut v: ui.View<Msg>, b: Board, ply: u64, end: u64, w: f64) {
     let travel = w - 32.0
     let fill = travel * ui.kit.slider_ratio(ply.to_f32(), spec).to_f64()
     let main_line = b.variation.is_none() && b.game.mode == .Local
+    let finished = b.finished_review()
     v.stack("scrubber", at(10.0, 38.0)) { mut v =>
         if end > 0 {
             let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
             v.button_box("track", "", .Fixed { pt: (w - 20.0).to_f32() }, .Fixed { pt: 22.0 }, clear,
-                .Tool { tool: .Seek { ply: std.num.min(ply + 1, end) } })
+                .Tool { tool: .Seek { ply } })
             v.describe_label("Move timeline, ply $ply of $end")
             v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
                 if ev.kind is .Cancel { return .None }
@@ -97,9 +98,10 @@ priv fn scrubber(mut v: ui.View<Msg>, b: Board, ply: u64, end: u64, w: f64) {
         if main_line && b.review_pass is .Some(rp) && end > 0 {
             let moments = rp.moments()
             for idx in 0..moments.len() {
-                let px = 6.0 + (std.num.min(moments[idx].ply, end).to_f64() / end.to_f64()) * travel
+                let anchor = if finished { moments[idx].ply + 1 } else { moments[idx].ply }
+                let px = 6.0 + (std.num.min(anchor, end).to_f64() / end.to_f64()) * travel
                 let solved = idx < 4 && b.story_solved[idx]
-                let active = moments[idx].ply == ply
+                let active = anchor == ply
                 let kind = moments[idx].kind
                 let pip_label = "Key moment ${idx + 1} of ${moments.len()}: ${moments[idx].title}"
                 let clear_hit = v.style(ui.Style {
@@ -110,9 +112,13 @@ priv fn scrubber(mut v: ui.View<Msg>, b: Board, ply: u64, end: u64, w: f64) {
                 let dot_size: f64 = if active { 10.0 } else { 8.5 }
                 let dot_off = (18.0 - dot_size) * 0.5
                 v.stack("pip$idx", at(px - 9.0, 2.0)) { mut v =>
-                    v.button_box("jump", "", .Fixed { pt: 18.0 }, .Fixed { pt: 18.0 }, clear_hit,
-                        .Tool { tool: .JumpMoment { index: idx } })
-                    v.describe_label(pip_label)
+                    // In a finished review the track already seeks to this ply.
+                    // A second button here would intercept drags over the marker.
+                    if !finished {
+                        v.button_box("jump", "", .Fixed { pt: 18.0 }, .Fixed { pt: 18.0 }, clear_hit,
+                            .Tool { tool: .JumpMoment { index: idx } })
+                        v.describe_label(pip_label)
+                    }
                     if active {
                         let halo = v.style(ui.Style {
                             bg: .Some(ui.Color.from_rgb(ACCENT, 0.18)),
@@ -212,6 +218,7 @@ priv fn scrubber(mut v: ui.View<Msg>, b: Board, ply: u64, end: u64, w: f64) {
                         v.decorative()
                     }
                 }
+                if finished { v.decorative() }
             }
         }
     }
@@ -289,6 +296,10 @@ fn review_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
     let p = b.line().position
     let end = p.ply
     let ply = std.num.min(b.game.position.ply, end)
+    if b.finished_review() {
+        postgame_review_controls(mut v, b, p, w, ply)
+        return
+    }
     let mode = if b.game.mode == .Computer { "Practice" } else if b.variation.is_some() { "Variation" } else { "Review" }
     let mode_color = if b.variation.is_some() { ACCENT } else { LABEL }
     let finished = b.game.position.outcome != .Playing
@@ -362,5 +373,44 @@ fn review_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
     }
     block(mut v, "divider", w - 68.0, 67.0, 1.0, 18.0, study_rule(mut v))
     study_button(mut v, "notation", w - 64.0, 60.0, 56.0, "Moves", .Moves, 0, false, "Open scoresheet")
+}
+
+fn Board.finished_review(b: Board) -> bool {
+    b.review.is_some() && b.source().position.outcome != .Playing && b.variation.is_none() &&
+        b.game.mode == .Local && b.drill_session.is_none() && b.active_story_idx.is_none() &&
+        b.etude_mode == .None && !b.sandbox_active
+}
+
+priv fn postgame_review_controls(mut v: ui.View<Msg>, b: Board, p: Position, w: f64, ply: u64) {
+    let end = p.ply
+    let wide = w >= 464.0
+    let ret_w: f64 = if wide { 128.0 } else { 70.0 }
+    let ret_x = w - ret_w - 8.0
+    let step: f64 = if wide { 34.0 } else { 28.0 }
+    let x = ret_x - step * 4.0 - 6.0
+    label(mut v, "mode", 12.0, 3.0, "Review  ·  $ply/$end", text_style(mut v, 13.0, ui.FACE_SEMIBOLD, LABEL))
+    let value = if b.review_pass is .Some(rp) {
+        let series = rp.win_series()
+        if ply < series.len() { "White win estimate: ${series[ply]}%" } else { "Analyzing…" }
+    } else { if end == 0 { "No moves played" } else { "Analyzing…" } }
+    let size: f32 = if wide { 11.5 } else { 10.5 }
+    label(mut v, "evaluation", 12.0, 21.0, value, text_style(mut v, size, ui.FACE_MEDIUM, 0xBCBFB9), true)
+    study_button(mut v, "first", x, 6.0, step, "«", .Seek { ply: 0 }, 0, false, "Start position", .Transport)
+    study_button(mut v, "previous", x + step, 6.0, step, "‹", .Seek { ply: ply.saturating_sub(1) }, 0, false, "Previous move", .Transport)
+    study_button(mut v, "next", x + step * 2.0, 6.0, step, "›", .Seek { ply: std.num.min(ply + 1, end) }, 0, false, "Next move", .Transport)
+    study_button(mut v, "end", x + step * 3.0, 6.0, step, "»", .Seek { ply: end }, 0, false, "End position", .Transport)
+    study_button(mut v, "return", ret_x, 6.0, ret_w, if wide { "Back to result" } else { "Result" },
+        .Return, 0, false, "Back to game result")
+    scrubber(mut v, b, ply, end, w)
+    let right = w - 64.0
+    let ribbon_end = right - 8.0
+    if b.postgame_moment() is .Some(a) {
+        let cap = "Retry move ${b.postgame_move_number(a.ply)}"
+        let retry_w = fit_study_w(mut v, cap, 104.0)
+        ribbon_end -= retry_w + 6.0
+        study_button(mut v, "retry", ribbon_end + 4.0, 60.0, retry_w, cap, .RetryGameMoment)
+    }
+    ribbon(mut v, p, ply, ribbon_end - 8.0)
+    study_button(mut v, "notation", right, 60.0, 56.0, "Moves", .Moves, 0, false, "Open scoresheet")
 }
 

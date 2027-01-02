@@ -180,14 +180,7 @@ fn Board.start_drill_session(mut b: Board, start_id: Option<u64>) {
         b.notice = "No saved mistakes yet. Finish a game against Rook to collect drills."
         return
     }
-    b.dismiss()
-    b.ephemeral_drills = []
-    b.woodpecker = .None
-    b.streak_active = false
-    if b.review.is_none() {
-        b.review_rotated = b.rotated
-        b.review = .Some(b.game.clone())
-    }
+    b.enter_training()
     b.drill_session = .Some(DrillSession { queue: move queue })
     if !b.load_active_drill() {
         b.leave_review()
@@ -206,15 +199,9 @@ fn Board.start_woodpecker(mut b: Board) {
         b.notice = "Save mistakes to your notebook first to start a Woodpecker cycle."
         return
     }
-    b.dismiss()
-    b.ephemeral_drills = []
-    b.streak_active = false
+    b.enter_training()
     let wp = WoodpeckerCycle.start(ids)
     b.woodpecker = .Some(move wp)
-    if b.review.is_none() {
-        b.review_rotated = b.rotated
-        b.review = .Some(b.game.clone())
-    }
     b.drill_session = .Some(DrillSession { queue: move ids })
     if !b.load_active_drill() {
         b.leave_review()
@@ -236,18 +223,22 @@ priv fn Board.load_next_streak_puzzle(mut b: Board) -> bool {
 }
 
 fn Board.start_accuracy_streak(mut b: Board) {
-    b.dismiss()
-    b.woodpecker = .None
+    b.enter_training()
     b.streak_active = true
     b.streak_solved = 0
-    if b.review.is_none() {
-        b.review_rotated = b.rotated
-        b.review = .Some(b.game.clone())
-    }
     if !b.load_next_streak_puzzle() {
         b.leave_review()
         b.notice = "No offline puzzles available."
     }
+}
+
+fn Board.start_offline_puzzle(mut b: Board, index: u64) {
+    let .Some(puzzle) = offline_puzzle(index) else { return }
+    let .Some(drill) = puzzle.to_drill(b.clock_sec) else { return }
+    let id = drill.id
+    let drills: Vec<Drill> = [move drill]
+    let queue: Vec<u64> = [id]
+    b.start_puzzle_practice(move drills, move queue)
 }
 
 fn Board.practice_similar_puzzles(mut b: Board, motif: str) {
@@ -304,14 +295,12 @@ fn Board.practice_similar_puzzles(mut b: Board, motif: str) {
         b.notice = "No matching puzzles found."
         return
     }
-    b.dismiss()
-    b.woodpecker = .None
-    b.streak_active = false
+    b.start_puzzle_practice(move drills, move queue)
+}
+
+priv fn Board.start_puzzle_practice(mut b: Board, move drills: Vec<Drill>, move queue: Vec<u64>) {
+    b.enter_training()
     b.ephemeral_drills = move drills
-    if b.review.is_none() {
-        b.review_rotated = b.rotated
-        b.review = .Some(b.game.clone())
-    }
     b.drill_session = .Some(DrillSession { queue: move queue })
     if !b.load_active_drill() {
         b.leave_review()
@@ -475,6 +464,17 @@ fn Board.harvest_review_drills(mut b: Board, moments: Vec<Advice>) {
     if b.source().mode != .Computer { return }
     let src_pos = b.source().position.clone()
     let human = b.source().human
+    let added = b.harvest_finished_game(src_pos, human, moments)
+    if added > 0 {
+        b.harvested_notice = if added == 1 {
+            "1 mistake saved to notebook"
+        } else {
+            "$added mistakes saved to notebook"
+        }
+    }
+}
+
+fn Board.harvest_finished_game(mut b: Board, src_pos: Position, human: Side, moments: Vec<Advice>) -> u64 {
     let now_sec = b.clock_sec
     let eg_added: u64 = 0
     let tac_moments = Vec.with_capacity<Advice>(moments.len())
@@ -484,6 +484,7 @@ fn Board.harvest_review_drills(mut b: Board, moments: Vec<Advice>) {
             if a.ply != ply { continue }
             if a.kind != .TurningPoint && a.kind != .MissedChance { continue }
             if cur.layout.turn != human { continue }
+            if a.suggestion == src_pos.played[ply] { continue }
             if is_endgame_position(cur.layout) && eg_added < DRILL_HARVEST_PER_GAME {
                 if drill_from_endgame(cur, a.suggestion, a.title, a.nudge, a.detail, now_sec) is .Some(ed) {
                     if upsert_drill(mut b.drills, move ed, now_sec) {
@@ -500,12 +501,6 @@ fn Board.harvest_review_drills(mut b: Board, moments: Vec<Advice>) {
         harvest_drills(mut b.drills, src_pos, tac_moments, .Some(human), now_sec)
     } else { 0 }
     let added = eg_added + tac_added
-    if added > 0 {
-        b.drills_dirty = true
-        b.harvested_notice = if added == 1 {
-            "1 mistake saved to notebook"
-        } else {
-            "$added mistakes saved to notebook"
-        }
-    }
+    if added > 0 { b.drills_dirty = true }
+    added
 }
