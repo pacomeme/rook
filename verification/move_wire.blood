@@ -1,0 +1,15 @@
+namespace rook.verification
+
+// Colon-encoded move format used by the verification executables.
+pub fn move_text(m: rook.Move) -> str {
+    let promotion = match m.promotion {
+        .None => "0"
+        .Some(.Knight) => "2"
+        .Some(.Bishop) => "3"
+        .Some(.Rook) => "4"
+        .Some(.Queen) => "5"
+    }
+    let origin: u64 = m.origin
+    let target: u64 = m.target
+    "$origin:$target:$promotion"
+}

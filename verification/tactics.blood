@@ -1,18 +1,5 @@
 namespace rook.tactics
 
-priv fn move_text(m: rook.Move) -> str {
-    let promotion = match m.promotion {
-        .None => "0"
-        .Some(.Knight) => "2"
-        .Some(.Bishop) => "3"
-        .Some(.Rook) => "4"
-        .Some(.Queen) => "5"
-    }
-    let origin: u64 = m.origin
-    let target: u64 = m.target
-    "$origin:$target:$promotion"
-}
-
 pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow } {
     provide { std.sys.SystemStdio } {
         let input = std.sys.Stdio.read_all_bytes(100_000)?.to_str()?
@@ -41,7 +28,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow } {
                 }
                 let elapsed = std.perf.now_ns() - started
                 let (visits, depth) = s.metrics()
-                let choice = if s.best() is .Some(m) { move_text(m) } else { "-" }
+                let choice = if s.best() is .Some(m) { rook.verification.move_text(m) } else { "-" }
                 std.sys.Stdio.write_out("${fields[0]} $name $choice $visits $depth $elapsed\n")?
             }
         }

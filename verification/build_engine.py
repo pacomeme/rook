@@ -23,6 +23,10 @@ def main():
         shutil.copyfile(
             ROOT / "verification" / f"{engine}.blood", stage / f"{engine}.blood"
         )
+        if engine == "strength":
+            shutil.copyfile(
+                ROOT / "verification" / "move_wire.blood", stage / "move_wire.blood"
+            )
         (stage / "package.blood").write_text(
             'Package { name: "rook", caps: [.Stdio, .Clock] }\n', encoding="utf-8"
         )

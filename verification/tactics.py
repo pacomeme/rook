@@ -16,13 +16,14 @@ import subprocess
 
 import chess
 
+if __package__:
+    from .move_codec import encode as code
+else:
+    from move_codec import encode as code
+
 
 HERE = Path(__file__).resolve().parent
 SEED = 7
-
-
-def code(move):
-    return f"{move.from_square ^ 56}:{move.to_square ^ 56}:{move.promotion or 0}"
 
 
 def fixture(record):
@@ -79,6 +80,7 @@ def main():
         text=True,
         stdout=subprocess.PIPE,
         check=True,
+        cwd=HERE.parent,
     )
     totals = collections.defaultdict(lambda: [0, 0])
     seen = set()

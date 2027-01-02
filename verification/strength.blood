@@ -52,14 +52,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow } {
             search.advance(std.u64.MAX, nodes)
         }
         let .Some(m) = search.best() else { return 1 }
-        let promotion = match m.promotion {
-            .None => 0u64
-            .Some(.Knight) => 2u64
-            .Some(.Bishop) => 3u64
-            .Some(.Rook) => 4u64
-            .Some(.Queen) => 5u64
-        }
-        std.sys.Stdio.write_out("${m.origin.to_i64()}:${m.target.to_i64()}:$promotion\n")?
+        std.sys.Stdio.write_out("${rook.verification.move_text(m)}\n")?
         0
     }
 }

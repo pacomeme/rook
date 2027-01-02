@@ -4,10 +4,10 @@ import random
 
 import chess
 
-
-def encode(move):
-    # python-chess numbers from a1. Rook numbers from a8.
-    return f"{move.from_square ^ 56}:{move.to_square ^ 56}:{move.promotion or 0}"
+if __package__:
+    from .move_codec import encode
+else:
+    from move_codec import encode
 
 
 def result_name(outcome):

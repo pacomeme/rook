@@ -19,6 +19,11 @@ from pathlib import Path
 import chess
 import chess.pgn
 
+if __package__:
+    from .move_codec import decode, encode
+else:
+    from move_codec import decode, encode
+
 
 OPENINGS = (
     "e2e4 e7e5 g1f3 b8c6",
@@ -30,10 +35,6 @@ OPENINGS = (
     "e2e4 e7e6 d2d4 d7d5",
     "e2e4 c7c6 d2d4 d7d5",
 )
-
-
-def encode(move):
-    return f"{move.from_square ^ 56}:{move.to_square ^ 56}:{move.promotion or 0}"
 
 
 def request(binary, level, seed, nodes, moves, timeout):
@@ -52,9 +53,8 @@ def request(binary, level, seed, nodes, moves, timeout):
     if response in ("white", "black", "draw"):
         return response, elapsed
     try:
-        origin, target, promotion = map(int, response.split(":"))
-        move = chess.Move(origin ^ 56, target ^ 56, promotion or None)
-    except (ValueError, TypeError) as exc:
+        move = decode(response)
+    except ValueError as exc:
         raise ValueError(f"{binary}: invalid response {response!r}") from exc
     return move, elapsed
 

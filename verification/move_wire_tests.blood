@@ -1,0 +1,14 @@
+namespace rook.verification
+
+test "verification move wire covers all promotion codes" {
+    let .Some(quiet) = rook.Move.from_indices(63, 0, .None) else { assert false; return }
+    let .Some(knight) = rook.Move.from_indices(8, 0, .Some(.Knight)) else { assert false; return }
+    let .Some(bishop) = rook.Move.from_indices(8, 0, .Some(.Bishop)) else { assert false; return }
+    let .Some(rook_move) = rook.Move.from_indices(8, 0, .Some(.Rook)) else { assert false; return }
+    let .Some(queen) = rook.Move.from_indices(8, 0, .Some(.Queen)) else { assert false; return }
+    assert move_text(quiet) == "63:0:0"
+    assert move_text(knight) == "8:0:2"
+    assert move_text(bishop) == "8:0:3"
+    assert move_text(rook_move) == "8:0:4"
+    assert move_text(queen) == "8:0:5"
+}
