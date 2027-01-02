@@ -41,6 +41,56 @@ test "manifest parser extracts release info and requires platform asset" {
     assert parse_release_manifest(bad_nested, .MacOs).is_none()
 }
 
+test "manifest parser validates JSON and duplicate fields" {
+    let asset = "\"assets\":{\"Rook-macos-arm64.dmg\":{}}"
+    assert parse_release_manifest("{\"version\":\"1.2.3\",$asset,\"extra\":tru}", .MacOs).is_none()
+    assert parse_release_manifest("{\"version\":\"1.2.3\",$asset} false", .MacOs).is_none()
+    assert parse_release_manifest("{\"version\":\"1.2.3\",\"notes\":false,\"notes\":\"ok\",$asset}", .MacOs).is_none()
+    assert parse_release_manifest("{\"version\":false,\"version\":\"1.2.3\",$asset}", .MacOs).is_none()
+    let duplicates = "{\"version\":\"0.1.0\",\"vers\\u0069on\":\"1.2.3\",\"notes\":\"Earlier\",\"notes\":\"\\uD83D\\uDE00\",$asset}"
+    let .Some(release) = parse_release_manifest(duplicates, .MacOs) else { assert false }
+    assert release.version == "1.2.3"
+    assert release.summary == "😀"
+    assert parse_release_manifest("{\"version\":\"1.2.3\",$asset,\"assets\":{}}", .MacOs).is_none()
+    assert parse_release_manifest("{\"version\":\"1.2.3\",\"assets\":null,$asset}", .MacOs).is_some()
+    assert parse_release_manifest("{\"version\":\"1.2.3\",\"assets\":{\"Rook-macos-arm64.dmg\":{},\"Rook-macos-arm64.dmg\":0}}", .MacOs).is_some()
+    assert parse_release_manifest("{\"version\":\"1.2.3\",\"assets\":{\"Rook-macos-arm64.dmg\":0,\"Rook-macos-arm64\\u002edmg\":{}}}", .MacOs).is_some()
+    assert parse_release_manifest("{\"version\":\"1.2.3\",$asset,\"extra\":\"\\uD800\"}", .MacOs).is_none()
+    assert parse_release_manifest("{\"version\":\"1.2.3\",$asset,\"extra\":\"\\uDC00\"}", .MacOs).is_none()
+    assert parse_release_manifest("{\"version\":\"1.2.3\",\"assets\":{\"Rook-macos-arm64.dmg\":0}}", .MacOs).is_none()
+}
+
+test "manifest parser preserves value depth boundary" {
+    let nested = "[]"
+    for _ in 0..16 { nested = "[$nested]" }
+    let prefix = "{\"version\":\"1.2.3\",\"assets\":{\"Rook-macos-arm64.dmg\":{}},\"extra\":"
+    assert parse_release_manifest("$prefix$nested}", .MacOs).is_some()
+    assert parse_release_manifest("$prefix[$nested]}", .MacOs).is_none()
+    let leaf = "0"
+    for _ in 0..17 { leaf = "[$leaf]" }
+    assert parse_release_manifest("$prefix$leaf}", .MacOs).is_none()
+
+    // The asset map and the matching asset count as parents of its metadata.
+    let metadata = "null"
+    for _ in 0..14 { metadata = "[$metadata]" }
+    let asset_prefix = "{\"version\":\"1.2.3\",\"assets\":{\"Rook-macos-arm64.dmg\":{\"extra\":"
+    assert parse_release_manifest("$asset_prefix$metadata}}}", .MacOs).is_some()
+    assert parse_release_manifest("$asset_prefix[$metadata]}}}", .MacOs).is_none()
+}
+
+test "manifest parser accepts unknown metadata at the native body limit" {
+    let prefix = "{\"version\":\"1.2.3\",\"assets\":{\"Rook-macos-arm64.dmg\":{}},\"extra\":[null,true,{},1e9999,\""
+    let suffix = "\"]}"
+    // Native transports allow up to 64 KiB of manifest body.
+    let raw = std.bytes.of_str(prefix)
+    for _ in 0..(65536 - prefix.len() - suffix.len()) { raw.push_byte(120) }
+    raw.push_str(suffix)
+    let body = std.text.from_utf8_slice(raw.view_of())?
+    assert body.len() == 65536
+    let .Some(release) = parse_release_manifest(body, .MacOs) else { assert false }
+    assert release.version == "1.2.3"
+}
+
 test "update state handles fresh manifest, 304 cache, dismiss and manual recheck" {
     let st = UpdateState {}
     assert st.should_auto_check(1000)

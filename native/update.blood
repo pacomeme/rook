@@ -150,172 +150,34 @@ fn is_allowed_feed_url(url: str, allow_loopback: bool) -> bool {
     false
 }
 
-priv fn json_is_ws(b: u8) -> bool {
-    b == 32 || b == 9 || b == 10 || b == 13
-}
-
-priv fn json_skip_ws(data: [u8], start: u64) -> u64 {
-    let i = start
-    while i < data.len() && json_is_ws(data[i]) { i += 1 }
-    i
-}
-
-priv fn json_hex_digit(b: u8) -> Option<u32> {
-    if b >= 48 && b <= 57 { return .Some((b - 48).to_u32()) }
-    if b >= 97 && b <= 102 { return .Some((b - 87).to_u32()) }
-    if b >= 65 && b <= 70 { return .Some((b - 55).to_u32()) }
-    .None
-}
-
-priv fn json_push_utf8(mut out: std.bytes.Bytes, cp: u32) {
-    if cp < 128 {
-        out.push_byte(cp.to_u8())
-    } else if cp < 2048 {
-        out.push_byte((192 + (cp / 64)).to_u8())
-        out.push_byte((128 + (cp % 64)).to_u8())
-    } else if cp < 65536 {
-        out.push_byte((224 + (cp / 4096)).to_u8())
-        out.push_byte((128 + ((cp / 64) % 64)).to_u8())
-        out.push_byte((128 + (cp % 64)).to_u8())
-    } else if cp <= 1114111 {
-        out.push_byte((240 + (cp / 262144)).to_u8())
-        out.push_byte((128 + ((cp / 4096) % 64)).to_u8())
-        out.push_byte((128 + ((cp / 64) % 64)).to_u8())
-        out.push_byte((128 + (cp % 64)).to_u8())
+// The old feed reader counts each top-level value at depth zero, including
+// primitives. std.json limits container nesting instead, so check both bounds.
+priv fn manifest_depth_ok(node: std.json.DocNode, depth: u64) -> bool {
+    if depth > 16 { return false }
+    let fields = node.fields()
+    while fields.next(node) is .Some(field) {
+        if !manifest_depth_ok(field.value, depth + 1) { return false }
     }
+    let elems = node.elems()
+    while elems.next(node) is .Some(child) {
+        if !manifest_depth_ok(child, depth + 1) { return false }
+    }
+    true
 }
 
-// Parse a JSON string starting at an opening `"` and return (decoded, next_index).
-priv fn json_read_string(data: [u8], start: u64) -> Option<(str, u64)> {
-    if start >= data.len() || data[start] != 34 { return .None }
-    let i = start + 1
-    let out = std.bytes.Bytes.new()
-    while i < data.len() {
-        let b = data[i]
-        if b == 34 {
-            let text = std.text.from_utf8_slice(out.view_of()) catch {
-                std.Malformed { .. } => return .None
-            }
-            return .Some((move text, i + 1))
+priv fn platform_has_asset(node: std.json.DocNode, platform: UpdatePlatform) -> bool {
+    let fields = node.fields()
+    while fields.next(node) is .Some(field) {
+        if !field.value.is_object() { continue }
+        let matches = match platform {
+            .MacOs => field.key_eq("Rook-macos-arm64.dmg")
+            .Windows => field.key_eq("Rook-windows-x64.exe") || field.key_eq("Rook-windows-x64.zip")
+            .Linux => field.key_eq("Rook-linux-x64.AppImage") || field.key_eq("Rook-linux-x64.deb")
+            .Wasm => field.key_eq("Rook.html")
         }
-        if b < 32 { return .None }
-        if b != 92 {
-            out.push_byte(b)
-            i += 1
-            continue
-        }
-        i += 1
-        if i >= data.len() { return .None }
-        let esc = data[i]
-        i += 1
-        if esc == 34 || esc == 92 || esc == 47 { out.push_byte(esc) }
-        else if esc == 98 { out.push_byte(8) }
-        else if esc == 102 { out.push_byte(12) }
-        else if esc == 110 { out.push_byte(10) }
-        else if esc == 114 { out.push_byte(13) }
-        else if esc == 116 { out.push_byte(9) }
-        else if esc == 117 {
-            if i + 4 > data.len() { return .None }
-            let .Some(h0) = json_hex_digit(data[i]) else { return .None }
-            let .Some(h1) = json_hex_digit(data[i + 1]) else { return .None }
-            let .Some(h2) = json_hex_digit(data[i + 2]) else { return .None }
-            let .Some(h3) = json_hex_digit(data[i + 3]) else { return .None }
-            let cp = h0 * 4096 + h1 * 256 + h2 * 16 + h3
-            i += 4
-            if cp >= 55296 && cp <= 56319 {
-                // Decode UTF-16 surrogate pair when present.
-                if i + 6 <= data.len() && data[i] == 92 && data[i + 1] == 117 {
-                    let .Some(l0) = json_hex_digit(data[i + 2]) else { return .None }
-                    let .Some(l1) = json_hex_digit(data[i + 3]) else { return .None }
-                    let .Some(l2) = json_hex_digit(data[i + 4]) else { return .None }
-                    let .Some(l3) = json_hex_digit(data[i + 5]) else { return .None }
-                    let low = l0 * 4096 + l1 * 256 + l2 * 16 + l3
-                    if low >= 56320 && low <= 57343 {
-                        i += 6
-                        json_push_utf8(mut out, 65536 + (cp - 55296) * 1024 + (low - 56320))
-                        continue
-                    }
-                }
-                return .None
-            }
-            if cp >= 56320 && cp <= 57343 { return .None }
-            json_push_utf8(mut out, cp)
-        } else {
-            return .None
-        }
-    }
-    .None
-}
-
-// Skip any single JSON value starting at `start` and return the index after it.
-priv fn json_skip_value(data: [u8], start: u64, depth: u64) -> Option<u64> {
-    if depth > 16 || start >= data.len() { return .None }
-    let b = data[start]
-    if b == 34 {
-        let .Some((_, next)) = json_read_string(data, start) else { return .None }
-        return .Some(next)
-    }
-    if b == 123 || b == 91 {
-        let close: u8 = if b == 123 { 125 } else { 93 }
-        let i = json_skip_ws(data, start + 1)
-        if i < data.len() && data[i] == close { return .Some(i + 1) }
-        loop {
-            if b == 123 {
-                let .Some((_, after_key)) = json_read_string(data, i) else { return .None }
-                i = json_skip_ws(data, after_key)
-                if i >= data.len() || data[i] != 58 { return .None }
-                i = json_skip_ws(data, i + 1)
-            }
-            let .Some(after_val) = json_skip_value(data, i, depth + 1) else { return .None }
-            i = json_skip_ws(data, after_val)
-            if i >= data.len() { return .None }
-            if data[i] == close { return .Some(i + 1) }
-            if data[i] != 44 { return .None }
-            i = json_skip_ws(data, i + 1)
-        }
-    }
-    // Primitive (number, true, false, null).
-    let i = start
-    while i < data.len() {
-        let c = data[i]
-        if json_is_ws(c) || c == 44 || c == 125 || c == 93 { break }
-        i += 1
-    }
-    if i == start { return .None }
-    .Some(i)
-}
-
-// Check whether a JSON object slice contains any key matching `target` at its top level.
-priv fn json_object_has_key(data: [u8], obj_start: u64, obj_end: u64, target: str) -> bool {
-    let i = json_skip_ws(data, obj_start)
-    if i >= obj_end || data[i] != 123 { return false }
-    i = json_skip_ws(data, i + 1)
-    if i < obj_end && data[i] == 125 { return false }
-    while i < obj_end {
-        let .Some((key, after_key)) = json_read_string(data, i) else { return false }
-        i = json_skip_ws(data, after_key)
-        if i >= obj_end || data[i] != 58 { return false }
-        i = json_skip_ws(data, i + 1)
-        let .Some(after_val) = json_skip_value(data, i, 1) else { return false }
-        if key == target && i < after_val && data[i] == 123 { return true }
-        i = json_skip_ws(data, after_val)
-        if i >= obj_end { return false }
-        if data[i] == 125 { return false }
-        if data[i] != 44 { return false }
-        i = json_skip_ws(data, i + 1)
+        if matches { return true }
     }
     false
-}
-
-priv fn platform_has_asset(data: [u8], obj_start: u64, obj_end: u64, platform: UpdatePlatform) -> bool {
-    match platform {
-        .MacOs => json_object_has_key(data, obj_start, obj_end, "Rook-macos-arm64.dmg")
-        .Windows => json_object_has_key(data, obj_start, obj_end, "Rook-windows-x64.exe") ||
-            json_object_has_key(data, obj_start, obj_end, "Rook-windows-x64.zip")
-        .Linux => json_object_has_key(data, obj_start, obj_end, "Rook-linux-x64.AppImage") ||
-            json_object_has_key(data, obj_start, obj_end, "Rook-linux-x64.deb")
-        .Wasm => json_object_has_key(data, obj_start, obj_end, "Rook.html")
-    }
 }
 
 priv fn utf8_opt(slice: [u8]) -> Option<str> {
@@ -368,45 +230,27 @@ fn summarize_release_notes(notes: str) -> str {
 }
 
 fn parse_release_manifest(body: str, platform: UpdatePlatform) -> Option<ReleaseInfo> {
-    let raw = std.bytes.of_str(body)
-    let data = raw.view_of()
-    let i = json_skip_ws(data, 0)
-    if i >= data.len() || data[i] != 123 { return .None }
-    i = json_skip_ws(data, i + 1)
-    if i < data.len() && data[i] == 125 { return .None }
+    // Root plus up to 17 nested containers; the policy walk also counts leaves.
+    let doc = std.json.Doc.parse_with(body, std.json.ParseOptions { max_depth: 18, surrogates: .Reject }) catch {
+        std.json.Bad { .. } => return .None
+    }
+    let root = doc.root()
+    if !root.is_object() { return .None }
     let version = ""
     let notes = ""
     let has_platform_asset = false
-    loop {
-        let .Some((key, after_key)) = json_read_string(data, i) else { return .None }
-        i = json_skip_ws(data, after_key)
-        if i >= data.len() || data[i] != 58 { return .None }
-        i = json_skip_ws(data, i + 1)
-        if key == "version" {
-            let .Some((val, next)) = json_read_string(data, i) else { return .None }
-            version = move val
-            i = next
-        } else if key == "notes" {
-            let .Some((val, next)) = json_read_string(data, i) else { return .None }
-            notes = move val
-            i = next
-        } else if key == "assets" {
-            let .Some(next) = json_skip_value(data, i, 0) else { return .None }
-            has_platform_asset = platform_has_asset(data, i, next, platform)
-            i = next
-        } else {
-            let .Some(next) = json_skip_value(data, i, 0) else { return .None }
-            i = next
+    let fields = root.fields()
+    while fields.next(root) is .Some(field) {
+        if !manifest_depth_ok(field.value, 0) { return .None }
+        if field.key_eq("version") {
+            let .Some(value) = field.value.as_str() else { return .None }
+            version = move value
+        } else if field.key_eq("notes") {
+            let .Some(value) = field.value.as_str() else { return .None }
+            notes = move value
+        } else if field.key_eq("assets") {
+            has_platform_asset = platform_has_asset(field.value, platform)
         }
-        i = json_skip_ws(data, i)
-        if i >= data.len() { return .None }
-        if data[i] == 125 {
-            i = json_skip_ws(data, i + 1)
-            if i != data.len() { return .None }
-            break
-        }
-        if data[i] != 44 { return .None }
-        i = json_skip_ws(data, i + 1)
     }
     if parse_semver(version).is_none() || !has_platform_asset { return .None }
     let url = release_page_url(version)
