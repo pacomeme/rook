@@ -1,0 +1,281 @@
+namespace rook
+
+// Silman-tiered practical Endgame Dojo drills, FEN mirroring, and Resistance Mode.
+
+@derive(Copy, Eq)
+enum EndgameTier { Foundations, Essential, Club, Curiosity }
+
+@derive(Copy, Eq)
+enum EndgameGoal { Win, HoldDraw }
+
+struct EndgameDrill {
+    id: u64
+    tier: EndgameTier
+    title: str
+    goal: EndgameGoal
+    fen: str
+    clue: str
+    concept: str
+}
+
+fn EndgameTier.label(tier: EndgameTier) -> str {
+    match tier {
+        .Foundations => "Foundations"
+        .Essential => "Essential"
+        .Club => "Club"
+        .Curiosity => "Curiosity"
+    }
+}
+
+fn EndgameGoal.label(goal: EndgameGoal) -> str {
+    match goal {
+        .Win => "Win"
+        .HoldDraw => "Hold Draw"
+    }
+}
+
+priv const DOJO_DRILLS: [EndgameDrill; 16] = [
+    // Foundations (5)
+    EndgameDrill {
+        id: 1,
+        tier: .Foundations,
+        title: "Queen + King Checkmate",
+        goal: .Win,
+        fen: "7k/8/5K2/8/8/8/4Q3/8 w - - 0 1",
+        clue: "Use the queen to box the enemy king onto the edge, avoid stalemate, and bring your king up to support mate.",
+        concept: "Queen checkmate combines edge confinement with king support while leaving the defender a flight square until mate."
+    },
+    EndgameDrill {
+        id: 2,
+        tier: .Foundations,
+        title: "Rook + King Box Mate",
+        goal: .Win,
+        fen: "4k3/8/8/8/4K3/8/8/R7 w - - 0 1",
+        clue: "Cut the enemy king off along a rank with your rook, then walk your king into opposition to force mate on the back rank.",
+        concept: "Rook cut-off and king opposition shrink the box until the lone king is mated on the edge."
+    },
+    EndgameDrill {
+        id: 3,
+        tier: .Foundations,
+        title: "Rule of the Square (Passed Pawn Race)",
+        goal: .Win,
+        fen: "8/8/8/5k2/P7/8/8/6K1 w - - 0 1",
+        clue: "Check the Rule of the Square and push the passed pawn immediately before the defending king steps inside its box.",
+        concept: "A passed pawn outruns the defending king whenever the king stands outside the pawn's promotion square."
+    },
+    EndgameDrill {
+        id: 4,
+        tier: .Foundations,
+        title: "Basic King+Pawn Opposition (White to Win)",
+        goal: .Win,
+        fen: "8/4k3/8/8/4K3/4P3/8/8 w - - 0 1",
+        clue: "Lead with your king and step directly opposite the enemy king so they must give way.",
+        concept: "Direct opposition forces the defending king aside so your king can seize the key squares ahead of the pawn."
+    },
+    EndgameDrill {
+        id: 5,
+        tier: .Foundations,
+        title: "Basic King+Pawn Opposition (Black to Hold Draw)",
+        goal: .HoldDraw,
+        fen: "4k3/8/4P3/4K3/8/8/8/8 b - - 0 1",
+        clue: "Step directly in front of the pawn to claim opposition and stay on the e-file when forced back.",
+        concept: "Direct opposition on the pawn's file denies the key squares and forces stalemate or a draw."
+    },
+
+    // Essential (5)
+    EndgameDrill {
+        id: 6,
+        tier: .Essential,
+        title: "Lucena Position (Building the Bridge)",
+        goal: .Win,
+        fen: "1K1k4/1P6/8/8/8/8/r7/2R5 w - - 0 1",
+        clue: "Drive the enemy king away with a rook check if needed, step out in front, and prepare your rook on the 4th rank to shield checks.",
+        concept: "Lucena's bridge places the rook on the 4th rank to block rear checks so the 7th-rank pawn can promote."
+    },
+    EndgameDrill {
+        id: 7,
+        tier: .Essential,
+        title: "Philidor Position (Third-Rank Defense)",
+        goal: .HoldDraw,
+        fen: "4k3/r7/8/4P3/4K3/8/8/1R6 b - - 0 1",
+        clue: "Place your rook on your 3rd rank (the 6th rank) to keep the enemy king out; only drop behind once the pawn advances.",
+        concept: "Philidor's third-rank defense blocks the attacking king until the pawn advances, then switches to relentless rear checks."
+    },
+    EndgameDrill {
+        id: 8,
+        tier: .Essential,
+        title: "Rook Cut-off on the 4th File",
+        goal: .Win,
+        fen: "8/4k3/8/1P6/1K6/8/6r1/2R5 w - - 0 1",
+        clue: "Swing your rook onto the d-file to cut off the enemy king before marching your king and pawn forward.",
+        concept: "Cutting off the defending king by a file keeps it too far from the passed pawn to stop promotion."
+    },
+    EndgameDrill {
+        id: 9,
+        tier: .Essential,
+        title: "Queen vs. 7th-Rank Center Pawn",
+        goal: .Win,
+        fen: "8/7K/8/8/1Q6/8/4p3/3k4 w - - 0 1",
+        clue: "Give checks to force the enemy king in front of its pawn, then step your king closer while the pawn is blocked.",
+        concept: "Against a center or knight pawn on the 7th rank, the queen forces the enemy king onto the promotion square to gain tempi for the king."
+    },
+    EndgameDrill {
+        id: 10,
+        tier: .Essential,
+        title: "Queen vs. 7th-Rank Bishop Pawn (Draw)",
+        goal: .HoldDraw,
+        fen: "8/7K/8/8/8/1Q6/2p5/1k6 b - - 0 1",
+        clue: "Refuse to step in front of your pawn; tuck your king into the corner so taking the pawn leaves stalemate.",
+        concept: "With a 7th-rank bishop or rook pawn, the corner square creates a stalemate shield against the queen."
+    },
+
+    // Club (4)
+    EndgameDrill {
+        id: 11,
+        tier: .Club,
+        title: "Vancura Defense",
+        goal: .HoldDraw,
+        fen: "R7/5k2/P7/1K6/8/8/8/5r2 b - - 0 1",
+        clue: "Attack the passed rook pawn laterally from the 6th rank while keeping your king safe on the kingside.",
+        concept: "The Vancura defense pins the pawn from the side on the 6th rank and punishes any king shelter attempt with rear checks."
+    },
+    EndgameDrill {
+        id: 12,
+        tier: .Club,
+        title: "Wrong-Color Rook Pawn + Bishop (Fortress Draw)",
+        goal: .HoldDraw,
+        fen: "5k2/8/7P/5B2/6K1/8/8/8 b - - 0 1",
+        clue: "Bring your king into the promotion corner (g8/h8) where the enemy bishop cannot control the queening square.",
+        concept: "A bishop of the wrong color cannot drive the defending king out of a rook pawn's promotion corner."
+    },
+    EndgameDrill {
+        id: 13,
+        tier: .Club,
+        title: "Opposite-Colored Bishops (Blockade Draw)",
+        goal: .HoldDraw,
+        fen: "8/4k1b1/8/3P1P2/2K5/3B4/8/8 b - - 0 1",
+        clue: "Establish a blockade on the dark squares (d6 and e5/f6) that your bishop controls and the enemy bishop cannot attack.",
+        concept: "Opposite-colored bishops create a drawish fortress when the defender blockades on squares of their own bishop's color."
+    },
+    EndgameDrill {
+        id: 14,
+        tier: .Club,
+        title: "Distant Opposition (King+Pawn Breakthrough)",
+        goal: .Win,
+        fen: "2k5/p7/1p6/1P6/8/P7/8/2K5 w - - 0 1",
+        clue: "Claim distant opposition on the c-file (Kc2) and hold your a-pawn's spare tempo until the kings meet.",
+        concept: "Distant opposition combined with a reserve pawn tempo breaks through a symmetric blockade."
+    },
+
+    // Curiosity (2)
+    EndgameDrill {
+        id: 15,
+        tier: .Curiosity,
+        title: "Two Bishops Checkmate",
+        goal: .Win,
+        fen: "4k3/8/8/8/8/8/4K3/2B2B2 w - - 0 1",
+        clue: "Pair your bishops on adjacent diagonals to push the enemy king toward an edge, then herd it into a corner.",
+        concept: "The bishop pair builds a sweeping diagonal net that steadily drives a lone king to a corner."
+    },
+    EndgameDrill {
+        id: 16,
+        tier: .Curiosity,
+        title: "Bishop + Knight Corner Mate",
+        goal: .Win,
+        fen: "6k1/8/5K2/8/5N2/4B3/8/8 w - - 0 1",
+        clue: "Drive the enemy king into the corner matching your bishop's square color (h8 or a1 for a dark-squared bishop).",
+        concept: "Bishop and knight can only force checkmate in a corner whose color matches the bishop."
+    }
+]
+
+fn endgame_dojo_count() -> u64 {
+    DOJO_DRILLS.len()
+}
+
+fn endgame_dojo_item(index: u64) -> Option<EndgameDrill> {
+    if index >= DOJO_DRILLS.len() { return .None }
+    .Some(DOJO_DRILLS[index])
+}
+
+fn endgame_dojo_by_tier(tier: EndgameTier) -> Vec<u64> {
+    let out = Vec.with_capacity<u64>(6)
+    for i in 0..DOJO_DRILLS.len() {
+        if DOJO_DRILLS[i].tier == tier {
+            out.push(i)
+        }
+    }
+    out
+}
+
+// Horizontally mirrors a..h <-> h..a for Prove-It-Twice anti-memorization retry.
+// Strictly requires castling rights == "-" so mirrored rights cannot corrupt Chess960/standard castling.
+fn endgame_drill_mirrored_fen(fen: str) -> Option<str> {
+    if Position.from_fen(fen).is_none() { return .None }
+    let fields = fen.split(" ")
+    if fields.len() != 6 { return .None }
+    if fields[2] != "-" { return .None }
+    let ranks = fields[0].split("/")
+    if ranks.len() != 8 { return .None }
+
+    let board = ""
+    for r in 0..8 {
+        if r > 0 { board.push("/") }
+        let row = ranks[r]
+        let len = row.len()
+        for j in 0..len {
+            let idx = len - 1 - j
+            board.push(row[idx..idx + 1])
+        }
+    }
+
+    let ep = if fields[3] == "-" {
+        "-"
+    } else {
+        let e = fields[3]
+        if e.len() != 2 || e.byte(0) < 97 || e.byte(0) > 104 { return .None }
+        let f = (e.byte(0) - 97).to_u64()
+        let mf = "hgfedcba"[f..f + 1]
+        "${mf}${e[1..2]}"
+    }
+
+    let mirrored = "${board} ${fields[1]} - ${ep} ${fields[4]} ${fields[5]}"
+    if Position.from_fen(mirrored).is_none() { return .None }
+    .Some(mirrored)
+}
+
+fn is_endgame_position(layout: Layout) -> bool {
+    let wk: u64 = 0
+    let bk: u64 = 0
+    let non_king: u64 = 0
+    for sq in 0..64 {
+        let .Some(piece) = layout.cells[sq] else { continue }
+        if piece.kind == .King {
+            if piece.side == .White { wk += 1 } else { bk += 1 }
+        } else {
+            non_king += 1
+        }
+    }
+    wk == 1 && bk == 1 && non_king <= 6
+}
+
+struct ResistanceState {
+    start_fen: str
+    survived_plies: u64 = 0
+    best_streak: u64 = 0
+    threshold_win_drop: u64 = 15
+    active: bool = true
+}
+
+fn ResistanceState.step(mut r: ResistanceState, win_pct_start: u64, win_pct_now: u64) -> bool {
+    if !r.active { return false }
+    let drop = if win_pct_start > win_pct_now { win_pct_start - win_pct_now } else { 0 }
+    if drop > r.threshold_win_drop {
+        r.active = false
+        return false
+    }
+    r.survived_plies += 1
+    if r.survived_plies > r.best_streak {
+        r.best_streak = r.survived_plies
+    }
+    true
+}

@@ -285,7 +285,7 @@ fn fit_text_line(mut v: ui.View<Msg>, text: str, font: ui.Font, max_w: f64) -> s
 }
 
 fn review_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
-    block(mut v, "strip", 0.0, 0.0, w, STRIP, solid(mut v, b.preview().set.palette().strip))
+    block(mut v, "strip", 0.0, 0.0, w, STRIP, solid(mut v, b.preview().palette().strip))
     let p = b.line().position
     let end = p.ply
     let ply = std.num.min(b.game.position.ply, end)
@@ -327,10 +327,10 @@ fn review_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
         label(mut v, "progress", 12.0, 21.0, progress,
             text_style(mut v, if progress.len() > 9 { 9.0 } else { 11.0 }, ui.FACE_MONO, 0xBCBFB9), true)
     }
-    study_button(mut v, "first", x, 6.0, step, "|‹", .Seek { ply: 0 }, 0, false, "Start position", .Transport)
+    study_button(mut v, "first", x, 6.0, step, "«", .Seek { ply: 0 }, 0, false, "Start position", .Transport)
     study_button(mut v, "previous", x + step, 6.0, step, "‹", .Seek { ply: ply.saturating_sub(1) }, 0, false, "Previous move", .Transport)
     study_button(mut v, "next", x + step * 2.0, 6.0, step, "›", .Seek { ply: std.num.min(ply + 1, end) }, 0, false, "Next move", .Transport)
-    study_button(mut v, "end", x + step * 3.0, 6.0, step, "›|", .Seek { ply: end }, 0, false, "End position", .Transport)
+    study_button(mut v, "end", x + step * 3.0, 6.0, step, "»", .Seek { ply: end }, 0, false, "End position", .Transport)
     if b.game.position.outcome == .Playing && b.game.mode == .Local {
         study_button(mut v, "practice", action, 6.0, 76.0, "Play Rook", .Practice)
     } else if has_finish_story {
@@ -345,12 +345,20 @@ fn review_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
     scrubber(mut v, b, ply, end, w)
     let show_moments_pill = wide && moment_count > 0 && b.variation.is_none() && b.game.mode == .Local
     let show_main = b.variation.is_some()
-    ribbon(mut v, p, ply, if show_moments_pill || show_main { w - 160.0 } else { w - 80.0 })
+    let show_why = wide && b.variation.is_some() && b.game.position.last.is_some() && b.game.mode == .Local
+    let show_gut = wide && !show_main && !show_moments_pill && b.story_arc.is_some()
+    let ribbon_w = if show_why { w - 222.0 } else if show_moments_pill || show_main || show_gut { w - 160.0 } else { w - 80.0 }
+    ribbon(mut v, p, ply, ribbon_w)
+    if show_why {
+        study_button(mut v, "why-not", w - 214.0, 60.0, 58.0, "Why?", .Counterfactual, 0, false, "Why not this move?")
+    }
     if show_main {
         study_button(mut v, "main", w - 150.0, 60.0, 78.0, "Main line", .MainLine, 0, false, "Return to main line")
     } else if show_moments_pill {
         let cap = if moment_count == 1 { "1 moment" } else { "$moment_count moments" }
         study_button(mut v, "moments", w - 150.0, 60.0, 78.0, cap, .Analyze, 0, false, "Explore key moments")
+    } else if show_gut {
+        study_button(mut v, "gut-check", w - 150.0, 60.0, 78.0, "Gut check", .GutCheck { ply }, 0, false, "Test your turning point read")
     }
     block(mut v, "divider", w - 68.0, 67.0, 1.0, 18.0, study_rule(mut v))
     study_button(mut v, "notation", w - 64.0, 60.0, 56.0, "Moves", .Moves, 0, false, "Open scoresheet")

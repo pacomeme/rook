@@ -542,3 +542,161 @@ test('king-on-rook castling, captured pieces, adaptive rating, and blunder guard
   assert.ok(blundered.loadRecord(compRec));
   assert.equal(blundered.hasGuardableBlunder(), true);
 });
+
+test('Chess960 positions and Shredder-FEN castling work via Wasm', async t => {
+  const game = await opening(t, 'Two players');
+  assert.equal(game.chess960(960), false);
+  assert.equal(game.chess960(-1), false);
+  assert.ok(game.chess960(518));
+  assert.equal(game.fen(), 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1');
+  assert.ok(game.chess960(0));
+  assert.equal(game.fen(), 'bbqnnrkr/pppppppp/8/8/8/8/PPPPPPPP/BBQNNRKR w HFhf - 0 1');
+
+  // Black rook on g8 attacks g1, so kingside castling onto g1 must be rejected!
+  assert.ok(game.importFen('r1k3r1/8/8/8/8/8/8/R1K3R1 w GAga - 0 1'));
+  assert.equal(game.move(58, 62), false);
+  // Queenside castling (king stays on c1, rook a1->d1) is legal and safe!
+  assert.ok(game.move(58, 56));
+  assert.equal(game.state().moves.at(-1), '1. O-O-O');
+  assert.equal(game.state().cells[58], 'K');
+  assert.equal(game.state().cells[59], 'R');
+
+  // With g-file safe, kingside Shredder-FEN castling (c1 king -> g1 rook) works cleanly.
+  assert.ok(game.importFen('r1k4r/8/8/8/8/8/8/R1K3R1 w GAha - 0 1'));
+  assert.ok(game.move(58, 62));
+  assert.equal(game.state().moves.at(-1), '1. O-O');
+  assert.equal(game.state().cells[62], 'K');
+  assert.equal(game.state().cells[61], 'R');
+
+  // evalWinPct returns a bounded [0, 100] probability for Resistance Mode.
+  const winW = game.evalWinPct(true);
+  const winB = game.evalWinPct(false);
+  assert.ok(winW >= 0 && winW <= 100);
+  assert.ok(winB >= 0 && winB <= 100);
+  assert.ok(Math.abs((winW + winB) - 100) <= 1);
+});
+
+test('review explains the actual variation without changing the board or scoresheet', async t => {
+  const game = await opening(t, 'Two players');
+  assert.equal(game.explainLastMove(), null);
+  assert.ok(game.importPgn('1. f3 e5 2. g4 *'));
+  const original = game.record();
+  const result = game.explainLastMove();
+  assert.equal(result.attemptSan, 'g4');
+  assert.deepEqual(result.reply, { from: 3, to: 39, promotion: null });
+  assert.equal(game.record(), original);
+  assert.equal(game.inspectPiece(39), null);
+  assert.ok(game.inspectPiece(3).title);
+  assert.ok(game.importFen('7k/P7/8/8/8/8/8/7K w - - 0 1'));
+  assert.ok(game.move(8, 0, 'R'));
+  assert.equal(game.explainLastMove().attemptSan, 'a8=R+');
+});
+
+test('PGN study parsing, Master Stories, and master guess grading work via Wasm', async t => {
+  const game = await opening(t, 'Two players');
+  const pgn = '[Event "Test Study"]\n[White "A"]\n[Black "B"]\n[Result "*"]\n\n1. e4 {Center control [%cal Ge2e4] [%csl Ge4]} e5 (1... c5 {Sicilian}) 2. Nf3 *';
+  const studies = game.parseStudy(pgn);
+  assert.equal(studies.length, 1);
+  const st = studies[0];
+  assert.equal(st.event, 'Test Study');
+  assert.equal(st.mainLine.length, 3);
+  const n0 = st.nodes[st.mainLine[0]];
+  assert.equal(n0.san, 'e4');
+  assert.equal(n0.comment, 'Center control');
+  assert.equal(n0.arrows.length, 1);
+  assert.equal(n0.squares.length, 1);
+  const n1 = st.nodes[st.mainLine[1]];
+  assert.equal(n1.variations.length, 1);
+  assert.ok(st.pgn.includes('[%cal Ge2e4]'));
+
+  const stories = game.storiesMeta();
+  assert.equal(stories.length, 24);
+  assert.equal(new Set(stories.map(s => s.journey)).size, 4);
+  for (const story of stories) {
+    const study = game.storyStudy(story.index);
+    assert.ok(study.keyPlies.length >= 2, story.title);
+    for (const ply of study.keyPlies) assert.ok(study.nodes[study.mainLine[ply]], story.title);
+  }
+  assert.equal(stories[0].title, 'The Opera Game');
+  const opera = game.storyStudy(0);
+  assert.ok(opera);
+  assert.ok(opera.keyPlies.length >= 3);
+  assert.equal(game.storyStudy(99), null);
+
+  // Grade exact master move in Opera Game (ply 18: 10. Nxb5 -> c3=42 to b5=25)
+  const keyPly = opera.keyPlies[0];
+  const keyNode = opera.nodes[opera.mainLine[keyPly]];
+  assert.ok(game.importPgn(opera.pgn));
+  assert.ok(game.seek(keyPly));
+  const res = game.gradeMaster({ from: keyNode.from, to: keyNode.to }, { from: keyNode.from, to: keyNode.to });
+  assert.ok(res);
+  assert.equal(res.grade, 'Exact');
+  assert.equal(res.masterSan, keyNode.san);
+});
+
+test('offline puzzles, accuracy streak, FSRS-6 schedule, and FEN transforms work via Wasm', async t => {
+  const game = await opening(t, 'Two players');
+  const forks = game.puzzlesForMotif('fork', 10);
+  assert.ok(forks.length >= 3);
+  assert.ok(forks.every(p => p.line.length >= 1 && p.setup && p.fen));
+
+  const p0 = game.streakPuzzle(0, 7);
+  const p5 = game.streakPuzzle(5, 7);
+  assert.ok(p0 && p5);
+  assert.ok(p5.rating >= p0.rating);
+
+  const fsrs = game.fsrsSchedule(0, 5, 0, 2, true);
+  assert.ok(fsrs.stability > 0);
+  assert.ok(fsrs.difficulty >= 1 && fsrs.difficulty <= 10);
+  assert.ok(fsrs.intervalSec > 0);
+
+  const flipped = game.transformFen('6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1', 1);
+  assert.ok(flipped && flipped.includes(' b '));
+  const mirrored = game.transformFen('6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1', 2);
+  assert.ok(mirrored && mirrored.startsWith('1k6/'));
+  // Castling rights prevent file mirroring
+  assert.equal(game.transformFen('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1', 2), null);
+});
+
+test('Endgame Dojo, Geometry Lens, KPK probe, mirroring, and invariant notes work via Wasm', async t => {
+  const game = await opening(t, 'Two players');
+  const dojo = game.endgameDojo();
+  assert.equal(dojo.length, 16);
+  assert.ok(dojo.some(d => d.tier === 'Foundations'));
+  assert.ok(dojo.some(d => d.tier === 'Essential'));
+  assert.ok(dojo.some(d => d.tier === 'Club'));
+  assert.ok(dojo.some(d => d.tier === 'Curiosity'));
+
+  // KPK winning position: White king e4 (36), White pawn e3 (44), Black king e7 (12)
+  assert.ok(game.importFen('8/4k3/8/8/4K3/4P3/8/8 w - - 0 1'));
+  const lens = game.endgameLens();
+  assert.equal(lens.active, true);
+  assert.equal(lens.kpkVerdict, 'Win');
+  assert.ok(lens.kpkBest);
+  assert.ok(lens.keySquares.length > 0);
+
+  const mirrored = game.endgameMirror('8/4k3/8/8/4K3/4P3/8/8 w - - 0 1');
+  assert.equal(mirrored, '8/3k4/8/8/3K4/3P4/8/8 w - - 0 1');
+
+  // White king e4 (36) stepping away to f3 (45) vs seizing Ke5 (28) gives an invariant note
+  const note = game.endgameNote({ from: 36, to: 45 }, { from: 36, to: 28 });
+  assert.ok(note.length > 0);
+});
+
+test('Opening Plans, Tabiya sparring, and Opening Checkup work via Wasm', async t => {
+  const game = await opening(t, 'Computer · Normal');
+  const plans = game.openingPlans();
+  assert.equal(plans.length, 24);
+  assert.equal(plans[0].family, 'Italian Game');
+  assert.ok(plans[0].arrows.length >= 2);
+
+  assert.ok(game.startTabiya(0, true));
+  const plan = game.openingPlan();
+  assert.ok(plan);
+  assert.equal(plan.family, 'Italian Game');
+
+  const checkup = game.openingCheckup();
+  assert.ok(checkup);
+  assert.ok(checkup.observations.length >= 1);
+  assert.ok(checkup.exitNote.length > 0);
+});

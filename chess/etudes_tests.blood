@@ -1,0 +1,191 @@
+namespace rook
+
+test "blind_tactic_from_position rewinds 2..4 plies, clamps, and checks solutions" {
+    let start = Position.opening()
+    assert blind_tactic_from_position(start, 2, Move { origin: 52, target: 36 }).is_none()
+    assert start.play(52, 36)
+    assert blind_tactic_from_position(start, 2, Move { origin: 12, target: 28 }).is_none()
+
+    // Play 5 plies: 1. e4 e5 2. Nf3 Nc6 3. Bc4
+    assert start.play(12, 28)
+    assert start.play(62, 45)
+    assert start.play(1, 18)
+    assert start.play(61, 34)
+    assert start.ply == 5
+
+    // Illegal solution must return None.
+    assert blind_tactic_from_position(start, 2, Move { origin: 52, target: 36 }).is_none()
+
+    // Rewind 1 clamps to 2.
+    let nf6 = Move { origin: 6, target: 21 }
+    let .Some(t2) = blind_tactic_from_position(start, 1, nf6) else {
+        assert false
+        return
+    }
+    assert t2.hidden_moves.len() == 2
+    assert t2.hidden_sans.len() == 2
+    assert t2.hidden_sans[0] == "Nc6"
+    assert t2.hidden_sans[1] == "Bc4"
+    assert t2.solution_san == "Nf6"
+    assert t2.target_position.layout == start.layout
+    assert t2.check_answer(nf6)
+    assert !t2.check_answer(Move { origin: 12, target: 28 })
+
+    // Rewind 10 clamps to 4.
+    let .Some(t4) = blind_tactic_from_position(start, 10, nf6) else {
+        assert false
+        return
+    }
+    assert t4.hidden_moves.len() == 4
+    assert t4.hidden_sans == ["e5", "Nf3", "Nc6", "Bc4"]
+    assert !t4.stale_fen.is_empty()
+
+    // Custom FEN root replay and mate SAN suffix.
+    let .Some(back_rank) = Position.from_fen("5rk1/5ppp/8/8/8/8/4RPPP/4R1K1 w - - 0 1") else {
+        assert false
+        return
+    }
+    assert back_rank.play(52, 4)
+    assert back_rank.play(5, 4)
+    let .Some(mate_tactic) = blind_tactic_from_position(back_rank, 4, Move { origin: 60, target: 4 }) else {
+        assert false
+        return
+    }
+    assert mate_tactic.hidden_moves.len() == 2
+    assert mate_tactic.hidden_sans == ["Re8", "Rxe8"]
+    assert mate_tactic.solution_san == "Rxe8#"
+}
+
+test "PieceVisibility cycles through all 5 levels cleanly" {
+    let v = PieceVisibility.Full
+    let expected: [PieceVisibility; 5] = [.Full, .HidePawns, .Disks, .Ghost, .Blank]
+    for i in 0..5 {
+        assert v == expected[i]
+        assert v.index() == i
+        assert PieceVisibility.from_index(i) == v
+        assert !v.label().is_empty()
+        v = v.next()
+    }
+    assert v == .Full
+    assert PieceVisibility.from_index(99) == .Full
+}
+
+test "relational_square_summary describes king-only defense, attackers, and empty squares" {
+    let opening = Layout.opening()
+    let f7_summary = relational_square_summary(opening, Square(13))
+    assert f7_summary.contains("f7") && f7_summary.contains("Black") && f7_summary.contains("king")
+
+    let e2_summary = relational_square_summary(opening, Square(52))
+    assert e2_summary.contains("e2") && e2_summary.contains("White") && e2_summary.contains("defended by 4 pieces")
+
+    let e5_summary = relational_square_summary(opening, Square(28))
+    assert e5_summary.contains("e5") && e5_summary.contains("empty")
+
+    let e1_summary = relational_square_summary(opening, Square(60))
+    assert e1_summary.contains("e1") && e1_summary.contains("White king")
+
+    let contested = diagram("4k3/8/8/3p4/4P3/3P4/8/4K3", .White)
+    let e4_summary = relational_square_summary(contested, Square(36))
+    assert e4_summary == "e4 holds a White pawn, defended by 1 piece and attacked by 1 piece."
+}
+
+test "cct_radar detects hanging pieces, legal checks, deduplicates targets, and scores taps" {
+    // Black bishop on h5 (31) is hanging (attacked by Qe2, undefended); Qe2 can check on b5 (25), e7 (12), and h5 (31).
+    let .Some(pos) = Position.from_fen("4k3/4p3/8/7b/8/8/4Q3/4K3 w - - 0 1") else {
+        assert false
+        return
+    }
+    let radar = cct_radar(pos.layout)
+    assert radar.hanging_squares == [Square(31)]
+    assert radar.check_targets.len() == 3
+    assert radar.check_targets.contains(Square(12))
+    assert radar.check_targets.contains(Square(25))
+    assert radar.check_targets.contains(Square(31))
+    assert radar.all_targets.len() == 3
+    assert radar.all_targets.contains(Square(12))
+    assert radar.all_targets.contains(Square(25))
+    assert radar.all_targets.contains(Square(31))
+
+    let perfect = cct_score_taps(radar, [Square(12), Square(25), Square(31), Square(25)])
+    assert perfect.hits == 3 && perfect.missed == 0 && perfect.extra == 0 && perfect.complete
+
+    let partial = cct_score_taps(radar, [Square(25)])
+    assert partial.hits == 1 && partial.missed == 2 && partial.extra == 0 && !partial.complete
+
+    let noisy = cct_score_taps(radar, [Square(12), Square(25), Square(31), Square(0)])
+    assert noisy.hits == 3 && noisy.missed == 0 && noisy.extra == 1 && !noisy.complete
+}
+
+test "knight_shortest_path and generate_knight_maze compute exact BFS distances" {
+    assert knight_shortest_path(Square(0), Square(0), 0) == .Some(0)
+    assert knight_shortest_path(Square(0), Square(17), 0) == .Some(1)
+    assert knight_shortest_path(Square(0), Square(7), 0) == .Some(5)
+    assert knight_shortest_path(Square(0), Square(17), 1u64 << 17) == .None
+    assert knight_shortest_path(Square(0), Square(63), (1u64 << 10) | (1u64 << 17)) == .None
+
+    for seed in 0..20 {
+        let maze = generate_knight_maze(seed)
+        assert maze == generate_knight_maze(seed)
+        assert maze.optimal_steps >= 3 && maze.optimal_steps <= 6
+        let blocked = maze.blocked_mask.popcount()
+        assert blocked >= 10 && blocked <= 18
+        assert ((maze.blocked_mask >> maze.start) & 1) == 0
+        assert ((maze.blocked_mask >> maze.goal) & 1) == 0
+        assert knight_shortest_path(maze.start, maze.goal, maze.blocked_mask) == .Some(maze.optimal_steps)
+    }
+}
+
+test "next_coordinate_prompt avoids immediate repeats and coordinates_ready_to_hide_labels thresholds at 25" {
+    for seed in [0u64, 7u64, 42u64, 999u64] {
+        let prev = next_coordinate_prompt(seed, 0)
+        assert prev.label == square_name(prev.square)
+        for step in 1..100 {
+            let cur = next_coordinate_prompt(seed, step)
+            assert cur.square != prev.square
+            assert cur.label == square_name(cur.square)
+            prev = cur
+        }
+        let a = next_coordinate_prompt(seed, 1_000_000)
+        let b = next_coordinate_prompt(seed, 1_000_001)
+        assert a.square != b.square
+    }
+
+    assert !coordinates_ready_to_hide_labels(0)
+    assert !coordinates_ready_to_hide_labels(24)
+    assert coordinates_ready_to_hide_labels(25)
+    assert coordinates_ready_to_hide_labels(40)
+}
+
+test "score_de_groot_snapshot handles empty boards, exact matches, and partial structural chunks" {
+    let empty = Layout {}
+    let empty_score = score_de_groot_snapshot(empty, empty)
+    assert empty_score.total_pct == 100
+    assert empty_score.king_shelter_pct == 100
+    assert empty_score.pawn_chain_pct == 100
+    assert empty_score.material_pct == 100
+    assert empty_score.exact_squares == 0
+    assert empty_score.expected_pieces == 0
+
+    let opening = Layout.opening()
+    let perfect = score_de_groot_snapshot(opening, opening)
+    assert perfect.total_pct == 100
+    assert perfect.king_shelter_pct == 100
+    assert perfect.pawn_chain_pct == 100
+    assert perfect.material_pct == 100
+    assert perfect.exact_squares == 32
+    assert perfect.expected_pieces == 32
+
+    let blank = score_de_groot_snapshot(opening, empty)
+    assert blank.total_pct == 0
+    assert blank.exact_squares == 0
+    assert blank.expected_pieces == 32
+
+    let partial_layout = opening.clone()
+    partial_layout.cells[57] = .None
+    partial_layout.cells[1] = .None
+    let partial = score_de_groot_snapshot(opening, partial_layout)
+    assert partial.exact_squares == 30
+    assert partial.king_shelter_pct == 100
+    assert partial.pawn_chain_pct == 100
+    assert partial.total_pct > 80 && partial.total_pct < 100
+}

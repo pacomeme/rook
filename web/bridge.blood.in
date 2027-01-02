@@ -7,7 +7,12 @@ priv struct WebGame {
     bot_tt: Option<TranspositionTable> = .None
     deadline_ms: f64 = 0.0
     review: Option<GameReview> = .None
+    review_pos: Option<Position> = .None
     hint: Option<HintSearch> = .None
+    kpk: Option<KpkTable> = .None
+    tabiya_plan: Option<u64> = .None
+    punish_deviations: bool = false
+    variant: Option<VariantGame> = .None
 }
 
 @export("rook_create")
@@ -43,7 +48,23 @@ priv fn captured_letters(counts: [u8; 5], black_pieces: bool) -> str {
     out
 }
 
-priv fn Game.snapshot(g: Game) -> std.bytes.Bytes {
+priv fn WebGame.sync_variant(mut s: WebGame) {
+    let .Some(cur_vg) = s.variant.take() else { return }
+    if cur_vg.variant == .KingOfTheHill || cur_vg.variant == .ThreeCheck {
+        let next_vg = VariantGame.start(cur_vg.variant, 518)
+        for m in s.game.position.played {
+            let _ = next_vg.play(m)
+        }
+        if next_vg.winner is .Some(win_side) && s.game.position.outcome == .Playing {
+            s.game.position.outcome = .Won { side: win_side, reason: .Declared }
+        }
+        s.variant = .Some(move next_vg)
+    } else {
+        s.variant = .Some(move cur_vg)
+    }
+}
+
+priv fn Game.snapshot(g: Game, variant: Option<VariantGame>) -> std.bytes.Bytes {
     let p = g.position
     let w = std.json.Writer.with_capacity(1024)
     w.begin_object()
@@ -56,7 +77,12 @@ priv fn Game.snapshot(g: Game) -> std.bytes.Bytes {
         }
     }
     w.field_str("turn", if p.layout.turn == .White { "white" } else { "black" })
-    w.field_str("status", g.status())
+    let status_text = g.status()
+    if variant is .Some(vg) && vg.winner is .Some(ws) && !vg.reason.is_empty() {
+        let winner_name = if ws == .White { "White" } else { "Black" }
+        status_text = "$winner_name wins · ${vg.reason}"
+    }
+    w.field_str("status", status_text)
     w.field("moves", p.scoresheet)
     if p.last is .Some(m) {
         w.field_object("last") { mut last =>
@@ -117,6 +143,13 @@ priv fn Game.snapshot(g: Game) -> std.bytes.Bytes {
             opening.field_u64("ply", info.ply)
         }
     } else { w.field_null("opening") }
+    if variant is .Some(vg) {
+        w.field_str("variant", vg.variant.label())
+        if vg.variant == .ThreeCheck {
+            w.field_u64("checksWhite", vg.checks_given_white.to_u64())
+            w.field_u64("checksBlack", vg.checks_given_black.to_u64())
+        }
+    }
     w.end_object()
     w.finish_bytes()
 }
@@ -124,7 +157,7 @@ priv fn Game.snapshot(g: Game) -> std.bytes.Bytes {
 // Return the required size so the caller can grow its buffer for long games.
 @export("rook_state")
 pub fn rook_state(handle: u64, mut out: [u8]) -> u32 {
-    let bytes = std.hot.with_box<WebGame, std.bytes.Bytes>(handle) { s => s.game.snapshot() }
+    let bytes = std.hot.with_box<WebGame, std.bytes.Bytes>(handle) { s => s.game.snapshot(s.variant) }
     if bytes.len() <= out.len() { let _ = std.slice.copy_from(mut out, bytes) }
     bytes.len().to_u32()
 }
@@ -160,7 +193,11 @@ pub fn rook_restore(handle: u64, data: [u8]) -> bool {
         s.bot_tt = .None
         s.deadline_ms = 0.0
         s.review = .None
+        s.review_pos = .None
         s.hint = .None
+        s.tabiya_plan = .None
+        s.punish_deviations = false
+        s.variant = .None
         true
     }
 }
@@ -203,9 +240,14 @@ pub fn rook_import(handle: u64, kind: u32, data: [u8]) -> bool {
         s.deadline_ms = 0.0
         s.hint = .None
         // Study reloads records while analysis continues on its own snapshot.
+        // Opening practice belongs only to the board it started on.
+        s.tabiya_plan = .None
+        s.punish_deviations = false
         if kind != 0 {
             s.review = .None
+            s.review_pos = .None
             s.bot_tt = .None
+            s.variant = .None
         }
         true
     }
@@ -260,8 +302,7 @@ priv fn write_focal(mut w: std.json.Writer, focal: [Option<Square>; 2]) {
     }
 }
 
-priv fn write_advice(mut w: std.json.Writer, a: Advice) {
-    w.begin_object()
+priv fn write_advice_fields(mut w: std.json.Writer, a: Advice) {
     w.field_u64("ply", a.ply)
     write_move_fields(mut w, a.suggestion)
     w.field_str("title", a.title)
@@ -273,6 +314,11 @@ priv fn write_advice(mut w: std.json.Writer, a: Advice) {
     write_refutation(mut w, a.refutation)
     w.field_u64("winBefore", a.win_before)
     w.field_u64("winAfter", a.win_after)
+}
+
+priv fn write_advice(mut w: std.json.Writer, a: Advice) {
+    w.begin_object()
+    write_advice_fields(mut w, a)
     w.end_object()
 }
 
@@ -350,6 +396,7 @@ pub fn rook_review_start(handle: u64) -> bool {
     std.hot.with_box_mut<WebGame, bool>(handle) { mut s =>
         if s.game.position.played.is_empty() { return false }
         let focus: Option<Side> = if s.game.mode == .Computer { .Some(s.game.human) } else { .None }
+        s.review_pos = .Some(s.game.position.clone())
         s.review = .Some(GameReview.start(s.game.position, focus))
         true
     }
@@ -539,7 +586,11 @@ pub fn rook_action(handle: u64, kind: u32, ply: u32) -> bool {
             s.deadline_ms = 0.0
             if kind == 2 {
                 s.review = .None
+                s.review_pos = .None
                 s.bot_tt = .None
+                s.tabiya_plan = .None
+                s.punish_deviations = false
+                s.variant = .None
             }
         }
         ok
@@ -552,7 +603,11 @@ priv fn WebGame.command(mut s: WebGame, c: Command) {
     s.game.command(c)
     if (c == .New || c == .Restart || c == .ConfirmMode) && s.game.panel == .Closed {
         s.review = .None
+        s.review_pos = .None
         s.bot_tt = .None
+        s.tabiya_plan = .None
+        s.punish_deviations = false
+        s.variant = .None
     }
 }
 
@@ -569,10 +624,17 @@ priv fn WebGame.place(mut s: WebGame, origin: u64, target: u64, letter: u32) -> 
     let ply = s.game.position.ply
     s.game.place(origin, resolved, .None)
     if s.game.panel is .Promotion { .. } {
-        if promotion is .Some(kind) { s.command(.Promote { kind }) }
+        if promotion is .Some(kind) {
+            s.command(.Promote { kind })
+            s.sync_variant()
+        }
         return true
     }
-    s.game.position.ply != ply
+    if s.game.position.ply != ply {
+        s.sync_variant()
+        return true
+    }
+    false
 }
 
 @export("rook_move")
@@ -591,9 +653,17 @@ pub fn rook_choose(handle: u64, index: u32, random: u32) -> bool {
         s.search = .None
         s.hint = .None
         s.game.command(chosen, if random % 2 == 0 { .White } else { .Black })
-        if s.game.panel == .Closed && s.game.position.played.is_empty() && chosen != .Cancel {
+        let reset_cmd = chosen == .New || chosen == .Restart || chosen == .ConfirmMode ||
+            chosen == .ChooseLocal || chosen == .ChooseRandom || chosen is .ChooseSide { .. }
+        if s.game.panel == .Closed && reset_cmd && s.game.position.played.is_empty() {
             s.review = .None
+            s.review_pos = .None
             s.bot_tt = .None
+            s.tabiya_plan = .None
+            s.punish_deviations = false
+            s.variant = .None
+        } else if s.game.panel == .Closed && chosen is .Promote { .. } {
+            s.sync_variant()
         }
         true
     }
@@ -622,6 +692,7 @@ pub fn rook_undo(handle: u64) -> bool {
         if ok {
             s.search = .None
             s.hint = .None
+            s.sync_variant()
         }
         ok
     }
@@ -632,6 +703,15 @@ pub fn rook_undo(handle: u64) -> bool {
 priv fn WebGame.step(mut s: WebGame, now_ms: f64) -> u32 {
     if !s.game.bot_turn() || s.game.panel != .Closed { return 0 }
     if s.search.is_none() {
+        if s.tabiya_plan is .Some(plan_idx) {
+            if tabiya_sparring_move(s.game.position, plan_idx, s.punish_deviations, (now_ms * 1000.0).to_u64()) is .Some(reply) {
+                if s.game.bot_move(reply, now_ms / 1000.0) {
+                    s.sync_variant()
+                    s.hint = .None
+                    return 2
+                }
+            }
+        }
         let (_, duration) = s.game.level.limits_for(s.game.adaptive)
         s.deadline_ms = now_ms + duration.to_f64() / 1000000.0
         let started = Search.start_styled(s.game.position, s.game.level, s.game.style, s.game.adaptive, std.perf.now_ns(), (now_ms * 1000.0).to_u64())
@@ -650,6 +730,7 @@ priv fn WebGame.step(mut s: WebGame, now_ms: f64) -> u32 {
     let .Some(reply) = best else { return 0 }
     let played = s.game.bot_move(reply, now_ms / 1000.0)
     assert played
+    s.sync_variant()
     s.hint = .None
     2
 }
@@ -667,4 +748,1203 @@ pub fn rook_suspend(handle: u64) {
         s.deadline_ms = 0.0
         true
     }
+}
+
+// --- Tier 1 Exports: Chess960, PGN Studies, Master Stories, Offline Puzzles, FSRS-6, Endgame Dojo, Opening Plans ---
+
+priv fn copy_bytes_out(bytes: std.bytes.Bytes, mut out: [u8]) -> u32 {
+    if bytes.len() <= out.len() { let _ = std.slice.copy_from(mut out, bytes) }
+    bytes.len().to_u32()
+}
+
+priv fn json_null_bytes() -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str("null")
+    b
+}
+
+priv fn write_mask_squares(mut w: std.json.Writer, name: str, mask: u64) {
+    w.field_array(name) { mut arr =>
+        let m = mask
+        while m != 0 {
+            let sq = m.trailing_zeros()
+            m &= m - 1
+            arr.u64(sq)
+        }
+    }
+}
+
+priv fn pgn_color_name(c: PgnColor) -> str {
+    match c {
+        .Green => "G"
+        .Red => "R"
+        .Yellow => "Y"
+        .Blue => "B"
+    }
+}
+
+priv fn write_pgn_annotation(mut w: std.json.Writer, ann: PgnAnnotation) {
+    w.field_str("comment", ann.comment)
+    w.field_str("hint", ann.hint)
+    w.field_str("wrong", ann.wrong)
+    w.field_array("arrows") { mut arr =>
+        for a in ann.arrows {
+            arr.begin_object()
+            arr.field_u64("from", a.origin)
+            arr.field_u64("to", a.target)
+            arr.field_str("color", pgn_color_name(a.color))
+            arr.end_object()
+        }
+    }
+    w.field_array("squares") { mut sqs =>
+        for m in ann.squares {
+            sqs.begin_object()
+            sqs.field_u64("square", m.square)
+            sqs.field_str("color", pgn_color_name(m.color))
+            sqs.end_object()
+        }
+    }
+}
+
+priv fn write_pgn_study(mut w: std.json.Writer, study: PgnStudy, key_plies: Option<Vec<u64>>) {
+    w.begin_object()
+    w.field_str("event", study.event)
+    w.field_str("white", study.white)
+    w.field_str("black", study.black)
+    w.field_str("date", study.date)
+    w.field_str("eco", study.eco)
+    w.field_str("opening", study.opening)
+    w.field_str("result", study.result)
+    w.field_str("rootFen", if study.root_fen.is_empty() { Position.opening().fen() } else { study.root_fen })
+    w.field_object("rootAnnotation") { mut ra =>
+        write_pgn_annotation(mut ra, study.root_annotation)
+    }
+    w.field_array("mainLine") { mut ml =>
+        for nid in study.main_line { ml.u64(nid) }
+    }
+    if key_plies is .Some(keys) {
+        w.field_array("keyPlies") { mut kp =>
+            for k in keys { kp.u64(k) }
+        }
+    }
+    w.field_array("nodes") { mut ns =>
+        for n in study.nodes {
+            ns.begin_object()
+            ns.field_u64("ply", n.ply)
+            ns.field_str("san", n.san)
+            write_move_fields(mut ns, n.mov)
+            if n.parent is .Some(par) { ns.field_u64("parent", par) } else { ns.field_null("parent") }
+            if n.next is .Some(nxt) { ns.field_u64("next", nxt) } else { ns.field_null("next") }
+            write_pgn_annotation(mut ns, n.annotation)
+            ns.field_array("variations") { mut vars =>
+                for v in n.variations {
+                    vars.begin_array()
+                    for vid in v { vars.u64(vid) }
+                    vars.end_array()
+                }
+            }
+            ns.end_object()
+        }
+    }
+    w.field_str("pgn", study.export_pgn())
+    w.end_object()
+}
+
+priv fn write_offline_puzzle(mut w: std.json.Writer, p: OfflinePuzzle) {
+    w.begin_object()
+    w.field_u64("id", p.id)
+    w.field_u64("rating", p.rating)
+    w.field_u64("themes", p.themes)
+    w.field_str("fen", p.fen)
+    w.field_object("setup") { mut s =>
+        write_move_fields(mut s, p.setup)
+    }
+    write_line(mut w, p.line)
+    w.field_str("motif", p.motif)
+    w.field_str("nudge", p.nudge)
+    w.field_str("detail", p.detail)
+    w.end_object()
+}
+
+priv fn plan_arrow_kind_name(k: PlanArrowKind) -> str {
+    match k {
+        .PawnBreak => "PawnBreak"
+        .Maneuver => "Maneuver"
+        .Target => "Target"
+    }
+}
+
+priv fn write_opening_plan(mut w: std.json.Writer, plan: OpeningPlan, index: u64) {
+    w.begin_object()
+    w.field_u64("index", index)
+    w.field_u64("id", plan.id)
+    w.field_str("ecoPrefix", plan.eco_prefix)
+    w.field_str("family", plan.family)
+    w.field_str("structure", plan.structure)
+    w.field_str("tabiyaFen", plan.tabiya_fen)
+    w.field_str("planSummary", plan.plan_summary)
+    w.field_str("tacticalMotif", plan.tactical_motif)
+    w.field_array("arrows") { mut arr =>
+        for a in plan.arrows {
+            arr.begin_object()
+            arr.field_u64("from", a.origin)
+            arr.field_u64("to", a.target)
+            arr.field_str("kind", plan_arrow_kind_name(a.kind))
+            arr.end_object()
+        }
+    }
+    w.end_object()
+}
+
+priv fn is_kpk_material(layout: Layout) -> bool {
+    let kings: u64 = 0
+    let pawns: u64 = 0
+    for sq in 0..64 {
+        let .Some(piece) = layout.cells[sq] else { continue }
+        match piece.kind {
+            .King => kings += 1
+            .Pawn => pawns += 1
+            _ => return false
+        }
+    }
+    kings == 2 && pawns == 1
+}
+
+@export("rook_chess960")
+pub fn rook_chess960(handle: u64, sp_id: u32) -> bool {
+    let .Some(pos) = Position.chess960(sp_id.to_u64()) else { return false }
+    std.hot.with_box_mut<WebGame, bool>(handle) { mut s =>
+        s.game.position = move pos
+        s.game.panel = .Closed
+        s.game.cursor = 0
+        s.search = .None
+        s.bot_tt = .None
+        s.deadline_ms = 0.0
+        s.review = .None
+        s.review_pos = .None
+        s.hint = .None
+        s.tabiya_plan = .None
+        s.punish_deviations = false
+        s.variant = .None
+        true
+    }
+}
+
+@export("rook_parse_study")
+pub fn rook_parse_study(data: [u8], mut out: [u8]) -> u32 {
+    if data.is_empty() || data.len() > WEB_TEXT_LIMIT {
+        let empty = std.bytes.Bytes.new()
+        empty.push_str("[]")
+        return copy_bytes_out(empty, mut out)
+    }
+    let text = std.text.from_utf8_slice(data) catch {
+        std.Malformed { .. } => {
+            let empty = std.bytes.Bytes.new()
+            empty.push_str("[]")
+            return copy_bytes_out(empty, mut out)
+        }
+    }
+    let studies = parse_pgn_collection(text, 16)
+    let w = std.json.Writer.with_capacity(1024)
+    w.begin_array()
+    for st in studies {
+        write_pgn_study(mut w, st, .None)
+    }
+    w.end_array()
+    copy_bytes_out(w.finish_bytes(), mut out)
+}
+
+@export("rook_stories_meta")
+pub fn rook_stories_meta(mut out: [u8]) -> u32 {
+    let w = std.json.Writer.with_capacity(1024)
+    w.begin_array()
+    for i in 0..story_count() {
+        let .Some(meta) = story_meta(i) else { continue }
+        w.begin_object()
+        w.field_u64("index", meta.index)
+        w.field_str("journey", meta.journey)
+        w.field_str("title", meta.title)
+        w.field_str("players", meta.players)
+        w.field_str("year", meta.year)
+        w.field_str("summary", meta.summary)
+        w.field_str("focusSide", if meta.focus_side == .White { "white" } else { "black" })
+        w.end_object()
+    }
+    w.end_array()
+    copy_bytes_out(w.finish_bytes(), mut out)
+}
+
+@export("rook_story_study")
+pub fn rook_story_study(index: u32, mut out: [u8]) -> u32 {
+    let .Some(study) = story_study(index.to_u64()) else {
+        return copy_bytes_out(json_null_bytes(), mut out)
+    }
+    let keys = story_key_plies(study)
+    let w = std.json.Writer.with_capacity(2048)
+    write_pgn_study(mut w, study, .Some(keys))
+    copy_bytes_out(w.finish_bytes(), mut out)
+}
+
+@export("rook_grade_master")
+pub fn rook_grade_master(
+    handle: u64,
+    a_from: u32,
+    a_to: u32,
+    a_letter: u32,
+    m_from: u32,
+    m_to: u32,
+    m_letter: u32,
+    mut out: [u8],
+) -> u32 {
+    let bytes = std.hot.with_box<WebGame, std.bytes.Bytes>(handle) { s =>
+        let attempt = decode_web_move(s.game.position, a_from.to_u64(), a_to.to_u64(), a_letter)
+        let master = decode_web_move(s.game.position, m_from.to_u64(), m_to.to_u64(), m_letter)
+        let .Some(att) = attempt else { return json_null_bytes() }
+        let .Some(mas) = master else { return json_null_bytes() }
+        let res = grade_master_guess(s.game.position, att, mas)
+        let grade_str = match res.grade {
+            .Exact => "Exact"
+            .EquallyStrong => "EquallyStrong"
+            .Miss => "Miss"
+        }
+        let w = std.json.Writer.with_capacity(256)
+        w.begin_object()
+        w.field_str("grade", grade_str)
+        w.field_str("title", res.title)
+        w.field_str("detail", res.detail)
+        w.field_str("masterSan", res.master_san)
+        w.field_str("attemptSan", res.attempt_san)
+        write_refutation(mut w, res.refutation)
+        w.end_object()
+        w.finish_bytes()
+    }
+    copy_bytes_out(bytes, mut out)
+}
+
+@export("rook_puzzles_for_motif")
+pub fn rook_puzzles_for_motif(motif: [u8], limit: u32, mut out: [u8]) -> u32 {
+    let text = if motif.is_empty() {
+        ""
+    } else {
+        std.text.from_utf8_slice(motif) catch {
+            std.Malformed { .. } => return copy_bytes_out(std.bytes.Bytes.from_vec(std.bytes.of_str("[]")), mut out)
+        }
+    }
+    let lim = std.num.min(limit.to_u64(), 40)
+    let w = std.json.Writer.with_capacity(1024)
+    w.begin_array()
+    if text.is_empty() {
+        for i in 0..lim {
+            if offline_puzzle(i) is .Some(p) {
+                write_offline_puzzle(mut w, p)
+            }
+        }
+    } else {
+        let ids = puzzles_for_motif(text, lim)
+        for idx in ids {
+            if offline_puzzle(idx) is .Some(p) {
+                write_offline_puzzle(mut w, p)
+            }
+        }
+    }
+    w.end_array()
+    copy_bytes_out(w.finish_bytes(), mut out)
+}
+
+@export("rook_streak_puzzle")
+pub fn rook_streak_puzzle(solved: u32, seed: u32, mut out: [u8]) -> u32 {
+    let .Some(idx) = accuracy_streak_puzzle(solved.to_u64(), seed.to_u64()) else {
+        return copy_bytes_out(json_null_bytes(), mut out)
+    }
+    let .Some(p) = offline_puzzle(idx) else {
+        return copy_bytes_out(json_null_bytes(), mut out)
+    }
+    let w = std.json.Writer.with_capacity(512)
+    write_offline_puzzle(mut w, p)
+    copy_bytes_out(w.finish_bytes(), mut out)
+}
+
+@export("rook_fsrs_schedule")
+pub fn rook_fsrs_schedule(
+    stability_x100: u32,
+    difficulty_x100: u32,
+    elapsed_sec: u32,
+    grade_id: u32,
+    first: bool,
+    mut out: [u8],
+) -> u32 {
+    let grade: DrillGrade = match grade_id {
+        0 => .Again
+        1 => .Hard
+        2 => .Good
+        _ => .Easy
+    }
+    let stab = stability_x100.to_f64() / 100.0
+    let diff = difficulty_x100.to_f64() / 100.0
+    let elapsed_days = elapsed_sec.to_f64() / 86_400.0
+    let (s_next, d_next, interval_sec) = fsrs_next_state(stab, diff, elapsed_days, grade, first)
+    let r_now = fsrs_retrievability(s_next, elapsed_days)
+    let box_val: u64 = if s_next >= 30.0 { 5 }
+        else if s_next >= 14.0 { 4 }
+        else if s_next >= 7.0 { 3 }
+        else if s_next >= 3.0 { 2 }
+        else if s_next >= 1.0 { 1 }
+        else { 0 }
+    let w = std.json.Writer.with_capacity(160)
+    w.begin_object()
+    w.field("stability", s_next)
+    w.field("difficulty", d_next)
+    w.field("retrievability", r_now)
+    w.field_u64("intervalSec", interval_sec)
+    w.field_u64("box", box_val)
+    w.end_object()
+    copy_bytes_out(w.finish_bytes(), mut out)
+}
+
+@export("rook_transform_fen")
+pub fn rook_transform_fen(fen: [u8], mode_id: u32, mut out: [u8]) -> u32 {
+    if fen.is_empty() || fen.len() > 256 {
+        return copy_bytes_out(json_null_bytes(), mut out)
+    }
+    let text = std.text.from_utf8_slice(fen) catch {
+        std.Malformed { .. } => return copy_bytes_out(json_null_bytes(), mut out)
+    }
+    let .Some(pos) = Position.from_fen(text) else {
+        return copy_bytes_out(json_null_bytes(), mut out)
+    }
+    let mode: BoardTransform = match mode_id {
+        1 => .ColorFlip
+        2 => .MirrorFiles
+        _ => .None
+    }
+    if mode == .MirrorFiles && !can_mirror_files(pos.layout) {
+        return copy_bytes_out(json_null_bytes(), mut out)
+    }
+    let .Some(layout) = transform_layout(pos.layout, mode) else {
+        return copy_bytes_out(json_null_bytes(), mut out)
+    }
+    let next = Position.start(layout)
+    next.quiet = pos.quiet
+    next.fullmove = pos.fullmove
+    let bytes = std.bytes.Bytes.from_vec(std.bytes.of_str(next.fen()))
+    copy_bytes_out(bytes, mut out)
+}
+
+@export("rook_endgame_lens")
+pub fn rook_endgame_lens(handle: u64, mut out: [u8]) -> u32 {
+    let bytes = std.hot.with_box_mut<WebGame, std.bytes.Bytes>(handle) { mut s =>
+        let layout = s.game.position.layout
+        let lens = endgame_lens(layout)
+        let kpk_res: Option<KpkResult> = .None
+        let kpk_best: Option<Move> = .None
+        if is_kpk_material(layout) {
+            if s.kpk.is_none() { s.kpk = .Some(KpkTable.build()) }
+            if s.kpk is .Some(table) {
+                kpk_res = kpk_probe_with(table, layout)
+                if kpk_res.is_some() {
+                    kpk_best = kpk_best_move_with(table, layout)
+                }
+            }
+        }
+        let w = std.json.Writer.with_capacity(512)
+        w.begin_object()
+        w.field_bool("active", lens.active)
+        write_mask_squares(mut w, "squareOfPawn", lens.square_of_pawn)
+        write_mask_squares(mut w, "keySquares", lens.key_squares)
+        if lens.opposition is .Some(opp) {
+            w.field_object("opposition") { mut o =>
+                o.field_str("kind", opp.kind)
+                o.field_u64("attacker", opp.attacker_king)
+                o.field_u64("defender", opp.defender_king)
+                write_mask_squares(mut o, "line", opp.line_mask)
+            }
+        } else {
+            w.field_null("opposition")
+        }
+        write_mask_squares(mut w, "cutoff", lens.cutoff_mask)
+        w.field_str("summary", lens.summary)
+        if kpk_res is .Some(kr) {
+            w.field_str("kpkVerdict", if kr.verdict == .Win { "Win" } else { "Draw" })
+            w.field_str("kpkOwner", if kr.pawn_owner == .White { "white" } else { "black" })
+        } else {
+            w.field_null("kpkVerdict")
+        }
+        if kpk_best is .Some(bm) {
+            w.field_object("kpkBest") { mut b =>
+                write_move_fields(mut b, bm)
+            }
+        } else {
+            w.field_null("kpkBest")
+        }
+        w.end_object()
+        w.finish_bytes()
+    }
+    copy_bytes_out(bytes, mut out)
+}
+
+@export("rook_endgame_dojo")
+pub fn rook_endgame_dojo(mut out: [u8]) -> u32 {
+    let w = std.json.Writer.with_capacity(2048)
+    w.begin_array()
+    for i in 0..endgame_dojo_count() {
+        let .Some(item) = endgame_dojo_item(i) else { continue }
+        w.begin_object()
+        w.field_u64("index", i)
+        w.field_u64("id", item.id)
+        w.field_str("tier", item.tier.label())
+        w.field_str("title", item.title)
+        w.field_str("goal", item.goal.label())
+        w.field_str("fen", item.fen)
+        w.field_str("clue", item.clue)
+        w.field_str("concept", item.concept)
+        w.end_object()
+    }
+    w.end_array()
+    copy_bytes_out(w.finish_bytes(), mut out)
+}
+
+@export("rook_endgame_mirror")
+pub fn rook_endgame_mirror(fen: [u8], mut out: [u8]) -> u32 {
+    if fen.is_empty() || fen.len() > 256 {
+        return copy_bytes_out(json_null_bytes(), mut out)
+    }
+    let text = std.text.from_utf8_slice(fen) catch {
+        std.Malformed { .. } => return copy_bytes_out(json_null_bytes(), mut out)
+    }
+    let .Some(mirrored) = endgame_drill_mirrored_fen(text) else {
+        return copy_bytes_out(json_null_bytes(), mut out)
+    }
+    copy_bytes_out(std.bytes.Bytes.from_vec(std.bytes.of_str(mirrored)), mut out)
+}
+
+@export("rook_endgame_note")
+pub fn rook_endgame_note(
+    handle: u64,
+    p_from: u32,
+    p_to: u32,
+    b_from: u32,
+    b_to: u32,
+    mut out: [u8],
+) -> u32 {
+    let bytes = std.hot.with_box<WebGame, std.bytes.Bytes>(handle) { s =>
+        let played = decode_web_move(s.game.position, p_from.to_u64(), p_to.to_u64(), 0)
+        let best = decode_web_move(s.game.position, b_from.to_u64(), b_to.to_u64(), 0)
+        let note = if played is .Some(pm) && best is .Some(bm) {
+            endgame_invariant_note(s.game.position.layout, pm, bm)
+        } else {
+            ""
+        }
+        std.bytes.Bytes.from_vec(std.bytes.of_str(note))
+    }
+    copy_bytes_out(bytes, mut out)
+}
+
+@export("rook_opening_plans")
+pub fn rook_opening_plans(mut out: [u8]) -> u32 {
+    let w = std.json.Writer.with_capacity(4096)
+    w.begin_array()
+    for i in 0..opening_plan_count() {
+        let .Some(plan) = opening_plan(i) else { continue }
+        write_opening_plan(mut w, plan, i)
+    }
+    w.end_array()
+    copy_bytes_out(w.finish_bytes(), mut out)
+}
+
+@export("rook_opening_plan")
+pub fn rook_opening_plan(handle: u64, mut out: [u8]) -> u32 {
+    let bytes = std.hot.with_box<WebGame, std.bytes.Bytes>(handle) { s =>
+        let found = if s.tabiya_plan is .Some(idx) {
+            opening_plan(idx)
+        } else {
+            opening_plan_for(s.game.position)
+        }
+        let .Some(plan) = move found else { return json_null_bytes() }
+        let idx = if plan.id > 0 { plan.id - 1 } else { 0 }
+        let w = std.json.Writer.with_capacity(512)
+        write_opening_plan(mut w, plan, idx)
+        w.finish_bytes()
+    }
+    copy_bytes_out(bytes, mut out)
+}
+
+@export("rook_opening_checkup")
+pub fn rook_opening_checkup(handle: u64, mut out: [u8]) -> u32 {
+    let bytes = std.hot.with_box<WebGame, std.bytes.Bytes>(handle) { s =>
+        let side: Side = if s.game.mode == .Computer { s.game.human } else { .White }
+        let check = opening_checkup(s.game.position, side)
+        let w = std.json.Writer.with_capacity(512)
+        w.begin_object()
+        w.field_str("eco", check.eco)
+        w.field_str("openingName", check.opening_name)
+        if check.exit_ply is .Some(ep) { w.field_u64("exitPly", ep) } else { w.field_null("exitPly") }
+        w.field_str("exitNote", check.exit_note)
+        w.field_u64("minorDeveloped", check.minor_developed)
+        if check.castled_move is .Some(cm) { w.field_u64("castledMove", cm) } else { w.field_null("castledMove") }
+        w.field_u64("earlyQueenMoves", check.early_queen_moves)
+        w.field_u64("repeatedMinorMoves", check.repeated_minor_moves)
+        w.field_bool("centerControlOk", check.center_control_ok)
+        w.field("observations", check.observations)
+        w.field_str("planNote", check.plan_note)
+        w.end_object()
+        w.finish_bytes()
+    }
+    copy_bytes_out(bytes, mut out)
+}
+
+@export("rook_start_tabiya")
+pub fn rook_start_tabiya(handle: u64, index: u32, punish: bool) -> bool {
+    let .Some(pos) = tabiya_position(index.to_u64()) else { return false }
+    std.hot.with_box_mut<WebGame, bool>(handle) { mut s =>
+        s.game.position = move pos
+        s.game.panel = .Closed
+        s.game.cursor = 0
+        s.search = .None
+        s.bot_tt = .None
+        s.deadline_ms = 0.0
+        s.hint = .None
+        s.tabiya_plan = .Some(index.to_u64())
+        s.punish_deviations = punish
+        s.variant = .None
+        true
+    }
+}
+
+@export("rook_eval_win_pct")
+pub fn rook_eval_win_pct(handle: u64, for_white: bool) -> u32 {
+    std.hot.with_box<WebGame, u32>(handle) { s =>
+        let layout = s.game.position.layout
+        let side: Side = if for_white { .White } else { .Black }
+        let raw = FastBoard.from_layout(layout).evaluate()
+        let cp = if layout.turn == side { raw } else { -raw }
+        win_probability_pct(cp).round().clamp(0.0, 100.0).to_u64().to_u32()
+    }
+}
+
+// --- Wave 1 / Wave 2 Exports: Storytelling, Profile, Etudes, Variants, Packs, Coaching ---
+
+priv fn write_squares_array(mut w: std.json.Writer, name: str, squares: Vec<Square>) {
+    w.field_array(name) { mut arr =>
+        for sq in squares { arr.u64(sq) }
+    }
+}
+
+priv fn write_move_list_array(mut w: std.json.Writer, name: str, moves: Vec<Move>) {
+    w.field_array(name) { mut arr =>
+        for m in moves {
+            arr.begin_object()
+            write_move_fields(mut arr, m)
+            arr.end_object()
+        }
+    }
+}
+
+priv fn piece_role_tag_name(tag: PieceRoleTag) -> str {
+    match tag {
+        .SoleDefender => "SoleDefender"
+        .Overloaded => "Overloaded"
+        .Outpost => "Outpost"
+        .Trapped => "Trapped"
+        .Pinned => "Pinned"
+        .Hanging => "Hanging"
+        .Active => "Active"
+        .Protected => "Protected"
+    }
+}
+
+priv fn move_uci_str(m: Move) -> str {
+    let a: u64 = m.origin
+    let b: u64 = m.target
+    let out = "${file_name(a)}${8 - a / 8}${file_name(b)}${8 - b / 8}"
+    if m.promotion is .Some(p) {
+        out.push(std.text.ascii_lower_str(p.kind().letter()))
+    }
+    out
+}
+
+priv fn current_review_inputs(s: WebGame) -> (Position, Vec<u64>, Vec<Advice>, Option<Side>) {
+    let pos = if s.review_pos is .Some(rp) { rp.clone() } else { s.game.position.clone() }
+    let (ws, ms) = if s.review is .Some(r) {
+        (r.win_series(), r.moments())
+    } else {
+        (Vec.with_capacity<u64>(0), Vec.with_capacity<Advice>(0))
+    }
+    let focus: Option<Side> = if s.game.mode == .Computer { .Some(s.game.human) } else { .None }
+    (pos, ws, ms, focus)
+}
+
+@export("rook_counterfactual")
+pub fn rook_counterfactual(
+    handle: u64,
+    origin: u32,
+    target: u32,
+    promo: u32,
+    nodes: u32,
+    mut out: [u8],
+) -> u32 {
+    let bytes = std.hot.with_box<WebGame, std.bytes.Bytes>(handle) { s =>
+        let raw_o = origin.to_u64()
+        let raw_t = target.to_u64()
+        let resolved_t: u64 = if s.game.position.castle_target(raw_o, raw_t) is .Some(dest) { dest } else { raw_t }
+        let m_opt = decode_web_move(s.game.position, raw_o, resolved_t, promo)
+        let .Some(m) = m_opt else { return json_null_bytes() }
+        let budget: u64 = if nodes == 0 { 8000 } else { nodes.to_u64() }
+        let .Some(cf) = s.game.position.counterfactual(m, budget) else { return json_null_bytes() }
+        let w = std.json.Writer.with_capacity(512)
+        w.begin_object()
+        w.field_str("attemptSan", cf.attempt_san)
+        if cf.reply is .Some(r) {
+            w.field_object("reply") { mut ro => write_move_fields(mut ro, r) }
+        } else {
+            w.field_null("reply")
+        }
+        write_move_list_array(mut w, "refutationPv", cf.refutation_pv)
+        w.field_u64("beforeWinPct", cf.before_win_pct)
+        w.field_u64("afterWinPct", cf.after_win_pct)
+        w.field_u64("winDropPct", cf.win_drop_pct)
+        w.field_str("title", cf.title)
+        w.field_str("detail", cf.detail)
+        write_focal(mut w, cf.focal)
+        w.end_object()
+        w.finish_bytes()
+    }
+    copy_bytes_out(bytes, mut out)
+}
+
+@export("rook_inspect_piece")
+pub fn rook_inspect_piece(handle: u64, sq: u32, mut out: [u8]) -> u32 {
+    let bytes = std.hot.with_box<WebGame, std.bytes.Bytes>(handle) { s =>
+        let .Some(square) = Square.check(sq.to_u64()) else { return json_null_bytes() }
+        let .Some(role) = s.game.position.layout.inspect_piece(square) else { return json_null_bytes() }
+        let rel = relational_square_summary(s.game.position.layout, square)
+        let w = std.json.Writer.with_capacity(512)
+        w.begin_object()
+        w.field_str("primary", piece_role_tag_name(role.primary))
+        w.field_str("title", role.title)
+        w.field_str("detail", role.detail)
+        write_mask_squares(mut w, "attackers", role.attackers)
+        write_mask_squares(mut w, "defenders", role.defenders)
+        write_squares_array(mut w, "targets", role.targets)
+        write_squares_array(mut w, "defended", role.defended)
+        w.field_str("relational", rel)
+        w.end_object()
+        w.finish_bytes()
+    }
+    copy_bytes_out(bytes, mut out)
+}
+
+@export("rook_story_arc")
+pub fn rook_story_arc(handle: u64, mut out: [u8]) -> u32 {
+    let bytes = std.hot.with_box<WebGame, std.bytes.Bytes>(handle) { s =>
+        let (pos, ws, ms, focus) = current_review_inputs(s)
+        let arc = build_story_arc(pos, ws, ms, focus)
+        let w = std.json.Writer.with_capacity(512)
+        w.begin_object()
+        w.field_str("phaseSummary", arc.phase_summary)
+        w.field_u64("peakPly", arc.peak_ply)
+        w.field_bool("hasPositive", arc.has_positive)
+        w.field_bool("hasLesson", arc.has_lesson)
+        if arc.positive is .Some(p) {
+            w.field_object("positive") { mut pw => write_advice_fields(mut pw, p) }
+        } else {
+            w.field_null("positive")
+        }
+        if arc.lesson is .Some(l) {
+            w.field_object("lesson") { mut lw => write_advice_fields(mut lw, l) }
+        } else {
+            w.field_null("lesson")
+        }
+        w.end_object()
+        w.finish_bytes()
+    }
+    copy_bytes_out(bytes, mut out)
+}
+
+@export("rook_gut_check")
+pub fn rook_gut_check(handle: u64, guessed_ply: u32, mut out: [u8]) -> u32 {
+    let bytes = std.hot.with_box<WebGame, std.bytes.Bytes>(handle) { s =>
+        let (pos, ws, ms, focus) = current_review_inputs(s)
+        let arc = build_story_arc(pos, ws, ms, focus)
+        let res = evaluate_gut_check(pos, guessed_ply.to_u64(), arc)
+        let w = std.json.Writer.with_capacity(256)
+        w.begin_object()
+        w.field_u64("guessedPly", res.guessed_ply)
+        w.field_u64("peakPly", res.peak_ply)
+        w.field_bool("matched", res.matched)
+        w.field_str("title", res.title)
+        w.field_str("detail", res.detail)
+        w.end_object()
+        w.finish_bytes()
+    }
+    copy_bytes_out(bytes, mut out)
+}
+
+@export("rook_harvest_triumphs")
+pub fn rook_harvest_triumphs(handle: u64, now_sec: u32, mut out: [u8]) -> u32 {
+    let bytes = std.hot.with_box<WebGame, std.bytes.Bytes>(handle) { s =>
+        let (pos, _, ms, focus) = current_review_inputs(s)
+        let items = harvest_triumphs(pos, ms, focus, now_sec.to_u64())
+        let w = std.json.Writer.with_capacity(512)
+        w.begin_array()
+        for t in items {
+            w.begin_object()
+            w.field_str("id", "${t.id}")
+            w.field_str("fen", t.fen)
+            w.field_str("moveUci", t.move_uci)
+            w.field_str("san", t.san)
+            w.field_str("title", t.title)
+            w.field_str("detail", t.detail)
+            w.field_str("kind", t.kind.web_name())
+            w.field_u64("createdSec", t.created_sec)
+            w.end_object()
+        }
+        w.end_array()
+        w.finish_bytes()
+    }
+    copy_bytes_out(bytes, mut out)
+}
+
+@export("rook_profile_summary")
+pub fn rook_profile_summary(records_data: [u8], now_sec: u32, mut out: [u8]) -> u32 {
+    let text = if records_data.is_empty() {
+        ""
+    } else if records_data.len() > WEB_TEXT_LIMIT {
+        return copy_bytes_out(json_null_bytes(), mut out)
+    } else {
+        std.text.from_utf8_slice(records_data) catch {
+            std.Malformed { .. } => return copy_bytes_out(json_null_bytes(), mut out)
+        }
+    }
+    let records = decode_game_records(text)
+    let pillars = profile_six_pillars(records)
+    let weather = opening_weather_summary(records, 5)
+    let cooldown = check_two_loss_cooldown(records, now_sec.to_u64())
+    let w = std.json.Writer.with_capacity(1024)
+    w.begin_object()
+    w.field_u64("gamesCounted", records.len())
+    if pillars is .Some(sp) {
+        w.field_object("sixPillars") { mut po =>
+            po.field_u64("gamesCounted", sp.games_counted)
+            po.field_str("openingNote", sp.opening_note)
+            po.field_str("tacticsNote", sp.tactics_note)
+            po.field_str("conversionNote", sp.conversion_note)
+            po.field_str("resourcefulnessNote", sp.resourcefulness_note)
+            po.field_str("endgameNote", sp.endgame_note)
+            po.field_str("openingWeather", sp.opening_weather)
+            po.field_str("biggestGapOpening", sp.biggest_gap_opening)
+            po.field_str("focusTitle", sp.focus_title)
+            po.field_str("focusDetail", sp.focus_detail)
+            po.field_str("focusMotif", sp.focus_motif)
+            if sp.top_reflection is .Some(tr) {
+                po.field_str("topReflection", tr.label())
+            } else {
+                po.field_null("topReflection")
+            }
+        }
+    } else {
+        w.field_null("sixPillars")
+    }
+    w.field_array("openingWeather") { mut wa =>
+        for row in weather {
+            wa.begin_object()
+            wa.field_str("eco", row.eco)
+            wa.field_str("opening", row.opening)
+            wa.field_u64("games", row.games)
+            wa.field_u64("wins", row.wins)
+            wa.field_u64("draws", row.draws)
+            wa.field_u64("losses", row.losses)
+            wa.end_object()
+        }
+    }
+    if cooldown is .Some(cd) {
+        w.field_object("cooldown") { mut co =>
+            co.field_u64("consecutiveLosses", cd.consecutive_losses)
+            co.field_str("title", cd.title)
+            co.field_str("detail", cd.detail)
+            co.field_str("suggestionLabel", cd.suggestion_label)
+        }
+    } else {
+        w.field_null("cooldown")
+    }
+    w.end_object()
+    copy_bytes_out(w.finish_bytes(), mut out)
+}
+
+@export("rook_format_move")
+pub fn rook_format_move(
+    handle: u64,
+    origin: u32,
+    target: u32,
+    promo: u32,
+    style: u32,
+    mut out: [u8],
+) -> u32 {
+    let bytes = std.hot.with_box<WebGame, std.bytes.Bytes>(handle) { s =>
+        let raw_o = origin.to_u64()
+        let raw_t = target.to_u64()
+        let resolved_t: u64 = if s.game.position.castle_target(raw_o, raw_t) is .Some(dest) { dest } else { raw_t }
+        let .Some(m) = decode_web_move(s.game.position, raw_o, resolved_t, promo) else {
+            return std.bytes.Bytes.new()
+        }
+        let ns: NotationStyle = match style {
+            1 => .Fan
+            2 => .Plain
+            _ => .San
+        }
+        let formatted = s.game.position.layout.format_move(m, ns)
+        std.bytes.Bytes.from_vec(std.bytes.of_str(formatted))
+    }
+    copy_bytes_out(bytes, mut out)
+}
+
+@export("rook_think_delay")
+pub fn rook_think_delay(handle: u64, context: u32, seed: u32) -> u32 {
+    let ctx: ThinkContext = match context {
+        1 => .Book
+        2 => .ObviousRecapture
+        _ => .Normal
+    }
+    std.hot.with_box<WebGame, u32>(handle) { s =>
+        if s.search is .Some(sr) {
+            sr.think_delay_ms(ctx, seed.to_u64()).to_u32()
+        } else {
+            let tt = TranspositionTable.with_entries(16)
+            let tmp = Search.start_bounded_with_tt(s.game.position, 1, 1, std.u64.MAX, std.u64.MAX,
+                Personality.balanced(), false, move tt)
+            tmp.think_delay_ms(ctx, seed.to_u64()).to_u32()
+        }
+    }
+}
+
+@export("rook_blind_tactic")
+pub fn rook_blind_tactic(handle: u64, rewind_plies: u32, mut out: [u8]) -> u32 {
+    let bytes = std.hot.with_box<WebGame, std.bytes.Bytes>(handle) { s =>
+        if s.game.position.outcome != .Playing || s.game.position.played.len() < 2 {
+            return json_null_bytes()
+        }
+        let tt = TranspositionTable.with_entries(4096)
+        let sr = Search.start_bounded_with_tt(s.game.position, 4, 4, std.u64.MAX, std.u64.MAX,
+            Personality.balanced(), false, move tt)
+        let _ = sr.advance(std.u64.MAX, 4096)
+        let .Some(sol) = sr.best() else { return json_null_bytes() }
+        let .Some(bt) = blind_tactic_from_position(s.game.position, rewind_plies.to_u64(), sol) else {
+            return json_null_bytes()
+        }
+        let w = std.json.Writer.with_capacity(512)
+        w.begin_object()
+        w.field_str("staleFen", bt.stale_fen)
+        w.field_array("hiddenSans") { mut arr =>
+            for san in bt.hidden_sans { arr.str(san) }
+        }
+        w.field_str("solutionUci", move_uci_str(bt.solution))
+        w.field_str("solutionSan", bt.solution_san)
+        w.field_object("solution") { mut sm => write_move_fields(mut sm, bt.solution) }
+        w.end_object()
+        w.finish_bytes()
+    }
+    copy_bytes_out(bytes, mut out)
+}
+
+@export("rook_cct_radar")
+pub fn rook_cct_radar(handle: u64, mut out: [u8]) -> u32 {
+    let bytes = std.hot.with_box<WebGame, std.bytes.Bytes>(handle) { s =>
+        let radar = cct_radar(s.game.position.layout)
+        let w = std.json.Writer.with_capacity(256)
+        w.begin_object()
+        write_squares_array(mut w, "hanging", radar.hanging_squares)
+        write_squares_array(mut w, "checks", radar.check_targets)
+        write_squares_array(mut w, "allTargets", radar.all_targets)
+        w.end_object()
+        w.finish_bytes()
+    }
+    copy_bytes_out(bytes, mut out)
+}
+
+@export("rook_knight_maze")
+pub fn rook_knight_maze(seed: u32, mut out: [u8]) -> u32 {
+    let maze = generate_knight_maze(seed.to_u64())
+    let w = std.json.Writer.with_capacity(192)
+    w.begin_object()
+    w.field_u64("start", maze.start)
+    w.field_u64("goal", maze.goal)
+    w.field_u64("blockedMaskLo", maze.blocked_mask & 0xFFFFFFFFu64)
+    w.field_u64("blockedMaskHi", maze.blocked_mask >> 32)
+    w.field_u64("optimalSteps", maze.optimal_steps)
+    w.end_object()
+    copy_bytes_out(w.finish_bytes(), mut out)
+}
+
+@export("rook_coord_prompt")
+pub fn rook_coord_prompt(seed: u32, step: u32, mut out: [u8]) -> u32 {
+    let prompt = next_coordinate_prompt(seed.to_u64(), step.to_u64())
+    let w = std.json.Writer.with_capacity(64)
+    w.begin_object()
+    w.field_u64("square", prompt.square)
+    w.field_str("label", prompt.label)
+    w.end_object()
+    copy_bytes_out(w.finish_bytes(), mut out)
+}
+
+@export("rook_variant_start")
+pub fn rook_variant_start(handle: u64, variant_id: u32, sp_id: u32) -> bool {
+    let variant: ChessVariant = match variant_id {
+        0 => .Standard
+        1 => .Chess960
+        2 => .KingOfTheHill
+        3 => .ThreeCheck
+        4 => .FogOfWar
+        _ => return false
+    }
+    if variant == .Chess960 && sp_id >= 960 { return false }
+    std.hot.with_box_mut<WebGame, bool>(handle) { mut s =>
+        let vg = VariantGame.start(variant, sp_id.to_u64())
+        s.game.position = vg.position.clone()
+        s.game.panel = .Closed
+        s.game.cursor = 0
+        s.search = .None
+        s.bot_tt = .None
+        s.deadline_ms = 0.0
+        s.review = .None
+        s.review_pos = .None
+        s.hint = .None
+        s.tabiya_plan = .None
+        s.punish_deviations = false
+        s.variant = .Some(move vg)
+        true
+    }
+}
+
+@export("rook_fog_mask")
+pub fn rook_fog_mask(handle: u64, viewer_side: u32, mut out: [u8]) -> u32 {
+    let viewer: Side = if viewer_side == 1 { .Black } else { .White }
+    let bytes = std.hot.with_box<WebGame, std.bytes.Bytes>(handle) { s =>
+        let mask = fog_visible_mask(s.game.position.layout, viewer)
+        let w = std.json.Writer.with_capacity(64)
+        w.begin_object()
+        w.field_u64("lo", mask & 0xFFFFFFFFu64)
+        w.field_u64("hi", mask >> 32)
+        w.end_object()
+        w.finish_bytes()
+    }
+    copy_bytes_out(bytes, mut out)
+}
+
+@export("rook_handicap_start")
+pub fn rook_handicap_start(handle: u64, preset_id: u32, stronger_side: u32) -> bool {
+    let preset: HandicapPreset = match preset_id {
+        0 => .None
+        1 => .PawnF7
+        2 => .KnightOdds
+        3 => .RookOdds
+        4 => .QueenOdds
+        _ => return false
+    }
+    let stronger: Side = match stronger_side {
+        0 => .White
+        1 => .Black
+        _ => return false
+    }
+    let pos = handicap_position(preset, stronger)
+    if preset != .None { pos.root_fen = .Some(pos.fen()) }
+    std.hot.with_box_mut<WebGame, bool>(handle) { mut s =>
+        s.game.position = move pos
+        s.game.panel = .Closed
+        s.game.cursor = 0
+        s.search = .None
+        s.bot_tt = .None
+        s.deadline_ms = 0.0
+        s.review = .None
+        s.review_pos = .None
+        s.hint = .None
+        s.tabiya_plan = .None
+        s.punish_deviations = false
+        s.variant = .None
+        true
+    }
+}
+
+@export("rook_short_game_start")
+pub fn rook_short_game_start(handle: u64, kind_id: u32) -> bool {
+    let kind: ShortGame = match kind_id {
+        0 => .PawnRace
+        1 => .RookVsFivePawns
+        _ => return false
+    }
+    let pos = short_game_position(kind)
+    pos.root_fen = .Some(pos.fen())
+    std.hot.with_box_mut<WebGame, bool>(handle) { mut s =>
+        s.game.position = move pos
+        s.game.panel = .Closed
+        s.game.cursor = 0
+        s.search = .None
+        s.bot_tt = .None
+        s.deadline_ms = 0.0
+        s.review = .None
+        s.review_pos = .None
+        s.hint = .None
+        s.tabiya_plan = .None
+        s.punish_deviations = false
+        s.variant = .None
+        true
+    }
+}
+
+priv fn setup_piece_from_byte(c: u8) -> Option<Piece> {
+    let side: Side = if c >= 65 && c <= 90 { .White } else { .Black }
+    let lower = if side == .White { c + 32 } else { c }
+    let kind: Kind = match lower {
+        112 => .Pawn
+        110 => .Knight
+        98 => .Bishop
+        114 => .Rook
+        113 => .Queen
+        107 => .King
+        _ => return .None
+    }
+    .Some(Piece { side, kind })
+}
+
+priv fn parse_setup_layout(text: str) -> Option<Layout> {
+    let trimmed = std.text.trim_view(text).to_owned()
+    if trimmed.is_empty() || trimmed.len() > 256 { return .None }
+    let fields = trimmed.split(" ")
+    if fields.is_empty() || fields.len() > 6 { return .None }
+    let ranks = fields[0].split("/")
+    if ranks.len() != 8 { return .None }
+    let layout = Layout {}
+    for r in 0..8 {
+        let rank = ranks[r]
+        let file: u64 = 0
+        for i in 0..rank.len() {
+            let c = rank.byte(i)
+            if c >= 49 && c <= 56 {
+                file += (c - 48).to_u64()
+            } else {
+                let .Some(piece) = setup_piece_from_byte(c) else { return .None }
+                if file >= 8 { return .None }
+                layout.cells[r * 8 + file] = .Some(piece)
+                file += 1
+            }
+            if file > 8 { return .None }
+        }
+        if file != 8 { return .None }
+    }
+    if fields.len() >= 2 {
+        layout.turn = match fields[1] {
+            "w" => .White
+            "b" => .Black
+            _ => return .None
+        }
+    }
+    if fields.len() >= 3 && fields[2] != "-" {
+        let rights = fields[2]
+        for i in 0..rights.len() {
+            let c = rights.byte(i)
+            match c {
+                75 => { layout.rights[3] = true; layout.castle_rooks[3] = 7u8 }
+                81 => { layout.rights[2] = true; layout.castle_rooks[2] = 0u8 }
+                107 => { layout.rights[1] = true; layout.castle_rooks[1] = 7u8 }
+                113 => { layout.rights[0] = true; layout.castle_rooks[0] = 0u8 }
+                _ => {}
+            }
+        }
+    }
+    if fields.len() >= 4 && fields[3] != "-" {
+        let ep = fields[3]
+        if ep.len() == 2 && ep.byte(0) >= 97 && ep.byte(0) <= 104 && ep.byte(1) >= 49 && ep.byte(1) <= 56 {
+            let f = (ep.byte(0) - 97).to_u64()
+            let r = 8 - (ep.byte(1) - 48).to_u64()
+            layout.ep = .Some(r * 8 + f)
+        }
+    }
+    .Some(layout)
+}
+
+@export("rook_validate_setup")
+pub fn rook_validate_setup(fen: [u8], mut out: [u8]) -> u32 {
+    let text = if fen.is_empty() || fen.len() > 256 {
+        ""
+    } else {
+        std.text.from_utf8_slice(fen) catch {
+            std.Malformed { .. } => return copy_bytes_out(json_null_bytes(), mut out)
+        }
+    }
+    let w = std.json.Writer.with_capacity(256)
+    w.begin_object()
+    if parse_setup_layout(text) is .Some(layout) {
+        let res = validate_board_setup(layout)
+        w.field_bool("valid", res.valid)
+        w.field_str("message", res.message)
+        if res.position is .Some(pos) {
+            w.field_str("fen", pos.fen())
+        } else {
+            w.field_null("fen")
+        }
+    } else {
+        w.field_bool("valid", false)
+        w.field_str("message", "Enter a valid FEN board layout.")
+        w.field_null("fen")
+    }
+    w.end_object()
+    copy_bytes_out(w.finish_bytes(), mut out)
+}
+
+@export("rook_pack_inspect")
+pub fn rook_pack_inspect(pack: [u8], kind: u32, mut out: [u8]) -> u32 {
+    let w = std.json.Writer.with_capacity(512)
+    w.begin_object()
+    if kind == 0 {
+        w.field_str("kind", "rkp")
+        if puzzle_pack_count(pack) is .Some(cnt) {
+            w.field_bool("valid", true)
+            w.field_u64("count", cnt)
+            if cnt > 0 && decode_puzzle_pack_entry(pack, 0) is .Some(entry) {
+                let p = Position.start(entry.layout)
+                w.field_object("sample") { mut s =>
+                    s.field_u64("index", entry.index)
+                    s.field_u64("rating", entry.rating)
+                    s.field_u64("themes", entry.themes)
+                    s.field_str("fen", p.fen())
+                    s.field_object("setup") { mut su => write_move_fields(mut su, entry.setup) }
+                    write_line(mut s, entry.line)
+                }
+            } else {
+                w.field_null("sample")
+            }
+        } else {
+            w.field_bool("valid", false)
+            w.field_u64("count", 0)
+            w.field_null("sample")
+        }
+    } else {
+        w.field_str("kind", "rko")
+        if opening_pack_count(pack) is .Some(cnt) {
+            w.field_bool("valid", true)
+            w.field_u64("count", cnt)
+            let key = Layout.opening().zobrist()
+            if lookup_opening_pack(pack, key) is .Some(entry) {
+                w.field_object("sample") { mut s =>
+                    s.field_str("eco", entry.eco)
+                    s.field_str("name", entry.name)
+                    s.field_u64("masterGames", entry.master_games)
+                    s.field_u64("clubGames", entry.club_games)
+                    s.field_u64("masterWhitePct", entry.master_white_pct)
+                    s.field_u64("clubWhitePct", entry.club_white_pct)
+                    if entry.top_move is .Some(tm) {
+                        s.field_object("topMove") { mut mo => write_move_fields(mut mo, tm) }
+                    } else {
+                        s.field_null("topMove")
+                    }
+                }
+            } else {
+                w.field_null("sample")
+            }
+        } else {
+            w.field_bool("valid", false)
+            w.field_u64("count", 0)
+            w.field_null("sample")
+        }
+    }
+    w.end_object()
+    copy_bytes_out(w.finish_bytes(), mut out)
 }

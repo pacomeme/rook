@@ -17,8 +17,9 @@ priv fn contact(before: Layout, m: Move, check: bool, outcome: Outcome) -> Conta
     if m.promotion.is_some() { return .Promote }
     if check { return .Check }
     if before.capture(m.origin, m.target) { return .Capture }
-    if before.cells[m.origin] is .Some(Piece { kind: .King, .. }) &&
-        (m.origin + 2 == m.target || m.target + 2 == m.origin) { return .Castle }
+    if before.cells[m.origin] is .Some(Piece { side, kind: .King }) &&
+        (m.origin + 2 == m.target || m.target + 2 == m.origin ||
+         before.cells[m.target] == .Some(Piece { side, kind: .Rook })) { return .Castle }
     .Move
 }
 

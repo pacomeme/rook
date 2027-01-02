@@ -1,0 +1,125 @@
+namespace rook
+
+test "all 24 curated opening plans have legal tabiya_moves matching tabiya_fen and legal club_deviations" {
+    assert opening_plan_count() == 24
+    assert opening_plan(24).is_none()
+    assert tabiya_position(24).is_none()
+
+    for i in 0..opening_plan_count() {
+        let .Some(plan) = opening_plan(i) else { assert false; return }
+        assert plan.id == i + 1
+        assert !plan.eco_prefix.is_empty()
+        assert !plan.family.is_empty()
+        assert !plan.structure.is_empty()
+        assert !plan.plan_summary.is_empty()
+        assert !plan.tactical_motif.is_empty()
+        assert !plan.tabiya_moves.is_empty()
+        assert !plan.arrows.is_empty()
+        assert !plan.club_deviations.is_empty()
+
+        // Replay tabiya_moves from opening and verify exact FEN match.
+        let .Some(pos) = tabiya_position(i) else { assert false; return }
+        assert pos.outcome == .Playing
+        assert pos.fen() == plan.tabiya_fen
+
+        // Every club deviation must be 100% legal on tabiya_fen.
+        for dev in plan.club_deviations {
+            assert pos.layout.after(dev).is_some()
+        }
+
+        // opening_plan_for on each tabiya_position must match that exact plan.
+        let .Some(matched) = opening_plan_for(pos) else { assert false; return }
+        assert matched.id == plan.id
+    }
+}
+
+test "opening_plan_for matches variations via ECO and opening name" {
+    // 1. d4 d5 2. c4 e6 (QGD before full tabiya) -> Queen's Gambit Declined (id 10).
+    let qgd = Position.opening()
+    assert qgd.play(51, 35) && qgd.play(11, 27) && qgd.play(50, 34) && qgd.play(12, 20)
+    let .Some(qgd_plan) = opening_plan_for(qgd) else { assert false; return }
+    assert qgd_plan.family == "Queen's Gambit Declined"
+
+    // 1. e4 e5 2. Nf3 Nc6 3. Bc4 -> Italian Game (id 1).
+    let ital = Position.opening()
+    assert ital.play(52, 36) && ital.play(12, 28) && ital.play(62, 45) && ital.play(1, 18) && ital.play(61, 34)
+    let .Some(ital_plan) = opening_plan_for(ital) else { assert false; return }
+    assert ital_plan.family == "Italian Game"
+
+    // Starting position has no opening plan yet.
+    assert opening_plan_for(Position.opening()).is_none()
+}
+
+test "tabiya_sparring_move guides into tabiya and plays legal deviations or book replies" {
+    // Before reaching tabiya (start position), guides along plan 0's first move (1. e4).
+    let start = Position.opening()
+    let .Some(first) = tabiya_sparring_move(start, 0, true, 7) else { assert false; return }
+    assert first == (Move { origin: 52, target: 36 })
+
+    // At every tabiya, punish_deviations = true returns one of its legal club_deviations.
+    for i in 0..opening_plan_count() {
+        let .Some(plan) = opening_plan(i) else { assert false; return }
+        let .Some(pos) = tabiya_position(i) else { assert false; return }
+        let .Some(sparring) = tabiya_sparring_move(pos, i, true, i + 11) else { assert false; return }
+        assert pos.layout.after(sparring).is_some()
+        assert plan.club_deviations.contains(sparring)
+    }
+
+    // White human plays a move from Italian tabiya (5. d3); Rook responds legally as Black
+    // both with punish_deviations=false and punish_deviations=true.
+    let .Some(ital_tab) = tabiya_position(0) else { assert false; return }
+    assert ital_tab.play(51, 43) // 5. d3
+    let .Some(black_bal) = tabiya_sparring_move(ital_tab, 0, false, 13) else { assert false; return }
+    assert ital_tab.layout.after(black_bal).is_some()
+    let .Some(black_dev) = tabiya_sparring_move(ital_tab, 0, true, 13) else { assert false; return }
+    assert ital_tab.layout.after(black_dev).is_some()
+
+    // Invalid plan index returns None.
+    assert tabiya_sparring_move(start, 99, true, 0).is_none()
+}
+
+test "opening_checkup contrasts principled development with early-queen uncastled play" {
+    // Principled Italian development: 1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 4. O-O Nf6 5. Nc3 d6 6. d3 O-O
+    let good = Position.opening()
+    let good_seq: [(u64, u64); 12] = [
+        (52, 36), (12, 28),
+        (62, 45), (1, 18),
+        (61, 34), (5, 26),
+        (60, 62), (6, 21),
+        (57, 42), (11, 19),
+        (51, 43), (4, 6)
+    ]
+    for mv in good_seq { assert good.play(mv.0, mv.1) }
+
+    let c_good = opening_checkup(good, .White)
+    assert c_good.eco == "C53"
+    assert c_good.opening_name == "Italian Game: Giuoco Piano"
+    assert c_good.minor_developed == 3
+    assert c_good.castled_move == .Some(4)
+    assert c_good.early_queen_moves == 0
+    assert c_good.repeated_minor_moves == 0
+    assert c_good.center_control_ok
+    assert !c_good.observations.is_empty()
+    assert !c_good.plan_note.is_empty()
+
+    // Early-queen, uncastled, repeated-minor play:
+    // 1. e4 e5 2. Qh5 Nc6 3. Qf3 Nf6 4. Nh3 Bc5 5. Ng5 O-O 6. Nh3 d6
+    let erratic = Position.opening()
+    let erratic_seq: [(u64, u64); 12] = [
+        (52, 36), (12, 28),
+        (59, 31), (1, 18),
+        (31, 45), (6, 21),
+        (62, 47), (5, 26),
+        (47, 30), (4, 6),
+        (30, 47), (11, 19)
+    ]
+    for mv in erratic_seq { assert erratic.play(mv.0, mv.1) }
+
+    let c_bad = opening_checkup(erratic, .White)
+    assert c_bad.exit_ply == .Some(2)
+    assert c_bad.minor_developed == 1
+    assert c_bad.castled_move.is_none()
+    assert c_bad.early_queen_moves == 2
+    assert c_bad.repeated_minor_moves == 2
+    assert c_bad.observations.len() >= 3
+}

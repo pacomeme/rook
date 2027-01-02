@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { storedAdaptiveRating } from '../site/platform.mjs';
-import { createDrills, recordDrillAttempt } from '../site/study.mjs';
+import { createDrills, createWoodpecker, fsrsNextState, fsrsRetrievability, recordDrillAttempt } from '../site/study.mjs';
 
 test('browser adaptive startup distinguishes a missing setting from zero', () => {
   for (const [saved, expected] of [[null, 500], ['', 500], ['0', 0], ['742', 742], ['1001', 500]]) {
@@ -197,4 +197,54 @@ test('notebooks from the earlier preview are preserved without resurrecting remo
   assert.deepEqual(progress(), [[id(0), 1, 1, 1], [id(1), 1, 1, 1]].sort());
   assert.ok(a.remove(id(0)));
   assert.deepEqual(progress(), [[id(1), 1, 1, 1]]);
+});
+
+test('FSRS-6 recordGrade, Calm Daily Breath interleaving, and Woodpecker cycles work', t => {
+  storage(t);
+  const [drills] = seed();
+  const rGood = drills.recordGrade(id(0), 'good', 1000);
+  assert.ok(rGood);
+  assert.ok(rGood.stability > 2.0);
+  assert.ok(rGood.intervalSec > 86400);
+  assert.equal(rGood.drill.attempts, 1);
+  assert.equal(rGood.drill.solved, 1);
+
+  const rAgain = drills.recordGrade(id(1), 'again', 1000);
+  assert.ok(rAgain);
+  assert.equal(rAgain.box, 0);
+  assert.equal(rAgain.intervalSec, 0);
+  assert.ok(rAgain.stability < 1.0);
+
+  // At t=1000, only id(1) is due; at far future both are due and interleaved (MissedChance + TurningPoint)
+  const dueNow = drills.dailyBreath(1000, 12);
+  assert.deepEqual(dueNow.map(d => d.id), [id(1)]);
+  const dueLater = drills.dailyBreath(1000 + 10 * 86400, 12);
+  assert.equal(dueLater.length, 2);
+  assert.equal(dueLater[0].kind, 'MissedChance');
+  assert.equal(dueLater[1].kind, 'TurningPoint');
+
+  // Verify 'hard' and 'easy' grades map strictly without double-normalization
+  const rHard = drills.recordGrade(id(0), 'hard', 1000 + 3 * 86400);
+  assert.ok(rHard && rHard.intervalSec > 0);
+  const rEasy = drills.recordGrade(id(0), 'easy', 1000 + 10 * 86400);
+  assert.ok(rEasy && rEasy.stability > rHard.stability);
+
+  // FSRS retrievability decays monotonically with elapsed days
+  const r0 = fsrsRetrievability(5, 0);
+  const r5 = fsrsRetrievability(5, 5);
+  assert.equal(r0, 1);
+  assert.ok(r5 > 0.8 && r5 < 1);
+  const next = fsrsNextState(5, 5, 5, 'easy', false);
+  assert.ok(next.stability > 5);
+
+  // Woodpecker cycle tracks elapsed time and halves target on next cycle
+  const wp = createWoodpecker([id(0), id(1)]);
+  assert.equal(wp.cycle, 1);
+  assert.equal(wp.currentId(), id(0));
+  assert.equal(wp.advance(12, true), false);
+  assert.equal(wp.currentId(), id(1));
+  assert.equal(wp.advance(8, true), true);
+  assert.equal(wp.cycle, 2);
+  assert.equal(wp.prevCycleSec, 20);
+  assert.equal(wp.targetSec(), 10);
 });

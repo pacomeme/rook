@@ -118,3 +118,846 @@ fn Layout.dead(p: Layout) -> bool {
     let budget: u64 = 48
     p.impossible(.None, 8, mut budget)
 }
+
+// --- Exact Retrograde KPK Bitbase (24 * 64 * 64 * 2 = 196,608 states = 24,576 bytes) ---
+
+@derive(Copy, Eq)
+enum KpkVerdict { Win, Draw }
+
+@derive(Copy, Eq)
+struct KpkResult {
+    verdict: KpkVerdict
+    pawn_owner: Side
+}
+
+struct KpkTable {
+    bits: Vec<u8>
+}
+
+priv const KPK_STATES: u64 = 196_608
+priv const KPK_BYTES: u64 = 24_576
+
+priv fn kpk_index(p_idx: u64, wk: u64, bk: u64, stm: u64) -> u64 {
+    (((p_idx * 64 + wk) * 64 + bk) * 2) + stm
+}
+
+priv fn kpk_can_promote_win(p_sq: u64, wk: u64, bk: u64) -> bool {
+    let promo_sq = p_sq - 8
+    if wk == promo_sq || bk == promo_sq { return false }
+    let promo_bit = 1u64 << promo_sq
+    let bk_atk = king_attacks_bb(bk)
+    let wk_atk = king_attacks_bb(wk)
+    // If Black king attacks the promotion square and White king does not defend it,
+    // Black immediately captures the promoted piece for K vs K draw.
+    if (bk_atk & promo_bit) != 0 && (wk_atk & promo_bit) == 0 { return false }
+    let occ_no_bk = (1u64 << wk) | promo_bit
+    let bk_escape_base = bk_atk & (ALL_SQUARES ^ (1u64 << wk)) & (ALL_SQUARES ^ wk_atk)
+    for is_queen in [true, false] {
+        let promo_atk = if is_queen {
+            queen_attacks_bb(promo_sq, occ_no_bk)
+        } else {
+            rook_attacks_bb(promo_sq, occ_no_bk)
+        }
+        if (promo_atk & (1u64 << bk)) != 0 { return true }
+        if (bk_escape_base & (ALL_SQUARES ^ promo_atk)) != 0 { return true }
+    }
+    false
+}
+
+fn KpkTable.build() -> KpkTable {
+    // 0 = unknown, 1 = win, 2 = draw, 3 = invalid
+    let state = Vec.filled(KPK_STATES, 0u8)
+
+    for pr in 1u64..=6 {
+        for pf in 0u64..4 {
+            let p_idx = (pr - 1) * 4 + pf
+            let p_sq = pr * 8 + pf
+            let p_bit = 1u64 << p_sq
+            let p_atk = pawn_attacks_bb(WHITE_IDX, p_sq)
+            for wk in 0u64..64 {
+                if wk == p_sq {
+                    for bk in 0u64..64 {
+                        let base = kpk_index(p_idx, wk, bk, 0)
+                        state[base] = 3u8
+                        state[base + 1] = 3u8
+                    }
+                    continue
+                }
+                let wk_atk = king_attacks_bb(wk)
+                for bk in 0u64..64 {
+                    let base = kpk_index(p_idx, wk, bk, 0)
+                    if bk == p_sq || bk == wk || ((wk_atk >> bk) & 1) != 0 {
+                        state[base] = 3u8
+                        state[base + 1] = 3u8
+                        continue
+                    }
+                    let bk_in_pawn_check = ((p_atk >> bk) & 1) != 0
+                    if bk_in_pawn_check {
+                        // White to move with Black king already in check is illegal.
+                        state[base] = 3u8
+                    } else if pr == 1 && kpk_can_promote_win(p_sq, wk, bk) {
+                        state[base] = 1u8
+                    }
+                    // Black to move
+                    let bk_atk = king_attacks_bb(bk)
+                    if (bk_atk & p_bit) != 0 && (wk_atk & p_bit) == 0 {
+                        state[base + 1] = 2u8
+                    } else {
+                        let blocked = (1u64 << wk) | wk_atk | p_atk
+                        let bk_legal = bk_atk & (ALL_SQUARES ^ blocked)
+                        if bk_legal == 0 {
+                            state[base + 1] = if bk_in_pawn_check { 1u8 } else { 2u8 }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Pawns only move forward (smaller rank index), so solving rank by rank
+    // from rank 1 (7th rank) down to rank 6 (2nd rank) converges in one pass per rank.
+    for pr in 1u64..=6 {
+        let changed = true
+        while changed {
+            changed = false
+            for pf in 0u64..4 {
+                let p_idx = (pr - 1) * 4 + pf
+                let p_sq = pr * 8 + pf
+                let p_bit = 1u64 << p_sq
+                let p_atk = pawn_attacks_bb(WHITE_IDX, p_sq)
+                for wk in 0u64..64 {
+                    if wk == p_sq { continue }
+                    let wk_atk = king_attacks_bb(wk)
+                    for bk in 0u64..64 {
+                        if bk == p_sq || bk == wk || ((wk_atk >> bk) & 1) != 0 { continue }
+                        let idx0 = kpk_index(p_idx, wk, bk, 0)
+                        if state[idx0] == 0u8 {
+                            let won = false
+                            let km = wk_atk & (ALL_SQUARES ^ p_bit) & (ALL_SQUARES ^ (1u64 << bk)) & (ALL_SQUARES ^ king_attacks_bb(bk))
+                            while km != 0 {
+                                let t = km.trailing_zeros()
+                                km &= km - 1
+                                if state[kpk_index(p_idx, t, bk, 1)] == 1u8 {
+                                    won = true
+                                    break
+                                }
+                            }
+                            if !won && pr >= 2 {
+                                let p1 = p_sq - 8
+                                if p1 != wk && p1 != bk {
+                                    let p1_idx = (pr - 2) * 4 + pf
+                                    if state[kpk_index(p1_idx, wk, bk, 1)] == 1u8 {
+                                        won = true
+                                    } else if pr == 6 {
+                                        let p2 = p_sq - 16
+                                        if p2 != wk && p2 != bk {
+                                            let p2_idx = (pr - 3) * 4 + pf
+                                            if state[kpk_index(p2_idx, wk, bk, 1)] == 1u8 {
+                                                won = true
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if won {
+                                state[idx0] = 1u8
+                                changed = true
+                            }
+                        }
+                        let idx1 = idx0 + 1
+                        if state[idx1] == 0u8 {
+                            let all_win = true
+                            let any_draw = false
+                            let bm = king_attacks_bb(bk) & (ALL_SQUARES ^ (1u64 << wk)) & (ALL_SQUARES ^ wk_atk) & (ALL_SQUARES ^ p_atk)
+                            while bm != 0 {
+                                let t = bm.trailing_zeros()
+                                bm &= bm - 1
+                                let ns = state[kpk_index(p_idx, wk, t, 0)]
+                                if ns == 2u8 {
+                                    any_draw = true
+                                    break
+                                } else if ns == 0u8 {
+                                    all_win = false
+                                }
+                            }
+                            if any_draw {
+                                state[idx1] = 2u8
+                                changed = true
+                            } else if all_win {
+                                state[idx1] = 1u8
+                                changed = true
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Finalize any non-winning cycles on this rank as Draw before solving earlier ranks.
+        for pf in 0u64..4 {
+            let p_idx = (pr - 1) * 4 + pf
+            for wk in 0u64..64 {
+                for bk in 0u64..64 {
+                    let base = kpk_index(p_idx, wk, bk, 0)
+                    if state[base] == 0u8 { state[base] = 2u8 }
+                    if state[base + 1] == 0u8 { state[base + 1] = 2u8 }
+                }
+            }
+        }
+    }
+
+    let bits = Vec.filled(KPK_BYTES, 0u8)
+    for i in 0..KPK_STATES {
+        if state[i] == 1u8 {
+            let byte_i = i >> 3
+            let bit_m = (1u64 << (i & 7)).to_u8()
+            bits[byte_i] = bits[byte_i] | bit_m
+        }
+    }
+    KpkTable { bits }
+}
+
+// Extracts normalized (pawn_owner, p_sq, wk_sq, bk_sq, stm) where pawn is on a..d.
+priv fn kpk_normalize(layout: Layout) -> Option<(Side, u64, u64, u64, u64)> {
+    let wk: Option<u64> = .None
+    let bk: Option<u64> = .None
+    let pawn_sq: Option<u64> = .None
+    let pawn_owner: Side = .White
+    for sq in 0..64 {
+        let .Some(piece) = layout.cells[sq] else { continue }
+        match piece.kind {
+            .King => {
+                if piece.side == .White {
+                    if wk.is_some() { return .None }
+                    wk = .Some(sq)
+                } else {
+                    if bk.is_some() { return .None }
+                    bk = .Some(sq)
+                }
+            }
+            .Pawn => {
+                if pawn_sq.is_some() { return .None }
+                pawn_sq = .Some(sq)
+                pawn_owner = piece.side
+            }
+            _ => return .None
+        }
+    }
+    let .Some(w_raw) = wk else { return .None }
+    let .Some(b_raw) = bk else { return .None }
+    let .Some(p_raw) = pawn_sq else { return .None }
+
+    let (p1, w1, b1) = if pawn_owner == .White {
+        (p_raw, w_raw, b_raw)
+    } else {
+        (p_raw ^ 56, b_raw ^ 56, w_raw ^ 56)
+    }
+    let (p2, w2, b2) = if p1 % 8 >= 4 {
+        (p1 ^ 7, w1 ^ 7, b1 ^ 7)
+    } else {
+        (p1, w1, b1)
+    }
+    let pr = p2 / 8
+    if pr < 1 || pr > 6 { return .None }
+    if (king_attacks_bb(w2) & (1u64 << b2)) != 0 { return .None }
+    let stm: u64 = if layout.turn == pawn_owner { 0 } else { 1 }
+    if stm == 0 && (pawn_attacks_bb(WHITE_IDX, p2) & (1u64 << b2)) != 0 { return .None }
+    .Some((pawn_owner, p2, w2, b2, stm))
+}
+
+fn kpk_probe_with(table: KpkTable, layout: Layout) -> Option<KpkResult> {
+    if table.bits.len() < KPK_BYTES { return .None }
+    let .Some((pawn_owner, p_sq, wk, bk, stm)) = kpk_normalize(layout) else { return .None }
+    let p_idx = (p_sq / 8 - 1) * 4 + (p_sq % 8)
+    let idx = kpk_index(p_idx, wk, bk, stm)
+    let win_bit = (table.bits[idx >> 3].to_u64() >> (idx & 7)) & 1
+    let verdict: KpkVerdict = if win_bit == 1 { .Win } else { .Draw }
+    .Some(KpkResult { verdict, pawn_owner })
+}
+
+fn kpk_probe(layout: Layout) -> Option<KpkResult> {
+    if kpk_normalize(layout).is_none() { return .None }
+    let table = KpkTable.build()
+    kpk_probe_with(table, layout)
+}
+
+priv fn kpk_manhattan(a: u64, b: u64) -> i64 {
+    ((a / 8).to_i64() - (b / 8).to_i64()).abs() + ((a % 8).to_i64() - (b % 8).to_i64()).abs()
+}
+
+priv fn kpk_is_winning_promotion(layout: Layout, m: Move, pawn_owner: Side) -> bool {
+    let .Some(promo) = m.promotion else { return false }
+    if promo != .Queen && promo != .Rook { return false }
+    let .Some(next) = layout.after(m) else { return false }
+    if !next.has_move() { return next.checked(next.turn) }
+    let def_side = pawn_owner.other()
+    for sq in 0..64 {
+        if next.cells[sq] == .Some(Piece { side: def_side, kind: .King }) {
+            if next.allows(sq, m.target) { return false }
+            break
+        }
+    }
+    true
+}
+
+priv fn kpk_progress_score(layout: Layout, pawn_owner: Side) -> i64 {
+    let .Some((_, p_sq, wk, bk, _)) = kpk_normalize(layout) else { return 0 }
+    let pr = (p_sq / 8).to_i64()
+    let pf = (p_sq % 8).to_i64()
+    let wkr = (wk / 8).to_i64()
+    let wkf = (wk % 8).to_i64()
+    let bkr = (bk / 8).to_i64()
+    let bkf = (bk % 8).to_i64()
+    let front_sq = (pr - 1).to_u64() * 8 + pf.to_u64()
+    let ahead_bonus: i64 = if wkr < pr { 200 } else { 0 }
+    let opp_bonus: i64 = if wkr == bkr + 2 && wkf == bkf { 45 } else { 0 }
+    (7 - pr) * 1000 + (7 - wkr) * 30 + (7 - bkr) * 12 + ahead_bonus + opp_bonus -
+        kpk_manhattan(wk, front_sq) * 20
+}
+
+priv fn kpk_search(table: KpkTable, layout: Layout, pawn_owner: Side, depth: u64,
+    alpha_in: i64, beta_in: i64) -> i64 {
+    let alpha = alpha_in
+    let beta = beta_in
+    let .Some(res) = kpk_probe_with(table, layout) else { return 0 }
+    if res.verdict == .Draw { return -100_000 }
+    if depth == 0 { return kpk_progress_score(layout, pawn_owner) }
+    let moves = layout.moves()
+    if moves.is_empty() {
+        return if layout.checked(layout.turn) { 50_000 + depth.to_i64() * 1000 } else { -100_000 }
+    }
+    if layout.turn == pawn_owner {
+        let best: i64 = -1_000_000
+        for m in moves {
+            let .Some(next) = layout.after(m) else { continue }
+            let sc = if m.promotion.is_some() {
+                if kpk_is_winning_promotion(layout, m, pawn_owner) {
+                    50_000 + depth.to_i64() * 1000
+                } else {
+                    -100_000
+                }
+            } else if kpk_probe_with(table, next) == .Some(KpkResult { verdict: .Win, pawn_owner }) {
+                kpk_search(table, next, pawn_owner, depth - 1, alpha, beta)
+            } else {
+                -100_000
+            }
+            if sc > best { best = sc }
+            if best > alpha { alpha = best }
+            if alpha >= beta { break }
+        }
+        best
+    } else {
+        let best: i64 = 1_000_000
+        for m in moves {
+            let .Some(next) = layout.after(m) else { continue }
+            let sc = kpk_search(table, next, pawn_owner, depth - 1, alpha, beta)
+            if sc < best { best = sc }
+            if best < beta { beta = best }
+            if alpha >= beta { break }
+        }
+        best
+    }
+}
+
+priv fn kpk_defender_score(layout: Layout, pawn_owner: Side) -> i64 {
+    let .Some((_, p_sq, wk, bk, stm)) = kpk_normalize(layout) else { return 0 }
+    let promo_sq = p_sq % 8
+    let bkr = (bk / 8).to_i64()
+    let bkf = (bk % 8).to_i64()
+    let wkr = (wk / 8).to_i64()
+    let wkf = (wk % 8).to_i64()
+    let pr = (p_sq / 8).to_i64()
+    let pf = (p_sq % 8).to_i64()
+    let in_front: i64 = if bkf == pf && bkr < pr { 30 } else { 0 }
+    let opp: i64 = if stm == 0 && bkr + 2 == wkr && bkf == wkf { 40 } else { 0 }
+    in_front + opp - kpk_manhattan(bk, promo_sq) * 12 - kpk_manhattan(bk, p_sq) * 6
+}
+
+fn kpk_best_move_with(table: KpkTable, layout: Layout) -> Option<Move> {
+    let .Some(res) = kpk_probe_with(table, layout) else { return .None }
+    let moves = layout.moves()
+    if moves.is_empty() { return .None }
+    let pawn_owner = res.pawn_owner
+
+    if layout.turn == pawn_owner {
+        // 1. Immediate checkmate or safe promotion (prefer Queen over Rook).
+        let rook_promo: Option<Move> = .None
+        for m in moves {
+            let .Some(next) = layout.after(m) else { continue }
+            if !next.has_move() && next.checked(next.turn) { return .Some(m) }
+            if kpk_is_winning_promotion(layout, m, pawn_owner) {
+                if m.promotion == .Some(.Queen) { return .Some(m) }
+                if rook_promo.is_none() { rook_promo = .Some(m) }
+            }
+        }
+        if rook_promo.is_some() { return rook_promo }
+
+        // 2. Winning moves in KPK bitbase (prefer irreversible winning pawn advances, else 3-ply search).
+        let best_move: Option<Move> = .None
+        let best_score: i64 = -1_000_000
+        for m in moves {
+            let .Some(next) = layout.after(m) else { continue }
+            if kpk_probe_with(table, next) != .Some(KpkResult { verdict: .Win, pawn_owner }) { continue }
+            let is_pawn = layout.cells[m.origin] is .Some(p) && p.kind == .Pawn
+            let sc = if is_pawn {
+                30_000 + kpk_progress_score(next, pawn_owner)
+            } else {
+                kpk_search(table, next, pawn_owner, 3, -1_000_000, 1_000_000)
+            }
+            if best_move.is_none() || sc > best_score {
+                best_score = sc
+                best_move = .Some(m)
+            }
+        }
+        if best_move.is_some() { return best_move }
+        return .Some(moves[0])
+    }
+
+    // Defender to move: capture the pawn immediately if legal, otherwise stay in Draw states.
+    let best_draw: Option<Move> = .None
+    let best_draw_sc: i64 = -1_000_000
+    let best_res: Option<Move> = .None
+    let best_res_sc: i64 = -1_000_000
+    for m in moves {
+        let .Some(next) = layout.after(m) else { continue }
+        let probe = kpk_probe_with(table, next)
+        if probe.is_none() {
+            // Captured the only pawn -> K vs K Draw.
+            return .Some(m)
+        }
+        let sc = kpk_defender_score(next, pawn_owner)
+        if probe == .Some(KpkResult { verdict: .Draw, pawn_owner }) {
+            if best_draw.is_none() || sc > best_draw_sc {
+                best_draw_sc = sc
+                best_draw = .Some(m)
+            }
+        } else if best_res.is_none() || sc > best_res_sc {
+            best_res_sc = sc
+            best_res = .Some(m)
+        }
+    }
+    if best_draw.is_some() { return best_draw }
+    best_res
+}
+
+// --- Endgame Geometry Lens ---
+
+struct OppositionInfo {
+    kind: str
+    attacker_king: Square
+    defender_king: Square
+    line_mask: u64
+}
+
+struct EndgameLens {
+    active: bool = false
+    square_of_pawn: u64 = 0
+    key_squares: u64 = 0
+    opposition: Option<OppositionInfo> = .None
+    cutoff_mask: u64 = 0
+    summary: str = ""
+}
+
+priv fn eg_file_mask(f: u64) -> u64 {
+    0x0101010101010101u64 << f
+}
+
+priv fn eg_rank_mask(r: u64) -> u64 {
+    0xFFu64 << (r * 8)
+}
+
+priv fn eg_side_title(side: Side) -> str {
+    if side == .White { "White" } else { "Black" }
+}
+
+priv fn eg_is_passed_pawn(fb: FastBoard, us: u64, sq: u64) -> bool {
+    let them = us ^ 1
+    let r = sq / 8
+    let f = sq % 8
+    let f_lo = if f == 0 { 0 } else { f - 1 }
+    let f_hi = if f == 7 { 7 } else { f + 1 }
+    let span: u64 = 0
+    let ahead_own: u64 = 0
+    for rr in 0..8 {
+        let ahead = if us == WHITE_IDX { rr < r } else { rr > r }
+        if !ahead { continue }
+        ahead_own |= 1u64 << (rr * 8 + f)
+        for ff in f_lo..=f_hi {
+            span |= 1u64 << (rr * 8 + ff)
+        }
+    }
+    let enemy_pawns = fb.pieces[BB_PAWN] & fb.colors[them]
+    let own_pawns = fb.pieces[BB_PAWN] & fb.colors[us]
+    (enemy_pawns & span) == 0 && (own_pawns & ahead_own) == 0
+}
+
+priv fn eg_best_passed_pawn(fb: FastBoard, layout: Layout) -> Option<(Side, u64)> {
+    let best_sq: u64 = 64
+    let best_side: Side = .White
+    let best_score: u64 = 0
+    for s in 0u64..2 {
+        let side: Side = if s == WHITE_IDX { .White } else { .Black }
+        let pawns = fb.pieces[BB_PAWN] & fb.colors[s]
+        while pawns != 0 {
+            let sq = pawns.trailing_zeros()
+            pawns &= pawns - 1
+            if !eg_is_passed_pawn(fb, s, sq) { continue }
+            let r = sq / 8
+            let adv = if s == WHITE_IDX { 7 - r } else { r }
+            let turn_bonus: u64 = if side == layout.turn { 1 } else { 0 }
+            let score = adv * 4 + turn_bonus
+            if best_sq >= 64 || score > best_score {
+                best_score = score
+                best_sq = sq
+                best_side = side
+            }
+        }
+    }
+    if best_sq >= 64 { .None } else { .Some((best_side, best_sq)) }
+}
+
+priv fn eg_square_of_pawn(layout: Layout, side: Side, psq: u64) -> u64 {
+    let pr = psq / 8
+    let pf = psq % 8
+    let d = if side == .White {
+        let free_dbl = pr == 6 && layout.cells[psq - 8].is_none() && layout.cells[psq - 16].is_none()
+        if free_dbl { 5 } else { pr }
+    } else {
+        let free_dbl = pr == 1 && layout.cells[psq + 8].is_none() && layout.cells[psq + 16].is_none()
+        if free_dbl { 5 } else { 7 - pr }
+    }
+    let s = if layout.turn == side { d } else { d + 1 }
+    let lim = std.num.min(s, 7)
+    let f_lo = if pf > lim { pf - lim } else { 0 }
+    let f_hi = std.num.min(pf + lim, 7)
+    let mask: u64 = 0
+    for r in 0u64..8 {
+        let in_r = if side == .White { r <= lim } else { 7 - r <= lim }
+        if !in_r { continue }
+        for f in f_lo..=f_hi {
+            mask |= 1u64 << (r * 8 + f)
+        }
+    }
+    mask
+}
+
+// Key squares in K+P endgames (excluding rook pawns where corner stalemate applies).
+priv fn eg_key_squares(side: Side, psq: u64) -> (u64, u64) {
+    let pr = psq / 8
+    let pf = psq % 8
+    if pf == 0 || pf == 7 { return (0, 0) }
+    let rel_rank = if side == .White { 8 - pr } else { pr + 1 }
+    let fwd: i64 = if side == .White { -1 } else { 1 }
+    let primary: u64 = 0
+    let all: u64 = 0
+    if rel_rank <= 4 {
+        let rr = (pr.to_i64() + 2 * fwd).to_u64()
+        for df in -1i64..=1 {
+            let sq = rr * 8 + (pf.to_i64() + df).to_u64()
+            primary |= 1u64 << sq
+        }
+        all = primary
+    } else if rel_rank == 5 {
+        let r1 = (pr.to_i64() + fwd).to_u64()
+        let r2 = (pr.to_i64() + 2 * fwd).to_u64()
+        for df in -1i64..=1 {
+            let s1 = r1 * 8 + (pf.to_i64() + df).to_u64()
+            let s2 = r2 * 8 + (pf.to_i64() + df).to_u64()
+            primary |= 1u64 << s1
+            all |= (1u64 << s1) | (1u64 << s2)
+        }
+    } else {
+        let rr = (pr.to_i64() + fwd).to_u64()
+        for df in -1i64..=1 {
+            let sq = rr * 8 + (pf.to_i64() + df).to_u64()
+            primary |= 1u64 << sq
+        }
+        all = primary
+    }
+    (all, primary)
+}
+
+priv fn eg_opposition(layout: Layout, fb: FastBoard) -> Option<OppositionInfo> {
+    let wk = fb.kings[WHITE_IDX].to_u64()
+    let bk = fb.kings[BLACK_IDX].to_u64()
+    if wk >= 64 || bk >= 64 { return .None }
+    if (between_bb(wk, bk) & fb.occ()) != 0 { return .None }
+    let dr = ((wk / 8).to_i64() - (bk / 8).to_i64()).abs()
+    let df = ((wk % 8).to_i64() - (bk % 8).to_i64()).abs()
+    let kind = if (dr == 2 && df == 0) || (dr == 0 && df == 2) {
+        "Direct"
+    } else if (dr == 0 && df >= 4 && df % 2 == 0) || (df == 0 && dr >= 4 && dr % 2 == 0) {
+        "Distant"
+    } else if dr == df && dr >= 2 && dr % 2 == 0 {
+        "Diagonal"
+    } else {
+        return .None
+    }
+    let holder = layout.turn.other()
+    let atk = Square(if holder == .White { wk } else { bk })
+    let def = Square(if holder == .White { bk } else { wk })
+    let line_mask = between_bb(wk, bk) | (1u64 << wk) | (1u64 << bk)
+    .Some(OppositionInfo { kind, attacker_king: atk, defender_king: def, line_mask })
+}
+
+priv fn eg_rank_ordinal(rank_num: u64) -> str {
+    match rank_num {
+        1 => "1st"
+        2 => "2nd"
+        3 => "3rd"
+        _ => "${rank_num}th"
+    }
+}
+
+priv fn eg_rook_cutoff(fb: FastBoard) -> (u64, Side, str) {
+    let mask: u64 = 0
+    let cut_enemy: Side = .Black
+    let line_label = ""
+    for s in 0u64..2 {
+        let side: Side = if s == WHITE_IDX { .White } else { .Black }
+        let enemy = s ^ 1
+        let enemy_side = side.other()
+        let ek = fb.kings[enemy].to_u64()
+        let ok = fb.kings[s].to_u64()
+        if ek >= 64 || ok >= 64 { continue }
+        let ekr = ek / 8
+        let ekf = ek % 8
+        let rooks = fb.pieces[BB_ROOK] & fb.colors[s]
+        while rooks != 0 {
+            let rsq = rooks.trailing_zeros()
+            rooks &= rooks - 1
+            let rr = rsq / 8
+            let rf = rsq % 8
+            // Skip if enemy king can capture an undefended rook.
+            if ((king_attacks_bb(ek) >> rsq) & 1) != 0 && ((king_attacks_bb(ok) >> rsq) & 1) == 0 {
+                continue
+            }
+            // 1. Cut off enemy king from our passed pawn by file.
+            let our_pawns = fb.pieces[BB_PAWN] & fb.colors[s]
+            let iter_p = our_pawns
+            while iter_p != 0 {
+                let psq = iter_p.trailing_zeros()
+                iter_p &= iter_p - 1
+                if !eg_is_passed_pawn(fb, s, psq) { continue }
+                let pf = psq % 8
+                if (pf < rf && rf < ekf) || (ekf < rf && rf < pf) {
+                    mask |= eg_file_mask(rf)
+                    if line_label.is_empty() {
+                        cut_enemy = enemy_side
+                        line_label = "${file_name(rsq)}-file"
+                    }
+                }
+            }
+            // 2. Defensive rank cut-off against an enemy passed pawn (e.g., Philidor 3rd rank).
+            let enemy_pawns = fb.pieces[BB_PAWN] & fb.colors[enemy]
+            let iter_ep = enemy_pawns
+            while iter_ep != 0 {
+                let psq = iter_ep.trailing_zeros()
+                iter_ep &= iter_ep - 1
+                if !eg_is_passed_pawn(fb, enemy, psq) { continue }
+                let epr = psq / 8
+                if (enemy == WHITE_IDX && ekr > rr && rr <= epr) ||
+                    (enemy == BLACK_IDX && ekr < rr && rr >= epr) {
+                    mask |= eg_rank_mask(rr)
+                    if line_label.is_empty() {
+                        cut_enemy = enemy_side
+                        line_label = "${eg_rank_ordinal(8 - rr)} rank"
+                    }
+                }
+            }
+            // 3. K+R box cut-off when no pawns exist.
+            if fb.pieces[BB_PAWN] == 0 && rr != ekr && rf != ekf {
+                let r_edge = std.num.min(ekr, 7 - ekr)
+                let f_edge = std.num.min(ekf, 7 - ekf)
+                let choose_rank = (rr < ekr && ekr < 4) || (rr > ekr && ekr >= 4)
+                let choose_file = (rf < ekf && ekf < 4) || (rf > ekf && ekf >= 4)
+                if choose_rank && (!choose_file || r_edge <= f_edge) {
+                    mask |= eg_rank_mask(rr)
+                    if line_label.is_empty() {
+                        cut_enemy = enemy_side
+                        line_label = "${eg_rank_ordinal(8 - rr)} rank"
+                    }
+                } else if choose_file {
+                    mask |= eg_file_mask(rf)
+                    if line_label.is_empty() {
+                        cut_enemy = enemy_side
+                        line_label = "${file_name(rsq)}-file"
+                    }
+                }
+            }
+        }
+    }
+    (mask, cut_enemy, line_label)
+}
+
+priv fn eg_format_squares(mask: u64) -> str {
+    let out = ""
+    let m = mask
+    let first = true
+    while m != 0 {
+        let sq = m.trailing_zeros()
+        m &= m - 1
+        if !first { out.push(", ") }
+        first = false
+        out.push(square_name(sq))
+    }
+    out
+}
+
+fn endgame_lens(layout: Layout) -> EndgameLens {
+    let fb = FastBoard.geometry(layout)
+    if fb.kings[WHITE_IDX] >= 64 || fb.kings[BLACK_IDX] >= 64 {
+        return EndgameLens {}
+    }
+    let non_king = (fb.occ() & (ALL_SQUARES ^ fb.pieces[BB_KING])).popcount()
+    if non_king > 8 {
+        return EndgameLens {}
+    }
+    let non_pawn = (fb.pieces[BB_KNIGHT] | fb.pieces[BB_BISHOP] | fb.pieces[BB_ROOK] | fb.pieces[BB_QUEEN])
+    let only_pawns = non_pawn == 0
+
+    let square_of_pawn: u64 = 0
+    let key_squares: u64 = 0
+    let primary_keys: u64 = 0
+    let passed = eg_best_passed_pawn(fb, layout)
+    if passed is .Some((p_side, p_sq)) {
+        square_of_pawn = eg_square_of_pawn(layout, p_side, p_sq)
+        if only_pawns {
+            let (all_k, prim_k) = eg_key_squares(p_side, p_sq)
+            key_squares = all_k
+            primary_keys = prim_k
+        }
+    }
+
+    let opposition = eg_opposition(layout, fb)
+    let (cutoff_mask, cut_enemy, cut_line) = eg_rook_cutoff(fb)
+
+    let summary = ""
+    if passed is .Some((p_side, p_sq)) {
+        let def_idx = if p_side == .White { BLACK_IDX } else { WHITE_IDX }
+        let atk_idx = def_idx ^ 1
+        let def_king = fb.kings[def_idx].to_u64()
+        let atk_king = fb.kings[atk_idx].to_u64()
+        let def_has_pieces = ((fb.colors[def_idx] & (ALL_SQUARES ^ fb.pieces[BB_KING])) != 0)
+        if !def_has_pieces && ((square_of_pawn >> def_king) & 1) == 0 {
+            summary = "${eg_side_title(p_side.other())}'s king is outside the square of the ${square_name(p_sq)} pawn."
+        } else if key_squares != 0 {
+            if ((key_squares >> atk_king) & 1) != 0 {
+                summary = "${eg_side_title(p_side)}'s king controls a key square on ${square_name(atk_king)}."
+            } else {
+                let list = eg_format_squares(if primary_keys != 0 { primary_keys } else { key_squares })
+                summary = "${eg_side_title(p_side)}'s king can reach the key squares on ${list}."
+            }
+        }
+    }
+    if summary.is_empty() {
+        if opposition is .Some(opp) {
+            let holder = layout.turn.other()
+            let k_lower = match opp.kind {
+                "Direct" => "direct"
+                "Distant" => "distant"
+                _ => "diagonal"
+            }
+            summary = "${eg_side_title(holder)} holds ${k_lower} opposition."
+        } else if cutoff_mask != 0 && !cut_line.is_empty() {
+            summary = "Rook cuts off ${eg_side_title(cut_enemy)}'s king along the ${cut_line}."
+        } else if passed is .Some((p_side, p_sq)) && square_of_pawn != 0 {
+            summary = "${eg_side_title(p_side.other())}'s king is inside the square of the ${square_name(p_sq)} pawn."
+        }
+    }
+
+    EndgameLens {
+        active: true,
+        square_of_pawn,
+        key_squares,
+        opposition,
+        cutoff_mask,
+        summary
+    }
+}
+
+priv fn eg_king_sq(layout: Layout, side: Side) -> u64 {
+    for sq in 0..64 {
+        if layout.cells[sq] == .Some(Piece { side, kind: .King }) { return sq }
+    }
+    64
+}
+
+fn endgame_invariant_note(before: Layout, played: Move, best: Move) -> str {
+    if played == best { return "" }
+    let lens_b = endgame_lens(before)
+    if !lens_b.active { return "" }
+    let .Some(after_p) = before.after(played) else { return "" }
+    let .Some(after_b) = before.after(best) else { return "" }
+    let lens_p = endgame_lens(after_p)
+    let lens_g = endgame_lens(after_b)
+    let mover = before.turn
+
+    // 1. Exact KPK verdict regression check.
+    if kpk_probe(before) is .Some(kpk_b) {
+        let table = KpkTable.build()
+        let res_p = kpk_probe_with(table, after_p)
+        let res_g = kpk_probe_with(table, after_b)
+        if mover == kpk_b.pawn_owner {
+            let best_won = res_g == .Some(KpkResult { verdict: .Win, pawn_owner: kpk_b.pawn_owner }) ||
+                kpk_is_winning_promotion(before, best, kpk_b.pawn_owner)
+            let played_lost = res_p == .Some(KpkResult { verdict: .Draw, pawn_owner: kpk_b.pawn_owner })
+            if best_won && played_lost {
+                let mover_piece = before.cells[played.origin]
+                let best_piece = before.cells[best.origin]
+                if mover_piece is .Some(mp) && mp.kind == .Pawn && best_piece is .Some(bp) && bp.kind == .King {
+                    return "Advancing the pawn too early gives up the win; lead with your king."
+                }
+                if lens_b.key_squares != 0 && ((lens_b.key_squares >> best.target) & 1) != 0 &&
+                    ((lens_b.key_squares >> played.target) & 1) == 0 {
+                    return "Stepping away from the key squares lets the defending king hold a draw."
+                }
+                if lens_g.opposition is .Some(_) && lens_p.opposition.is_none() {
+                    return "That surrenders the opposition and turns a winning endgame into a draw."
+                }
+                return "That turns a winning king-and-pawn endgame into a draw."
+            }
+        } else {
+            let best_drew = res_g.is_none() || res_g == .Some(KpkResult { verdict: .Draw, pawn_owner: kpk_b.pawn_owner })
+            let played_lost = res_p == .Some(KpkResult { verdict: .Win, pawn_owner: kpk_b.pawn_owner })
+            if best_drew && played_lost {
+                let dk_p = eg_king_sq(after_p, mover)
+                let dk_g = eg_king_sq(after_b, mover)
+                if lens_p.square_of_pawn != 0 && dk_p < 64 && dk_g < 64 &&
+                    ((lens_p.square_of_pawn >> dk_p) & 1) == 0 && ((lens_g.square_of_pawn >> dk_g) & 1) != 0 {
+                    return "Stepping outside the pawn's square lets it promote unstopped."
+                }
+                if lens_g.opposition is .Some(_) && lens_p.opposition.is_none() {
+                    return "Giving up the opposition lets the enemy king break through."
+                }
+                return "That lets the passed pawn break through to win."
+            }
+        }
+    }
+
+    // 2. General endgame geometric invariants.
+    let opp_side = mover.other()
+    let mk_p = eg_king_sq(after_p, mover)
+    let mk_g = eg_king_sq(after_b, mover)
+    if lens_p.square_of_pawn != 0 && lens_g.square_of_pawn != 0 && mk_p < 64 && mk_g < 64 {
+        let mover_has_no_passed = before.cells[played.origin] is .Some(p) && p.side == mover && p.kind == .King
+        if mover_has_no_passed && ((lens_p.square_of_pawn >> mk_p) & 1) == 0 && ((lens_g.square_of_pawn >> mk_g) & 1) != 0 {
+            return "Stepping outside the pawn's square allows it to promote."
+        }
+    }
+    if lens_b.key_squares != 0 && before.cells[best.origin] is .Some(bp) && bp.kind == .King {
+        if ((lens_b.key_squares >> best.target) & 1) != 0 && ((lens_b.key_squares >> played.target) & 1) == 0 {
+            return "Your king needed to seize the key squares ahead of the pawn."
+        }
+    }
+    if lens_g.opposition is .Some(_) && lens_p.opposition.is_none() &&
+        before.cells[best.origin] is .Some(bp2) && bp2.kind == .King {
+        return "That gives up the opposition; claiming opposition keeps control."
+    }
+    if (lens_b.cutoff_mask != 0 || lens_g.cutoff_mask != 0) && lens_p.cutoff_mask == 0 {
+        let ek = eg_king_sq(before, opp_side)
+        if ek < 64 {
+            return "Moving off the cut-off line frees the enemy king."
+        }
+    }
+    ""
+}

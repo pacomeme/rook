@@ -371,6 +371,26 @@ test('review retains the tail of each line and returns to the original checkmate
   assert.equal(study.active, false);
 });
 
+test('opening practice from review preserves the original game and always seats the player to move', async t => {
+  const { game, study } = await tab(t);
+  assert.ok(game.importPgn(mate));
+  const original = game.record();
+  const originalPlan = game.openingPlan();
+  assert.ok(study.seek(1));
+  const before = game.record();
+  assert.equal(study.enterOpening(999, false), false);
+  assert.equal(game.record(), before);
+  for (const plan of game.openingPlans()) {
+    assert.ok(study.enterOpening(plan.index, true), plan.family);
+    assert.ok(study.practice);
+    assert.equal(game.state().human, game.state().turn);
+    assert.equal(game.openingPlan().family, plan.family);
+  }
+  assert.ok(study.leave());
+  assert.equal(game.record(), original);
+  assert.deepEqual(game.openingPlan(), originalPlan);
+});
+
 test('practice as Black can be reviewed and discarded without changing the saved game', async t => {
   storage(t);
   const { game, history, study } = await tab(t);
@@ -526,4 +546,33 @@ test('review returns comparative reasoning for a positional move', async t => {
   const moment = game.reviewData().moments.find(m => m.ply === 10);
   assert.match(moment?.detail, /^g4 weakens king shelter; Nc3 keeps more pawns/);
   assert.doesNotMatch(moment.nudge, /\b(?:c3|Nc3)\b/);
+});
+
+test('enterPgn preserves live game on leave and harvested drills capture Move-Before-Blunder setup', async t => {
+  storage(t);
+  const { game, study } = await tab(t);
+  const drills = createDrills(game);
+
+  // Start a live game, then enter a Master Story via enterPgn and leave -> original live game survives.
+  assert.ok(game.importPgn('1. d4 d5 2. c4 *'));
+  const liveRecord = game.record();
+  const opera = game.storyStudy(0);
+  assert.ok(opera && opera.keyPlies.length >= 1);
+  assert.ok(study.enterPgn(opera.pgn, opera.keyPlies[0]));
+  assert.equal(game.state().moves.length, opera.keyPlies[0]);
+  assert.ok(study.leave());
+  assert.equal(game.record(), liveRecord);
+
+  // Harvest from Fool's Mate -> White's ply-2 blunder captures ply-1 setupFen & setupMove (1... e5).
+  assert.ok(game.importPgn(mate));
+  const rec = game.record();
+  const moves = game.state().moves;
+  assert.ok(game.reviewStart());
+  let steps = 0;
+  while (game.reviewStep(1, 8000) === 1 && steps < 20) steps++;
+  const added = drills.harvest(rec, moves, game.reviewData().moments, 'white', 20000);
+  assert.ok(added >= 1);
+  const harvested = drills.entries()[0];
+  assert.ok(harvested.setupFen.length > 10);
+  assert.deepEqual(harvested.setupMove, { from: 12, to: 28, promotion: null });
 });

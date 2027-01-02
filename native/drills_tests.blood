@@ -200,3 +200,69 @@ test "finished computer game review harvests human blunders automatically into n
     assert board.drills[0].side() == .White
     assert board.drills[0].played_san() == "g4"
 }
+
+test "woodpecker cycle, accuracy streak, and similar motif puzzles practice cleanly" {
+    let board = bot_board(true)
+    let none = ui.ImageId.none()
+    board.images.pieces = Vec.filled(36, (none, none))
+    board.clock_sec = 50_000
+    let cmds = ui.Cmds.new<Msg>()
+
+    // Seed one drill for Woodpecker cycle.
+    let .Some(pos) = Position.from_fen("6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1") else { assert false; return }
+    let adv = Advice {
+        ply: 0, title: "Back-rank mate", detail: "Rd8# delivers mate.",
+        suggestion: Move { origin: Square(59), target: Square(3) }, kind: .MissedChance,
+        nudge: "Deliver mate on the back rank.", line: [Move { origin: Square(59), target: Square(3) }],
+    }
+    let .Some(drill) = drill_from_moment(pos, Move { origin: Square(53), target: Square(45) }, adv, 49_000) else {
+        assert false
+        return
+    }
+    assert upsert_drill(mut board.drills, move drill, 49_000)
+
+    board.update(.Tool { tool: .Woodpecker }, mut cmds, 0)
+    assert board.woodpecker.is_some() && board.drill_session.is_some()
+    board.clock_sec = 50_004
+    let grid = Grid.fit(576.0, 576.0, 1.0)
+    for sq in [59u64, 3] {
+        board.update(.Input { action: .Down, point: grid.center(sq), grid }, mut cmds, 0)
+        board.update(.Input { action: .Up, point: grid.center(sq), grid }, mut cmds, 0)
+    }
+    assert board.retry_feedback is .Some(rf) && rf.accepted
+    if board.woodpecker is .Some(wp) {
+        assert wp.cycle == 2 && wp.target_sec() >= 1
+    } else { assert false }
+    board.update(.Tool { tool: .Return }, mut cmds, 0)
+    assert board.woodpecker.is_none()
+
+    // Accuracy streak solves offline puzzle without mutating personal notebook.
+    let saved_count = board.drills.len()
+    board.update(.Tool { tool: .AccuracyStreak }, mut cmds, 0)
+    assert board.streak_active && board.drill_session.is_some() && board.ephemeral_drills.len() == 1
+    // Move-Before-Blunder: offline puzzle's setup move is replayed onto the board as last move.
+    assert board.game.position.last.is_some()
+    let .Some(rm) = board.retry_moment.clone() else { assert false; return }
+    assert rm.ply == board.game.position.ply
+    let s_grid = Grid.fit(576.0, 576.0, 1.0)
+    s_grid.flipped = board.flipped()
+    for sq in [rm.suggestion.origin, rm.suggestion.target] {
+        board.update(.Input { action: .Down, point: s_grid.center(sq), grid: s_grid }, mut cmds, 0)
+        board.update(.Input { action: .Up, point: s_grid.center(sq), grid: s_grid }, mut cmds, 0)
+    }
+    if board.game.panel is .Promotion { .. } {
+        board.update(.Choose { command: .Promote { kind: rm.suggestion.promotion ?? .Queen } }, mut cmds, 0)
+    }
+    assert board.streak_solved == 1
+    assert board.drills.len() == saved_count
+    board.update(.Tool { tool: .NextDrill }, mut cmds, 0)
+    assert board.streak_active && board.drill_session.is_some()
+    board.update(.Tool { tool: .Return }, mut cmds, 0)
+    assert !board.streak_active && board.ephemeral_drills.is_empty()
+
+    // Similar motif puzzles load a 3-puzzle ephemeral session.
+    board.practice_similar_puzzles("Fork")
+    assert board.drill_session is .Some(ds) && ds.queue.len() == 3
+    board.update(.Tool { tool: .Return }, mut cmds, 0)
+    assert board.drills.len() == saved_count
+}

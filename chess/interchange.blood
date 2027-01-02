@@ -1,8 +1,70 @@
 namespace rook
 
-// FEN and the main line of PGN are bounded before any parsing or replay.
+// FEN and PGN interchange are bounded before any parsing or replay.
 priv const INTERCHANGE_MAX: u64 = 262144
 priv const INTERCHANGE_PLIES: u64 = 4096
+priv const PGN_STUDY_MAX_DEPTH: u64 = 32
+priv const PGN_STUDY_MAX_NODES: u64 = 2048
+priv const PGN_COLLECTION_MAX_BYTES: u64 = 1048576
+
+@derive(Copy, Eq)
+enum PgnColor { Green, Red, Yellow, Blue }
+
+@derive(Copy, Eq)
+struct PgnArrow {
+    origin: Square
+    target: Square
+    color: PgnColor
+}
+
+@derive(Copy, Eq)
+struct PgnSquareMark {
+    square: Square
+    color: PgnColor
+}
+
+struct PgnAnnotation {
+    comment: str = ""
+    arrows: Vec<PgnArrow> = []
+    squares: Vec<PgnSquareMark> = []
+    hint: str = ""
+    wrong: str = ""
+}
+
+struct PgnNode {
+    ply: u64
+    mov: Move
+    san: str
+    annotation: PgnAnnotation
+    parent: Option<u64> = .None
+    next: Option<u64> = .None
+    variations: Vec<Vec<u64>> = []
+}
+
+struct PgnStudy {
+    event: str = ""
+    white: str = ""
+    black: str = ""
+    date: str = ""
+    eco: str = ""
+    opening: str = ""
+    result: str = "*"
+    root_fen: str = ""
+    root_annotation: PgnAnnotation
+    nodes: Vec<PgnNode>
+    main_line: Vec<u64>
+}
+
+fn PgnAnnotation.is_empty(ann: PgnAnnotation) -> bool {
+    ann.comment.is_empty() && ann.arrows.is_empty() && ann.squares.is_empty() &&
+        ann.hint.is_empty() && ann.wrong.is_empty()
+}
+
+priv fn shredder_file(file: u8, upper: bool) -> str {
+    let i = file.to_u64()
+    if i >= 8 { return "" }
+    if upper { "ABCDEFGH"[i..i + 1] } else { "abcdefgh"[i..i + 1] }
+}
 
 priv fn fen_piece(c: u8) -> Option<Piece> {
     let side: Side = if c >= 65 && c <= 90 { .White } else { .Black }
@@ -63,6 +125,8 @@ fn Position.from_fen(text: str) -> Option<Position> {
     let kings: [u64; 2] = [0; 2]
     let counts: [u64; 2] = [0; 2]
     let pawns: [u64; 2] = [0; 2]
+    let wk: u64 = 64
+    let bk: u64 = 64
     for r in 0..8 {
         let rank = ranks[r]
         let file: u64 = 0
@@ -80,7 +144,10 @@ fn Position.from_fen(text: str) -> Option<Position> {
                 if file >= 8 { return .None }
                 let side: u64 = if piece.side == .White { 0 } else { 1 }
                 counts[side] += 1
-                if piece.kind == .King { kings[side] += 1 }
+                if piece.kind == .King {
+                    kings[side] += 1
+                    if piece.side == .White { wk = r * 8 + file } else { bk = r * 8 + file }
+                }
                 if piece.kind == .Pawn {
                     if r == 0 || r == 7 { return .None }
                     pawns[side] += 1
@@ -105,16 +172,32 @@ fn Position.from_fen(text: str) -> Option<Position> {
     if rights != "-" {
         if rights.is_empty() || rights.len() > 4 { return .None }
         for i in 0..rights.len() {
-            let (index, king, rook, side): (u64, u64, u64, Side) = match rights.byte(i) {
-                75 => (3, 60, 63, .White)
-                81 => (2, 60, 56, .White)
-                107 => (1, 4, 7, .Black)
-                113 => (0, 4, 0, .Black)
-                _ => return .None
+            let c = rights.byte(i)
+            let (index, king_sq, rook_sq, rook_file, side): (u64, u64, u64, u64, Side) = match c {
+                75 => (3, 60, 63, 7, .White)
+                81 => (2, 60, 56, 0, .White)
+                107 => (1, 4, 7, 7, .Black)
+                113 => (0, 4, 0, 0, .Black)
+                _ => {
+                    if c >= 65 && c <= 72 {
+                        let rf = (c - 65).to_u64()
+                        if wk / 8 != 7 || wk % 8 == rf { return .None }
+                        let idx: u64 = if rf > wk % 8 { 3 } else { 2 }
+                        (idx, wk, 56 + rf, rf, .White)
+                    } else if c >= 97 && c <= 104 {
+                        let rf = (c - 97).to_u64()
+                        if bk / 8 != 0 || bk % 8 == rf { return .None }
+                        let idx: u64 = if rf > bk % 8 { 1 } else { 0 }
+                        (idx, bk, rf, rf, .Black)
+                    } else {
+                        return .None
+                    }
+                }
             }
-            if layout.rights[index] || layout.cells[king] != .Some(Piece { side, kind: .King }) ||
-                layout.cells[rook] != .Some(Piece { side, kind: .Rook }) { return .None }
+            if layout.rights[index] || layout.cells[king_sq] != .Some(Piece { side, kind: .King }) ||
+                layout.cells[rook_sq] != .Some(Piece { side, kind: .Rook }) { return .None }
             layout.rights[index] = true
+            layout.castle_rooks[index] = rook_file.to_u8()
         }
     }
     if fields[3] != "-" {
@@ -155,11 +238,25 @@ fn Position.fen(p: Position) -> str {
         if empty > 0 { s.push("$empty") }
     }
     s.push(if p.layout.turn == .White { " w " } else { " b " })
+    let wk_std = p.layout.cells[60] == .Some(Piece { side: .White, kind: .King })
+    let bk_std = p.layout.cells[4] == .Some(Piece { side: .Black, kind: .King })
+    let white_has = p.layout.rights[2] || p.layout.rights[3]
+    let black_has = p.layout.rights[0] || p.layout.rights[1]
+    let std_white = !white_has || (wk_std && p.layout.castle_rooks[2] == 0u8 && p.layout.castle_rooks[3] == 7u8)
+    let std_black = !black_has || (bk_std && p.layout.castle_rooks[0] == 0u8 && p.layout.castle_rooks[1] == 7u8)
+    let use_shredder = !(std_white && std_black)
     let rights = ""
-    if p.layout.rights[3] { rights.push("K") }
-    if p.layout.rights[2] { rights.push("Q") }
-    if p.layout.rights[1] { rights.push("k") }
-    if p.layout.rights[0] { rights.push("q") }
+    if use_shredder {
+        if p.layout.rights[3] { rights.push(shredder_file(p.layout.castle_rooks[3], true)) }
+        if p.layout.rights[2] { rights.push(shredder_file(p.layout.castle_rooks[2], true)) }
+        if p.layout.rights[1] { rights.push(shredder_file(p.layout.castle_rooks[1], false)) }
+        if p.layout.rights[0] { rights.push(shredder_file(p.layout.castle_rooks[0], false)) }
+    } else {
+        if p.layout.rights[3] { rights.push("K") }
+        if p.layout.rights[2] { rights.push("Q") }
+        if p.layout.rights[1] { rights.push("k") }
+        if p.layout.rights[0] { rights.push("q") }
+    }
     s.push(if rights.is_empty() { "-" } else { rights })
     s.push(" ")
     if p.layout.ep is .Some(ep) { s.push("${file_name(ep)}${8 - ep / 8}") }
@@ -208,6 +305,20 @@ fn Position.pgn(p: Position) -> str {
 
 priv fn pgn_space(c: u8) -> bool { c == 32 || c == 9 || c == 10 || c == 13 }
 
+priv fn san_for_move(layout: Layout, m: Move, piece: Piece) -> str {
+    let is_kxr = piece.kind == .King &&
+        layout.cells[m.target] == .Some(Piece { side: piece.side, kind: .Rook })
+    let candidate = if is_kxr {
+        if m.target > m.origin { "O-O" } else { "O-O-O" }
+    } else {
+        layout.algebraic(m, piece)
+    }
+    if layout.after(m) is .Some(next) && next.checked(next.turn) {
+        candidate.push(if next.has_move() { "+" } else { "#" })
+    }
+    candidate
+}
+
 // Only format moves to the written square. Castling has no square in SAN;
 // the full comparison still verifies disambiguation, promotion and check.
 priv fn Layout.parse_san(layout: Layout, san: str, mut moves: Vec<Move>) -> Option<Move> {
@@ -221,13 +332,13 @@ priv fn Layout.parse_san(layout: Layout, san: str, mut moves: Vec<Move>) -> Opti
     layout.collect_moves(.All, mut moves)
     let chosen: Option<Move> = .None
     for m in moves {
-        if !castle && (97 + m.target % 8 != file || 56 - m.target / 8 != rank) { continue }
         let .Some(piece) = layout.cells[m.origin] else { return .None }
-        if castle && piece.kind != .King { continue }
-        let candidate = layout.algebraic(m, piece)
-        if !san.starts_with(candidate) { continue }
-        let .Some(next) = layout.after(m) else { return .None }
-        if next.checked(next.turn) { candidate.push(if next.has_move() { "+" } else { "#" }) }
+        let is_castle = piece.kind == .King &&
+            ((m.origin.to_i64() - m.target.to_i64()).abs() == 2 ||
+             layout.cells[m.target] == .Some(Piece { side: piece.side, kind: .Rook }))
+        if castle != is_castle { continue }
+        if !castle && (97 + m.target % 8 != file || 56 - m.target / 8 != rank) { continue }
+        let candidate = san_for_move(layout, m, piece)
         if candidate == san {
             if chosen.is_some() { return .None }
             chosen = .Some(m)
@@ -236,14 +347,23 @@ priv fn Layout.parse_san(layout: Layout, san: str, mut moves: Vec<Move>) -> Opti
     chosen
 }
 
-// Tags and movetext share one scanner; variations are skipped without recursion.
-fn Position.from_pgn(text: str) -> Option<Position> {
-    if text.len() > INTERCHANGE_MAX { return .None }
+priv struct PgnHeaders {
+    event: str = ""
+    white: str = ""
+    black: str = ""
+    date: str = ""
+    eco: str = ""
+    opening: str = ""
+    fen: Option<str> = .None
+    setup: Option<str> = .None
+    result: Option<str> = .None
+    time_forfeit: bool = false
+    next_at: u64 = 0
+}
+
+priv fn parse_pgn_headers(text: str) -> Option<PgnHeaders> {
+    let h = PgnHeaders {}
     let at: u64 = 0
-    let fen: Option<str> = .None
-    let setup: Option<str> = .None
-    let tag_result: Option<str> = .None
-    let time_forfeit = false
     for _ in 0..text.len() {
         if at >= text.len() || !pgn_space(text.byte(at)) { break }
         at += 1
@@ -289,30 +409,72 @@ fn Position.from_pgn(text: str) -> Option<Position> {
         if at >= text.len() || text.byte(at) != 93 { return .None }
         at += 1
         if name == "FEN" {
-            if fen.is_some() { return .None }
-            fen = .Some(value.clone())
+            if h.fen.is_some() { return .None }
+            h.fen = .Some(value.clone())
         } else if name == "SetUp" {
-            if setup.is_some() { return .None }
-            setup = .Some(value.clone())
+            if h.setup.is_some() { return .None }
+            h.setup = .Some(value.clone())
         } else if name == "Result" {
-            if tag_result.is_some() { return .None }
-            tag_result = .Some(value.clone())
+            if h.result.is_some() { return .None }
+            h.result = .Some(value.clone())
         } else if name == "Termination" {
-            time_forfeit = value == "time forfeit"
+            h.time_forfeit = value == "time forfeit"
+        } else if name == "Event" {
+            h.event = value.clone()
+        } else if name == "White" {
+            h.white = value.clone()
+        } else if name == "Black" {
+            h.black = value.clone()
+        } else if name == "Date" {
+            h.date = value.clone()
+        } else if name == "ECO" {
+            h.eco = value.clone()
+        } else if name == "Opening" {
+            h.opening = value.clone()
         }
         for _ in 0..text.len() {
             if at >= text.len() || !pgn_space(text.byte(at)) { break }
             at += 1
         }
     }
-    if setup is .Some(value) {
+    if h.setup is .Some(value) {
         if value != "0" && value != "1" { return .None }
-        if (value == "1") != fen.is_some() { return .None }
-    } else if fen.is_some() { return .None }
-    let p = if fen is .Some(value) {
+        if (value == "1") != h.fen.is_some() { return .None }
+    } else if h.fen.is_some() { return .None }
+    h.next_at = at
+    .Some(h)
+}
+
+priv fn parse_move_prefix(token: str, fullmove: u64, turn: Side) -> Option<u64> {
+    let pos: u64 = 0
+    for _ in 0..token.len() {
+        if pos >= token.len() || token.byte(pos) < 48 || token.byte(pos) > 57 { break }
+        pos += 1
+    }
+    if pos > 0 && pos < token.len() && token.byte(pos) == 46 {
+        let .Some(number) = fen_number(token[0..pos], 20) else { return .None }
+        let dots_start = pos
+        for _ in 0..3 {
+            if pos >= token.len() || token.byte(pos) != 46 { break }
+            pos += 1
+        }
+        if number != fullmove || pos - dots_start != (if turn == .White { 1 } else { 3 }) {
+            return .None
+        }
+        return .Some(pos)
+    }
+    .Some(0)
+}
+
+// Tags and movetext share one scanner; variations are skipped without recursion.
+fn Position.from_pgn(text: str) -> Option<Position> {
+    if text.len() > INTERCHANGE_MAX { return .None }
+    let .Some(headers) = parse_pgn_headers(text) else { return .None }
+    let p = if headers.fen is .Some(value) {
         let .Some(start) = Position.from_fen(value) else { return .None }
         start
     } else { Position.opening() }
+    let at = headers.next_at
     let depth: u64 = 0
     let result: Option<str> = .None
     let moves = Vec.with_capacity<Move>(48)
@@ -356,23 +518,8 @@ fn Position.from_pgn(text: str) -> Option<Position> {
                 result = .Some(token.clone())
                 continue
             }
-            let pos: u64 = 0
-            for _ in 0..token.len() {
-                if pos >= token.len() || token.byte(pos) < 48 || token.byte(pos) > 57 { break }
-                pos += 1
-            }
-            if pos > 0 && pos < token.len() && token.byte(pos) == 46 {
-                let .Some(number) = fen_number(token[0..pos], 20) else { return .None }
-                let dots_start = pos
-                for _ in 0..3 {
-                    if pos >= token.len() || token.byte(pos) != 46 { break }
-                    pos += 1
-                }
-                if number != p.fullmove || pos - dots_start != (if p.layout.turn == .White { 1 } else { 3 }) {
-                    return .None
-                }
-                if pos == token.len() { continue }
-            } else { pos = 0 }
+            let .Some(pos) = parse_move_prefix(token, p.fullmove, p.layout.turn) else { return .None }
+            if pos == token.len() { continue }
             let end = token.len()
             for _ in 0..token.len() {
                 if end <= pos || (token.byte(end - 1) != 33 && token.byte(end - 1) != 63) { break }
@@ -386,7 +533,7 @@ fn Position.from_pgn(text: str) -> Option<Position> {
     }
     if depth != 0 { return .None }
     let .Some(end) = result else { return .None }
-    if tag_result is .Some(tag) && tag != end { return .None }
+    if headers.result is .Some(tag) && tag != end { return .None }
     let actual = position_result(p)
     if actual != "*" && actual != end { return .None }
     if actual == "*" && end != "*" {
@@ -394,9 +541,532 @@ fn Position.from_pgn(text: str) -> Option<Position> {
             p.outcome = .Drawn { reason: .Declared }
         } else {
             let side: Side = if end == "1-0" { .White } else { .Black }
-            let reason: Win = if time_forfeit && !p.layout.cannot_mate(side) { .Time } else { .Declared }
+            let reason: Win = if headers.time_forfeit && !p.layout.cannot_mate(side) { .Time } else { .Declared }
             p.outcome = .Won { side, reason }
         }
     }
     .Some(p)
+}
+
+priv fn parse_mark_color(c: u8) -> Option<PgnColor> {
+    match c {
+        71 | 103 => .Some(.Green)
+        82 | 114 => .Some(.Red)
+        89 | 121 => .Some(.Yellow)
+        66 | 98 => .Some(.Blue)
+        _ => .None
+    }
+}
+
+priv fn mark_color_char(c: PgnColor) -> str {
+    match c {
+        .Green => "G"
+        .Red => "R"
+        .Yellow => "Y"
+        .Blue => "B"
+    }
+}
+
+priv fn parse_square_bytes(f: u8, r: u8) -> Option<Square> {
+    if f < 97 || f > 104 || r < 49 || r > 56 { return .None }
+    Square.check((56 - r.to_u64()) * 8 + (f.to_u64() - 97))
+}
+
+priv fn square_str(sq: Square) -> str {
+    let i: u64 = sq
+    "${file_name(i)}${8 - i / 8}"
+}
+
+priv fn push_trimmed_space(mut s: str, chunk: str) {
+    let k: u64 = 0
+    while k < chunk.len() {
+        while k < chunk.len() && pgn_space(chunk.byte(k)) { k += 1 }
+        if k >= chunk.len() { break }
+        let start = k
+        while k < chunk.len() && !pgn_space(chunk.byte(k)) { k += 1 }
+        if !s.is_empty() { s.push(" ") }
+        s.push(chunk[start..k])
+    }
+}
+
+priv fn append_text(mut dst: str, addition: str) {
+    if addition.is_empty() { return }
+    if dst.is_empty() { dst.push(addition) } else {
+        dst.push(" ")
+        dst.push(addition)
+    }
+}
+
+priv fn merge_annotation(mut dst: PgnAnnotation, src: PgnAnnotation) {
+    append_text(mut dst.comment, src.comment)
+    for a in src.arrows {
+        if dst.arrows.len() < 32 { dst.arrows.push(a) }
+    }
+    for m in src.squares {
+        if dst.squares.len() < 32 { dst.squares.push(m) }
+    }
+    append_text(mut dst.hint, src.hint)
+    append_text(mut dst.wrong, src.wrong)
+}
+
+fn parse_pgn_annotation(raw: str) -> PgnAnnotation {
+    let ann = PgnAnnotation {}
+    let prose = ""
+    let at: u64 = 0
+    let text_start: u64 = 0
+    while at < raw.len() {
+        if at + 1 < raw.len() && raw.byte(at) == 91 && raw.byte(at + 1) == 37 {
+            let close = at + 2
+            while close < raw.len() && raw.byte(close) != 93 { close += 1 }
+            if close >= raw.len() { break }
+            push_trimmed_space(mut prose, raw[text_start..at])
+            let inner = std.text.trim_view(raw[at + 2..close]).to_owned()
+            if inner.starts_with("cal ") || inner.starts_with("cal\t") {
+                let rest = inner[4..inner.len()].clone()
+                for item in rest.split(",") {
+                    let tok = std.text.trim_view(item).to_owned()
+                    if tok.len() != 5 || ann.arrows.len() >= 32 { continue }
+                    let .Some(color) = parse_mark_color(tok.byte(0)) else { continue }
+                    let .Some(origin) = parse_square_bytes(tok.byte(1), tok.byte(2)) else { continue }
+                    let .Some(target) = parse_square_bytes(tok.byte(3), tok.byte(4)) else { continue }
+                    ann.arrows.push(PgnArrow { origin, target, color })
+                }
+            } else if inner.starts_with("csl ") || inner.starts_with("csl\t") {
+                let rest = inner[4..inner.len()].clone()
+                for item in rest.split(",") {
+                    let tok = std.text.trim_view(item).to_owned()
+                    if tok.len() != 3 || ann.squares.len() >= 32 { continue }
+                    let .Some(color) = parse_mark_color(tok.byte(0)) else { continue }
+                    let .Some(sq) = parse_square_bytes(tok.byte(1), tok.byte(2)) else { continue }
+                    ann.squares.push(PgnSquareMark { square: sq, color })
+                }
+            } else if inner.starts_with("hint ") || inner.starts_with("hint\t") {
+                let h = std.text.trim_view(inner[5..inner.len()]).to_owned()
+                append_text(mut ann.hint, h)
+            } else if inner.starts_with("wrong ") || inner.starts_with("wrong\t") {
+                let w = std.text.trim_view(inner[6..inner.len()]).to_owned()
+                append_text(mut ann.wrong, w)
+            }
+            at = close + 1
+            text_start = at
+            continue
+        }
+        at += 1
+    }
+    push_trimmed_space(mut prose, raw[text_start..raw.len()])
+    ann.comment = prose
+    ann
+}
+
+priv struct PgnFrame {
+    layout: Layout
+    prev_layout: Layout
+    fullmove: u64
+    prev_fullmove: u64
+    ply: u64
+    last_node: Option<u64> = .None
+    prev_parent: Option<u64> = .None
+    anchor_node: Option<u64> = .None
+    var_nodes: Vec<u64> = []
+    pending_comment: PgnAnnotation = PgnAnnotation {}
+}
+
+fn parse_pgn_study(text: str) -> Option<PgnStudy> {
+    if text.len() > INTERCHANGE_MAX { return .None }
+    let .Some(headers) = parse_pgn_headers(text) else { return .None }
+    let start_pos = if headers.fen is .Some(value) {
+        let .Some(start) = Position.from_fen(value) else { return .None }
+        start
+    } else { Position.opening() }
+    let main_pos = start_pos.clone()
+    let study = PgnStudy {
+        event: headers.event,
+        white: headers.white,
+        black: headers.black,
+        date: headers.date,
+        eco: headers.eco,
+        opening: headers.opening,
+        result: "*",
+        root_fen: start_pos.fen(),
+        root_annotation: PgnAnnotation {},
+        nodes: Vec.with_capacity<PgnNode>(64),
+        main_line: Vec.with_capacity<u64>(64)
+    }
+    let frames = Vec.with_capacity<PgnFrame>(8)
+    frames.push(PgnFrame {
+        layout: start_pos.layout.clone(),
+        prev_layout: start_pos.layout.clone(),
+        fullmove: start_pos.fullmove,
+        prev_fullmove: start_pos.fullmove,
+        ply: 0
+    })
+
+    let at = headers.next_at
+    let result: Option<str> = .None
+    let moves = Vec.with_capacity<Move>(48)
+    while at < text.len() {
+        let c = text.byte(at)
+        if pgn_space(c) {
+            at += 1
+        } else if c == 59 {
+            at += 1
+            while at < text.len() && text.byte(at) != 10 { at += 1 }
+            if at < text.len() { at += 1 }
+        } else if c == 123 {
+            at += 1
+            let c_start = at
+            while at < text.len() && text.byte(at) != 125 { at += 1 }
+            if at >= text.len() { return .None }
+            let ann = parse_pgn_annotation(text[c_start..at])
+            at += 1
+            let d = frames.len() - 1
+            if frames[d].last_node is .Some(nid) {
+                merge_annotation(mut study.nodes[nid].annotation, ann)
+            } else if d == 0 {
+                merge_annotation(mut study.root_annotation, ann)
+            } else {
+                merge_annotation(mut frames[d].pending_comment, ann)
+            }
+        } else if c == 40 {
+            if result.is_some() || frames.len() > PGN_STUDY_MAX_DEPTH { return .None }
+            let d = frames.len() - 1
+            let .Some(anchor) = frames[d].last_node else { return .None }
+            frames.push(PgnFrame {
+                layout: frames[d].prev_layout.clone(),
+                prev_layout: frames[d].prev_layout.clone(),
+                fullmove: frames[d].prev_fullmove,
+                prev_fullmove: frames[d].prev_fullmove,
+                ply: frames[d].ply - 1,
+                prev_parent: frames[d].prev_parent,
+                anchor_node: .Some(anchor)
+            })
+            at += 1
+        } else if c == 41 {
+            if frames.len() <= 1 { return .None }
+            let popped = frames.pop() catch { std.NotFound { .. } => return .None }
+            if popped.var_nodes.is_empty() { return .None }
+            if popped.anchor_node is .Some(aid) {
+                study.nodes[aid].variations.push(popped.var_nodes)
+            }
+            at += 1
+        } else {
+            let start = at
+            while at < text.len() {
+                let b = text.byte(at)
+                if pgn_space(b) || b == 123 || b == 59 || b == 40 || b == 41 { break }
+                at += 1
+            }
+            let token = text[start..at]
+            if token.starts_with("$") {
+                if fen_number(token[1..token.len()]).is_none() { return .None }
+                continue
+            }
+            if result.is_some() { return .None }
+            if token == "*" || token == "1-0" || token == "0-1" || token == "1/2-1/2" {
+                if frames.len() != 1 { return .None }
+                result = .Some(token.clone())
+                continue
+            }
+            let d = frames.len() - 1
+            let .Some(pos) = parse_move_prefix(token, frames[d].fullmove, frames[d].layout.turn) else {
+                return .None
+            }
+            if pos == token.len() { continue }
+            let end = token.len()
+            for _ in 0..token.len() {
+                if end <= pos || (token.byte(end - 1) != 33 && token.byte(end - 1) != 63) { break }
+                end -= 1
+            }
+            let san = token[pos..end]
+            if study.nodes.len() >= PGN_STUDY_MAX_NODES { return .None }
+            let .Some(m) = frames[d].layout.parse_san(san, mut moves) else { return .None }
+            let .Some(next_layout) = frames[d].layout.after(m) else { return .None }
+            let .Some(piece) = frames[d].layout.cells[m.origin] else { return .None }
+            let canon_san = san_for_move(frames[d].layout, m, piece)
+            let ann = std.mem.replace(mut frames[d].pending_comment, PgnAnnotation {})
+            let new_id = study.nodes.len()
+            let actual_parent = if frames[d].last_node.is_some() { frames[d].last_node }
+                else { frames[d].prev_parent }
+            study.nodes.push(PgnNode {
+                ply: frames[d].ply,
+                mov: m,
+                san: canon_san,
+                annotation: ann,
+                parent: actual_parent
+            })
+            if frames[d].last_node is .Some(prev_id) {
+                study.nodes[prev_id].next = .Some(new_id)
+            }
+            if d == 0 {
+                if !main_pos.commit(m) { return .None }
+                study.main_line.push(new_id)
+            } else {
+                frames[d].var_nodes.push(new_id)
+            }
+            let moved_black = frames[d].layout.turn == .Black
+            frames[d].prev_layout = std.mem.replace(mut frames[d].layout, move next_layout)
+            frames[d].prev_fullmove = frames[d].fullmove
+            frames[d].prev_parent = actual_parent
+            frames[d].last_node = .Some(new_id)
+            frames[d].ply += 1
+            if moved_black && frames[d].fullmove < std.u64.MAX { frames[d].fullmove += 1 }
+        }
+    }
+    if frames.len() != 1 { return .None }
+    let .Some(end) = result else { return .None }
+    if headers.result is .Some(tag) && tag != end { return .None }
+    let actual = position_result(main_pos)
+    if actual != "*" && actual != end { return .None }
+    study.result = end
+    .Some(study)
+}
+
+fn parse_pgn_collection(text: str, max_games: u64 = 32) -> Vec<PgnStudy> {
+    let out = Vec.with_capacity<PgnStudy>(4)
+    if max_games == 0 || text.is_empty() || text.len() > PGN_COLLECTION_MAX_BYTES { return out }
+    let at: u64 = 0
+    let game_start: u64 = 0
+    let seen_movetext = false
+    let depth: u64 = 0
+
+    while at < text.len() && out.len() < max_games {
+        let c = text.byte(at)
+        if pgn_space(c) {
+            at += 1
+        } else if c == 59 {
+            at += 1
+            while at < text.len() && text.byte(at) != 10 { at += 1 }
+            if at < text.len() { at += 1 }
+        } else if c == 123 {
+            seen_movetext = true
+            at += 1
+            while at < text.len() && text.byte(at) != 125 { at += 1 }
+            if at < text.len() { at += 1 }
+        } else if c == 91 && depth == 0 {
+            if seen_movetext {
+                if parse_pgn_study(text[game_start..at]) is .Some(s) {
+                    out.push(s)
+                    if out.len() >= max_games { return out }
+                }
+                game_start = at
+                seen_movetext = false
+            }
+            at += 1
+            let in_quotes = false
+            while at < text.len() {
+                let b = text.byte(at)
+                if in_quotes {
+                    if b == 92 {
+                        at += 2
+                        continue
+                    }
+                    if b == 34 { in_quotes = false }
+                    at += 1
+                } else {
+                    if b == 34 { in_quotes = true; at += 1 }
+                    else if b == 93 { at += 1; break }
+                    else { at += 1 }
+                }
+            }
+        } else if c == 40 {
+            seen_movetext = true
+            depth += 1
+            at += 1
+        } else if c == 41 {
+            if depth > 0 { depth -= 1 }
+            at += 1
+        } else {
+            seen_movetext = true
+            let start = at
+            while at < text.len() {
+                let b = text.byte(at)
+                if pgn_space(b) || b == 123 || b == 59 || b == 40 || b == 41 { break }
+                at += 1
+            }
+            if depth == 0 {
+                let token = text[start..at]
+                if token == "*" || token == "1-0" || token == "0-1" || token == "1/2-1/2" {
+                    if parse_pgn_study(text[game_start..at]) is .Some(s) {
+                        out.push(s)
+                    }
+                    game_start = at
+                    seen_movetext = false
+                }
+            }
+        }
+    }
+    if game_start < text.len() && out.len() < max_games && seen_movetext {
+        if parse_pgn_study(text[game_start..text.len()]) is .Some(s) {
+            out.push(s)
+        }
+    }
+    out
+}
+
+priv fn escape_tag_value(val: str) -> str {
+    let out = ""
+    let start: u64 = 0
+    for i in 0..val.len() {
+        let c = val.byte(i)
+        if c == 34 || c == 92 {
+            out.push(val[start..i])
+            out.push("\\")
+            out.push(val[i..i + 1])
+            start = i + 1
+        }
+    }
+    out.push(val[start..val.len()])
+    out
+}
+
+priv fn push_pgn_tag(mut out: str, name: str, val: str) {
+    if val.is_empty() { return }
+    out.push("[$name \"${escape_tag_value(val)}\"]\n")
+}
+
+priv fn sanitize_directive_text(text: str) -> str {
+    let out = ""
+    let start: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == 93 || c == 125 {
+            out.push(text[start..i])
+            out.push(")")
+            start = i + 1
+        }
+    }
+    out.push(text[start..text.len()])
+    out
+}
+
+priv fn push_annotation(mut out: str, ann: PgnAnnotation) {
+    if ann.is_empty() { return }
+    let inner = ""
+    if !ann.comment.is_empty() {
+        inner.push(sanitize_directive_text(ann.comment))
+    }
+    if !ann.arrows.is_empty() {
+        if !inner.is_empty() { inner.push(" ") }
+        inner.push("[%cal ")
+        for i in 0..ann.arrows.len() {
+            if i > 0 { inner.push(",") }
+            let a = ann.arrows[i]
+            inner.push("${mark_color_char(a.color)}${square_str(a.origin)}${square_str(a.target)}")
+        }
+        inner.push("]")
+    }
+    if !ann.squares.is_empty() {
+        if !inner.is_empty() { inner.push(" ") }
+        inner.push("[%csl ")
+        for i in 0..ann.squares.len() {
+            if i > 0 { inner.push(",") }
+            let m = ann.squares[i]
+            inner.push("${mark_color_char(m.color)}${square_str(m.square)}")
+        }
+        inner.push("]")
+    }
+    if !ann.hint.is_empty() {
+        if !inner.is_empty() { inner.push(" ") }
+        inner.push("[%hint ${sanitize_directive_text(ann.hint)}]")
+    }
+    if !ann.wrong.is_empty() {
+        if !inner.is_empty() { inner.push(" ") }
+        inner.push("[%wrong ${sanitize_directive_text(ann.wrong)}]")
+    }
+    out.push("{$inner}")
+}
+
+priv fn export_pgn_line(study: PgnStudy, first_id: Option<u64>, start_layout: Layout,
+    start_fullmove: u64, depth: u64, mut out: str) {
+    if depth > PGN_STUDY_MAX_DEPTH { return }
+    let layout = start_layout.clone()
+    let fullmove = start_fullmove
+    let cur = first_id
+    let need_num = true
+    let need_space = false
+    for _ in 0..PGN_STUDY_MAX_NODES {
+        let .Some(nid) = cur else { break }
+        if nid >= study.nodes.len() { break }
+        let node = study.nodes[nid]
+        if need_space { out.push(" ") }
+        if layout.turn == .White {
+            out.push("$fullmove. ")
+        } else if need_num {
+            out.push("$fullmove... ")
+        }
+        out.push(node.san)
+        need_space = true
+        need_num = false
+
+        if !node.annotation.is_empty() {
+            out.push(" ")
+            push_annotation(mut out, node.annotation)
+            need_num = true
+        }
+        for var_line in node.variations {
+            if var_line.is_empty() { continue }
+            out.push(" (")
+            export_pgn_line(study, .Some(var_line[0]), layout.clone(), fullmove, depth + 1, mut out)
+            out.push(")")
+            need_num = true
+        }
+
+        let .Some(next_layout) = layout.after(node.mov) else { break }
+        if layout.turn == .Black && fullmove < std.u64.MAX { fullmove += 1 }
+        layout = next_layout
+        cur = node.next
+    }
+}
+
+fn PgnStudy.root_position(study: PgnStudy) -> Option<Position> {
+    if study.root_fen.is_empty() { .Some(Position.opening()) }
+    else { Position.from_fen(study.root_fen) }
+}
+
+fn PgnStudy.position_at(study: PgnStudy, node_id: Option<u64>) -> Option<Position> {
+    let .Some(pos) = study.root_position() else { return .None }
+    let .Some(target) = node_id else { return .Some(pos) }
+    let path = Vec.with_capacity<Move>(64)
+    let cur: Option<u64> = .Some(target)
+    for _ in 0..study.nodes.len() {
+        let .Some(nid) = cur else { break }
+        if nid >= study.nodes.len() { return .None }
+        path.push(study.nodes[nid].mov)
+        cur = study.nodes[nid].parent
+    }
+    if cur.is_some() { return .None }
+    for i in 0..path.len() {
+        let m = path[path.len() - 1 - i]
+        if !pos.commit(m) { return .None }
+    }
+    .Some(pos)
+}
+
+fn PgnStudy.export_pgn(study: PgnStudy) -> str {
+    let out = ""
+    push_pgn_tag(mut out, "Event", study.event)
+    push_pgn_tag(mut out, "Date", study.date)
+    push_pgn_tag(mut out, "White", study.white)
+    push_pgn_tag(mut out, "Black", study.black)
+    let res = if study.result.is_empty() { "*" } else { study.result.clone() }
+    push_pgn_tag(mut out, "Result", res)
+    push_pgn_tag(mut out, "ECO", study.eco)
+    push_pgn_tag(mut out, "Opening", study.opening)
+    if !study.root_fen.is_empty() && study.root_fen != Position.opening().fen() {
+        push_pgn_tag(mut out, "SetUp", "1")
+        push_pgn_tag(mut out, "FEN", study.root_fen)
+    }
+    out.push("\n")
+    if !study.root_annotation.is_empty() {
+        push_annotation(mut out, study.root_annotation)
+        out.push(" ")
+    }
+    if !study.main_line.is_empty() {
+        if study.root_position() is .Some(root) {
+            export_pgn_line(study, .Some(study.main_line[0]), root.layout.clone(), root.fullmove, 0, mut out)
+            out.push(" ")
+        }
+    }
+    out.push(res)
+    out
 }

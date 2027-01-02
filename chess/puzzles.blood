@@ -1,0 +1,538 @@
+namespace rook
+
+// Curated offline tactical puzzle bank (40 move-verified positions across 650-2000).
+const THEME_MATE_IN_1: u64 = 1 << 0
+const THEME_MATE_IN_2: u64 = 1 << 1
+const THEME_BACK_RANK: u64 = 1 << 2
+const THEME_FORK: u64 = 1 << 3
+const THEME_PIN: u64 = 1 << 4
+const THEME_SKEWER: u64 = 1 << 5
+const THEME_SMOTHERED: u64 = 1 << 6
+const THEME_DISCOVERED: u64 = 1 << 7
+const THEME_DEFLECTION: u64 = 1 << 8
+const THEME_HANGING: u64 = 1 << 9
+const THEME_PROMOTION: u64 = 1 << 10
+const THEME_ENDGAME: u64 = 1 << 11
+const THEME_DEFENSE: u64 = 1 << 12
+
+struct OfflinePuzzle {
+    id: u64
+    rating: u64
+    themes: u64
+    fen: str
+    setup: Move
+    line: Vec<Move>
+    motif: str
+    nudge: str
+    detail: str
+}
+
+priv struct PuzzleEntry {
+    id: u64
+    rating: u64
+    themes: u64
+    fen: str
+    setup: str
+    line: str
+    motif: str
+    nudge: str
+    detail: str
+}
+
+priv const OFFLINE_PUZZLES: [PuzzleEntry; 40] = [
+    // --- Mate in 1 (1..5) ---
+    PuzzleEntry {
+        id: 1, rating: 650, themes: THEME_MATE_IN_1,
+        fen: "rnbqkbnr/pppp1ppp/8/4p3/8/5P2/PPPPP1PP/RNBQKBNR w KQkq - 0 2",
+        setup: "g2g4", line: "d8h4",
+        motif: "Mate in one",
+        nudge: "Look at the open diagonal leading straight to White's king.",
+        detail: "Qh4# punishes the weakened kingside diagonal with immediate checkmate.",
+    },
+    PuzzleEntry {
+        id: 2, rating: 700, themes: THEME_MATE_IN_1,
+        fen: "r1bqkbnr/pppp1ppp/2n5/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR b KQkq - 3 3",
+        setup: "g8f6", line: "h5f7",
+        motif: "Mate in one",
+        nudge: "Your queen and bishop both target the weakest square next to Black's king.",
+        detail: "Qxf7# delivers Scholar's Mate, supported by the bishop on c4.",
+    },
+    PuzzleEntry {
+        id: 3, rating: 760, themes: THEME_MATE_IN_1,
+        fen: "r4rk1/ppp2ppp/7Q/8/8/8/PB3PPP/6K1 b - - 0 1",
+        setup: "a8e8", line: "h6g7",
+        motif: "Mate in one",
+        nudge: "Your bishop on the long diagonal supports a decisive queen strike.",
+        detail: "Qxg7# mates immediately because the b2 bishop guards g7.",
+    },
+    PuzzleEntry {
+        id: 4, rating: 820, themes: THEME_MATE_IN_1 | THEME_ENDGAME,
+        fen: "7k/Q7/5K2/8/8/8/8/8 b - - 0 1",
+        setup: "h8g8", line: "a7g7",
+        motif: "Mate in one",
+        nudge: "Your king guards the square directly in front of the enemy king.",
+        detail: "Qg7# delivers the classic king-and-queen mate on the edge.",
+    },
+    PuzzleEntry {
+        id: 5, rating: 880, themes: THEME_MATE_IN_1 | THEME_ENDGAME,
+        fen: "6k1/R7/5N2/8/8/8/8/6K1 b - - 0 1",
+        setup: "g8h8", line: "a7h7",
+        motif: "Mate in one",
+        nudge: "Your knight guards h7 and covers the g8 escape square.",
+        detail: "Rh7# completes the Arabian Mate with knight and rook.",
+    },
+    // --- Back-rank mate (6..9) ---
+    PuzzleEntry {
+        id: 6, rating: 710, themes: THEME_MATE_IN_1 | THEME_BACK_RANK,
+        fen: "6k1/5ppp/8/8/8/8/5PPP/3R2K1 b - - 0 1",
+        setup: "g8h8", line: "d1d8",
+        motif: "Back-rank mate",
+        nudge: "Black's king is trapped behind its own pawns on the back rank.",
+        detail: "Rd8# exploits the undefended back rank for checkmate.",
+    },
+    PuzzleEntry {
+        id: 7, rating: 780, themes: THEME_MATE_IN_1 | THEME_BACK_RANK,
+        fen: "3r2k1/5ppp/8/8/8/8/5PPP/6K1 w - - 0 1",
+        setup: "g1h1", line: "d8d1",
+        motif: "Back-rank mate",
+        nudge: "White's king has no flight square off the first rank.",
+        detail: "Rd1# delivers an immediate back-rank checkmate.",
+    },
+    PuzzleEntry {
+        id: 8, rating: 1050, themes: THEME_MATE_IN_2 | THEME_BACK_RANK,
+        fen: "5rk1/5ppp/8/8/8/8/4RPPP/4R1K1 b - - 0 1",
+        setup: "g8h8", line: "e2e8 f8e8 e1e8",
+        motif: "Back-rank mate",
+        nudge: "Your doubled rooks overwhelm the single defender on the eighth rank.",
+        detail: "Re8+ forces Rxe8, and the second rook finishes with Rxe8#.",
+    },
+    PuzzleEntry {
+        id: 9, rating: 1180, themes: THEME_MATE_IN_2 | THEME_BACK_RANK | THEME_DEFLECTION,
+        fen: "r2r2k1/5ppp/8/8/8/3Q4/5PPP/3R2K1 b - - 0 1",
+        setup: "g8h8", line: "d3d8 a8d8 d1d8",
+        motif: "Back-rank mate",
+        nudge: "Can your queen clear the back rank for your rook?",
+        detail: "Qxd8+ Rxd8 Rxd8# trades down into an unstoppable back-rank mate.",
+    },
+    // --- Hanging piece (10..13) ---
+    PuzzleEntry {
+        id: 10, rating: 720, themes: THEME_HANGING,
+        fen: "r1bqk2r/pppp1ppp/2n2n2/2b1p3/4P3/2N2Q2/PPPP1PPP/R1B1KBNR b KQkq - 0 4",
+        setup: "f6g4", line: "f3g4",
+        motif: "Hanging piece",
+        nudge: "Black just moved a piece onto an undefended square.",
+        detail: "Qxg4 captures the loose knight for free.",
+    },
+    PuzzleEntry {
+        id: 11, rating: 840, themes: THEME_HANGING,
+        fen: "r3k2r/pppp1ppp/5n2/8/8/5Q2/PPPP1PPP/R1B1K2R b KQkq - 0 1",
+        setup: "b7b6", line: "f3a8",
+        motif: "Hanging piece",
+        nudge: "Black's last pawn push opened a long diagonal to a corner piece.",
+        detail: "Qxa8 wins the undefended rook in the corner.",
+    },
+    PuzzleEntry {
+        id: 12, rating: 930, themes: THEME_HANGING,
+        fen: "r1b1k2r/pppp1ppp/2n2n2/q7/8/2N2N2/PPPP1PPP/R1BQKB1R w KQkq - 0 1",
+        setup: "f1b5", line: "a5b5",
+        motif: "Hanging piece",
+        nudge: "Check whether White's newly developed bishop is actually protected.",
+        detail: "Qxb5 wins the undefended bishop outright.",
+    },
+    PuzzleEntry {
+        id: 13, rating: 1020, themes: THEME_HANGING,
+        fen: "r1b1k2r/pppp1ppp/2n2n2/4q3/8/2N2N2/PPPPBPPP/R1BQK2R b KQkq - 0 1",
+        setup: "e5g5", line: "f3g5",
+        motif: "Hanging piece",
+        nudge: "Black's queen stepped directly into the sights of a minor piece.",
+        detail: "Nxg5 wins the queen immediately.",
+    },
+    // --- Fork (14..18) ---
+    PuzzleEntry {
+        id: 14, rating: 880, themes: THEME_FORK,
+        fen: "r3k2r/ppp2ppp/8/1N6/8/8/PPP2PPP/4K3 b kq - 0 1",
+        setup: "a7a6", line: "b5c7 e8d8 c7a8",
+        motif: "Fork",
+        nudge: "Your knight can check the king and attack a rook at the same time.",
+        detail: "Nc7+ forks king and rook, winning the rook on a8.",
+    },
+    PuzzleEntry {
+        id: 15, rating: 960, themes: THEME_FORK,
+        fen: "6k1/8/2n1b3/8/3P4/8/2P5/6K1 b - - 0 1",
+        setup: "g8f7", line: "d4d5 c6e7 d5e6",
+        motif: "Fork",
+        nudge: "A simple pawn advance can threaten two minor pieces at once.",
+        detail: "d5 forks the knight on c6 and the bishop on e6, winning a piece.",
+    },
+    PuzzleEntry {
+        id: 16, rating: 1080, themes: THEME_FORK,
+        fen: "3k4/8/8/8/2b5/8/5PPP/3Q2K1 b - - 0 1",
+        setup: "d8e8", line: "d1a4 e8f8 a4c4",
+        motif: "Fork",
+        nudge: "Look for a queen check that also lines up with Black's loose bishop.",
+        detail: "Qa4+ forks the king on e8 and the undefended bishop on c4.",
+    },
+    PuzzleEntry {
+        id: 17, rating: 1210, themes: THEME_FORK,
+        fen: "2kq3r/ppp2ppp/8/4N3/8/8/PPP2PPP/6K1 b - - 0 1",
+        setup: "a7a6", line: "e5f7 d8e8 f7h8",
+        motif: "Fork",
+        nudge: "Your knight can leap deep into Black's camp to hit queen and rook.",
+        detail: "Nf7 forks the queen on d8 and the rook on h8, winning the exchange or rook.",
+    },
+    PuzzleEntry {
+        id: 18, rating: 1320, themes: THEME_FORK,
+        fen: "4k3/8/8/8/1n6/8/PPP2PPP/R3K2R w KQ - 0 1",
+        setup: "a2a3", line: "b4c2 e1d1 c2a1",
+        motif: "Fork",
+        nudge: "White's pawn move ignored a classic knight fork on the c2 square.",
+        detail: "Nc2+ forks White's king and rook, winning the rook on a1.",
+    },
+    // --- Pin (19..21) ---
+    PuzzleEntry {
+        id: 19, rating: 980, themes: THEME_PIN,
+        fen: "4k3/p3q3/8/8/8/8/5K2/3R4 b - - 0 1",
+        setup: "a7a6", line: "d1e1 e7e1 f2e1",
+        motif: "Pin",
+        nudge: "Black's king and queen stand on the same open file.",
+        detail: "Re1 pins the queen to the king on e8, winning the queen for the rook.",
+    },
+    PuzzleEntry {
+        id: 20, rating: 1160, themes: THEME_PIN,
+        fen: "4k3/p2r4/8/8/8/8/2B5/4K3 b - - 0 1",
+        setup: "a7a6", line: "c2a4 e8d8 a4d7",
+        motif: "Pin",
+        nudge: "Your bishop can pin Black's rook directly against the king.",
+        detail: "Ba4 pins the rook on d7 to the king on e8, winning the rook.",
+    },
+    PuzzleEntry {
+        id: 21, rating: 1380, themes: THEME_PIN,
+        fen: "4k3/1pp2ppp/2n5/1B6/3P4/8/PPP2PPP/4K3 b - - 0 1",
+        setup: "h7h6", line: "d4d5 e8d7 d5c6",
+        motif: "Pin",
+        nudge: "Attack the pinned piece with a lower-value attacker.",
+        detail: "d5 piles up on the pinned knight on c6, winning a full piece.",
+    },
+    // --- Skewer (22..24) ---
+    PuzzleEntry {
+        id: 22, rating: 1080, themes: THEME_SKEWER | THEME_ENDGAME,
+        fen: "3k3q/7p/8/8/8/8/8/R5K1 b - - 0 1",
+        setup: "h7h6", line: "a1a8 d8d7 a8h8",
+        motif: "Skewer",
+        nudge: "Check the king along the eighth rank to expose the piece behind it.",
+        detail: "Ra8+ skewers Black's king and queen, winning the queen on h8.",
+    },
+    PuzzleEntry {
+        id: 23, rating: 1260, themes: THEME_SKEWER | THEME_ENDGAME,
+        fen: "3r4/6p1/5k2/8/8/4B3/8/6K1 b - - 0 1",
+        setup: "g7g6", line: "e3g5 f6f7 g5d8",
+        motif: "Skewer",
+        nudge: "Your bishop can check the king along the diagonal leading to the rook.",
+        detail: "Bg5+ skewers the king on f6 and the rook on d8.",
+    },
+    PuzzleEntry {
+        id: 24, rating: 1440, themes: THEME_SKEWER,
+        fen: "r7/7p/2k5/8/8/8/5Q2/6K1 b - - 0 1",
+        setup: "h7h6", line: "f2f3 c6d6 f3a8",
+        motif: "Skewer",
+        nudge: "Find the diagonal check that pierces through Black's king to the corner rook.",
+        detail: "Qf3+ skewers the king on c6 and the rook on a8.",
+    },
+    // --- Discovered attack (25..27) ---
+    PuzzleEntry {
+        id: 25, rating: 1180, themes: THEME_DISCOVERED,
+        fen: "3q2k1/p4ppp/8/8/8/3B4/5PPP/3Q2K1 b - - 0 1",
+        setup: "a7a6", line: "d3h7 g8h7 d1d8",
+        motif: "Discovered attack",
+        nudge: "Move the blocking bishop with check to unmask your queen on the d-file.",
+        detail: "Bxh7+ wins a pawn with check and uncovers Qxd8 against the undefended queen.",
+    },
+    PuzzleEntry {
+        id: 26, rating: 1360, themes: THEME_DISCOVERED,
+        fen: "4k3/p1r2ppp/8/4B3/8/8/5PPP/4R1K1 b - - 0 1",
+        setup: "a7a6", line: "e5c7",
+        motif: "Discovered attack",
+        nudge: "Your bishop stands between your rook and Black's king.",
+        detail: "Bxc7+ captures the rook with discovered check from the rook on e1.",
+    },
+    PuzzleEntry {
+        id: 27, rating: 1550, themes: THEME_DISCOVERED,
+        fen: "3q2k1/p4ppp/8/3N4/8/8/5PPP/3R2K1 b - - 0 1",
+        setup: "a7a6", line: "d5e7 g8f8 d1d8",
+        motif: "Discovered attack",
+        nudge: "Your knight can give check while uncovering a rook attack on Black's queen.",
+        detail: "Ne7+ forces the king to move and lets Rxd8 capture the queen.",
+    },
+    // --- Promotion (28..30) ---
+    PuzzleEntry {
+        id: 28, rating: 1020, themes: THEME_PROMOTION | THEME_MATE_IN_1 | THEME_BACK_RANK,
+        fen: "6k1/3P1ppp/8/8/8/8/5PPP/6K1 b - - 0 1",
+        setup: "g8h8", line: "d7d8q",
+        motif: "Promotion",
+        nudge: "Your passed pawn is one step away from delivering checkmate.",
+        detail: "d8=Q# promotes with immediate back-rank checkmate.",
+    },
+    PuzzleEntry {
+        id: 29, rating: 1520, themes: THEME_PROMOTION | THEME_FORK | THEME_ENDGAME,
+        fen: "8/2q1P1kp/8/8/8/8/8/6K1 b - - 0 1",
+        setup: "h7h6", line: "e7e8n g7f7 e8c7",
+        motif: "Promotion",
+        nudge: "Promoting to a queen is not the only option—look for a royal fork.",
+        detail: "e8=N+ underpromotes to a knight, forking king and queen to win the queen.",
+    },
+    PuzzleEntry {
+        id: 30, rating: 1640, themes: THEME_PROMOTION | THEME_DEFLECTION,
+        fen: "3r1rk1/2P2ppp/8/8/8/8/5PPP/3R2K1 b - - 0 1",
+        setup: "g8h8", line: "d1d8 f8d8 c7d8q",
+        motif: "Promotion",
+        nudge: "Clear the blockade on d8 so your c7 pawn can capture and promote.",
+        detail: "Rxd8 Rxd8 cxd8=Q+ clears the promotion square and wins decisive material.",
+    },
+    // --- Mate in 2 (31..33) ---
+    PuzzleEntry {
+        id: 31, rating: 1280, themes: THEME_MATE_IN_2,
+        fen: "2kr4/pp1p4/2q5/8/5B2/2Q5/4B3/6K1 b - - 0 1",
+        setup: "a7a6", line: "c3c6 b7c6 e2a6",
+        motif: "Mate in two",
+        nudge: "Your two bishops can criss-cross the king if you open the a6-c8 diagonal.",
+        detail: "Qxc6+ forces bxc6, allowing Ba6# for the classic Boden's Mate.",
+    },
+    PuzzleEntry {
+        id: 32, rating: 1420, themes: THEME_MATE_IN_2 | THEME_BACK_RANK,
+        fen: "4kb1r/p2n1ppp/4q3/4p1B1/4P3/1Q6/PPP2PPP/2KR4 b k - 0 1",
+        setup: "a7a6", line: "b3b8 d7b8 d1d8",
+        motif: "Mate in two",
+        nudge: "Sacrifice the queen on the back rank to deflect the knight from d7.",
+        detail: "Qb8+ Nxb8 Rd8# recreates Paul Morphy's famous Opera Game checkmate.",
+    },
+    PuzzleEntry {
+        id: 33, rating: 1680, themes: THEME_MATE_IN_2,
+        fen: "5r1k/p3N1pp/8/8/8/3R3Q/5PPP/6K1 b - - 0 1",
+        setup: "a7a6", line: "h3h7 h8h7 d3h3",
+        motif: "Mate in two",
+        nudge: "Your knight already seals the g8 and g6 escape squares.",
+        detail: "Qxh7+ Kxh7 Rh3# finishes Anastasia's Mate on the h-file.",
+    },
+    // --- Deflection (34..35) ---
+    PuzzleEntry {
+        id: 34, rating: 1460, themes: THEME_DEFLECTION | THEME_MATE_IN_2,
+        fen: "4r1k1/p2q1ppp/8/8/8/2Q5/1B3PPP/4R1K1 b - - 0 1",
+        setup: "a7a6", line: "e1e8 d7e8 c3g7",
+        motif: "Deflection",
+        nudge: "Black's queen is overloaded defending both e8 and g7.",
+        detail: "Rxe8+ deflects the queen from the long diagonal, allowing Qxg7#.",
+    },
+    PuzzleEntry {
+        id: 35, rating: 1760, themes: THEME_DEFLECTION,
+        fen: "3r2k1/p4ppp/8/3q4/8/8/3Q1PPP/4R1K1 b - - 0 1",
+        setup: "a7a6", line: "e1e8 d8e8 d2d5",
+        motif: "Deflection",
+        nudge: "Black's rook on d8 is tied down to defending the queen on d5.",
+        detail: "Re8+ forces Rxe8, leaving Black's queen undefended to Qxd5.",
+    },
+    // --- Smothered mate (36..37) ---
+    PuzzleEntry {
+        id: 36, rating: 1560, themes: THEME_SMOTHERED | THEME_MATE_IN_1,
+        fen: "6rk/p5pp/8/6N1/8/8/5PPP/6K1 b - - 0 1",
+        setup: "a7a6", line: "g5f7",
+        motif: "Smothered mate",
+        nudge: "Black's king is completely boxed in by its own pieces.",
+        detail: "Nf7# delivers a clean smothered checkmate.",
+    },
+    PuzzleEntry {
+        id: 37, rating: 1920, themes: THEME_SMOTHERED | THEME_MATE_IN_2,
+        fen: "5r1k/p5pp/8/6N1/8/1Q6/5PPP/6K1 b - - 0 1",
+        setup: "a7a6", line: "b3g8 f8g8 g5f7",
+        motif: "Smothered mate",
+        nudge: "Force Black's own rook to seal the king's last escape square.",
+        detail: "Qg8+ Rxg8 Nf7# executes Philidor's Legacy smothered mate.",
+    },
+    // --- Endgame (38..39) ---
+    PuzzleEntry {
+        id: 38, rating: 1340, themes: THEME_ENDGAME | THEME_SKEWER,
+        fen: "8/r5k1/8/8/8/8/5P2/5K1R b - - 0 1",
+        setup: "g7f7", line: "h1h7 f7e6 h7a7",
+        motif: "Endgame",
+        nudge: "Check the king on the seventh rank to skewer the rook on a7.",
+        detail: "Rh7+ forces the king away and wins the rook on a7.",
+    },
+    PuzzleEntry {
+        id: 39, rating: 1780, themes: THEME_ENDGAME | THEME_PROMOTION,
+        fen: "8/ppp5/8/PPP5/8/8/8/4K2k b - - 0 1",
+        setup: "h1g2", line: "b5b6 a7b6 c5c6",
+        motif: "Endgame",
+        nudge: "Sacrifice a pawn to shatter Black's chain and force an unstoppable passer.",
+        detail: "b6! axb6 c6! creates the classic three-on-three pawn breakthrough.",
+    },
+    // --- Defense (40) ---
+    PuzzleEntry {
+        id: 40, rating: 2000, themes: THEME_DEFENSE | THEME_BACK_RANK | THEME_MATE_IN_2,
+        fen: "4r1k1/1b3ppp/8/8/6q1/8/5PPP/3Q2K1 b - - 0 1",
+        setup: "e8e2", line: "d1d8 e2e8 d8e8",
+        motif: "Defense",
+        nudge: "Black threatens Qxg2#, but their last move left the back rank exposed.",
+        detail: "Qd8+! Re8 Qxe8# turns a mate threat on g2 into a forced counter-mate.",
+    },
+]
+
+priv fn parse_uci_square(s: str, offset: u64) -> Option<u64> {
+    if offset + 2 > s.len() { return .None }
+    let f = s.byte(offset)
+    let r = s.byte(offset + 1)
+    if f < 97 || f > 104 || r < 49 || r > 56 { return .None }
+    let file = (f - 97).to_u64()
+    let rank = 8 - (r - 48).to_u64()
+    .Some(rank * 8 + file)
+}
+
+priv fn parse_uci_move(uci: str) -> Option<Move> {
+    if uci.len() != 4 && uci.len() != 5 { return .None }
+    let .Some(a) = parse_uci_square(uci, 0) else { return .None }
+    let .Some(b) = parse_uci_square(uci, 2) else { return .None }
+    let promo: Option<Promotion> = if uci.len() == 5 {
+        match uci[4..5] {
+            "q" | "Q" => .Some(.Queen)
+            "r" | "R" => .Some(.Rook)
+            "b" | "B" => .Some(.Bishop)
+            "n" | "N" => .Some(.Knight)
+            _ => return .None
+        }
+    } else { .None }
+    Move.from_indices(a, b, promo)
+}
+
+priv fn ascii_lower_puzzle(s: str) -> str {
+    let bytes = std.bytes.of_str(s)
+    let out = Vec.with_capacity<u8>(bytes.len())
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        out.push(if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b })
+    }
+    let text = std.text.from_utf8_slice(out.view_of()) catch {
+        std.Malformed { .. } => return s.clone()
+    }
+    std.text.trim_view(text).to_owned()
+}
+
+fn offline_puzzle_count() -> u64 {
+    OFFLINE_PUZZLES.len()
+}
+
+fn offline_puzzle(index: u64) -> Option<OfflinePuzzle> {
+    if index >= OFFLINE_PUZZLES.len() { return .None }
+    let e = OFFLINE_PUZZLES[index]
+    let .Some(setup) = parse_uci_move(e.setup) else { return .None }
+    let tokens = e.line.split(" ")
+    let line = Vec.with_capacity<Move>(tokens.len())
+    for tok in tokens {
+        if tok.is_empty() { continue }
+        let .Some(m) = parse_uci_move(tok) else { return .None }
+        line.push(m)
+    }
+    if line.is_empty() { return .None }
+    .Some(OfflinePuzzle {
+        id: e.id,
+        rating: e.rating,
+        themes: e.themes,
+        fen: e.fen.clone(),
+        setup,
+        line: move line,
+        motif: e.motif.clone(),
+        nudge: e.nudge.clone(),
+        detail: e.detail.clone(),
+    })
+}
+
+fn motif_theme_mask(motif: str) -> u64 {
+    let m = ascii_lower_puzzle(motif)
+    let mask: u64 = 0
+    if m.contains("mate in one") || m.contains("mate in 1") { mask |= THEME_MATE_IN_1 }
+    if m.contains("mate in two") || m.contains("mate in 2") { mask |= THEME_MATE_IN_2 }
+    if m.contains("back-rank") || m.contains("back rank") { mask |= THEME_BACK_RANK }
+    if m.contains("fork") { mask |= THEME_FORK }
+    if m.contains("pin") { mask |= THEME_PIN }
+    if m.contains("skewer") { mask |= THEME_SKEWER }
+    if m.contains("smothered") { mask |= THEME_SMOTHERED }
+    if m.contains("discovered") { mask |= THEME_DISCOVERED }
+    if m.contains("deflect") || m.contains("overload") { mask |= THEME_DEFLECTION }
+    if m.contains("hang") || m.contains("undefended") || m.contains("blunder") || m.contains("loose") {
+        mask |= THEME_HANGING
+    }
+    if m.contains("promot") || m.contains("passed pawn") { mask |= THEME_PROMOTION }
+    if m.contains("endgame") { mask |= THEME_ENDGAME }
+    if m.contains("defen") || m.contains("save") || m.contains("stop mate") || m.contains("king safety") {
+        mask |= THEME_DEFENSE
+    }
+    mask
+}
+
+fn puzzles_for_motif(motif: str, limit: u64) -> Vec<u64> {
+    if limit == 0 { return [] }
+    let mask = motif_theme_mask(motif)
+    let out = Vec.with_capacity<u64>(std.num.min(limit, OFFLINE_PUZZLES.len()))
+    if mask != 0 {
+        for i in 0..OFFLINE_PUZZLES.len() {
+            if out.len() >= limit { break }
+            if (OFFLINE_PUZZLES[i].themes & mask) != 0 {
+                out.push(i)
+            }
+        }
+    }
+    if out.is_empty() {
+        let needle = ascii_lower_puzzle(motif)
+        for i in 0..OFFLINE_PUZZLES.len() {
+            if out.len() >= limit { break }
+            if !needle.is_empty() && ascii_lower_puzzle(OFFLINE_PUZZLES[i].motif).contains(needle) {
+                out.push(i)
+            }
+        }
+    }
+    out
+}
+
+fn accuracy_streak_puzzle(solved_count: u64, seed: u64) -> Option<u64> {
+    let count = OFFLINE_PUZZLES.len()
+    if count == 0 { return .None }
+    let target = std.num.min(680 + solved_count * 90, 1950)
+    let lo = target.saturating_sub(180)
+    let hi = target + 180
+    let band = Vec.with_capacity<u64>(count)
+    for i in 0..count {
+        let r = OFFLINE_PUZZLES[i].rating
+        if r >= lo && r <= hi {
+            band.push(i)
+        }
+    }
+    if !band.is_empty() {
+        let pick = (seed + solved_count * 7) % band.len()
+        return .Some(band[pick])
+    }
+    let pick = (seed + solved_count * 7) % count
+    .Some(pick)
+}
+
+fn OfflinePuzzle.to_drill(p: OfflinePuzzle, now_sec: u64) -> Option<Drill> {
+    if p.line.is_empty() { return .None }
+    let .Some(setup_pos) = Position.from_fen(p.fen) else { return .None }
+    let setup_fen = setup_pos.fen()
+    let cur = setup_pos.clone()
+    if !cur.commit(p.setup) { return .None }
+    if cur.outcome != .Playing { return .None }
+    let best = p.line[0]
+    let kind: MomentKind = if (p.themes & THEME_DEFENSE) != 0 { .TurningPoint } else { .MissedChance }
+    let drill_kind: DrillKind = if (p.themes & THEME_ENDGAME) != 0 { .Endgame } else { .Tactic }
+    let adv = Advice {
+        ply: 0,
+        title: p.motif.clone(),
+        detail: p.detail.clone(),
+        suggestion: best,
+        kind,
+        nudge: p.nudge.clone(),
+        line: p.line.clone(),
+    }
+    let .Some(drill) = drill_from_moment(cur, best, adv, now_sec) else { return .None }
+    drill.setup_fen = setup_fen
+    drill.setup_move = .Some(p.setup)
+    drill.drill_kind = drill_kind
+    .Some(drill)
+}

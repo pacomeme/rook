@@ -61,23 +61,51 @@ fn SaveSlot.store(slot: SaveSlot, game: Game, mut previous: Option<std.bytes.Byt
     previous = move next
 }
 
+priv const PROFILE_SAVE_MAX_BYTES: u64 = 262144
+
 priv fn SaveSlot.display_path(slot: SaveSlot) -> str {
     std.path.join_in(std.path.host_flavor(), slot.directory, "display.save")
 }
 
+priv fn notation_to_u8(n: NotationStyle) -> u8 {
+    match n {
+        .San => 0u8
+        .Fan => 1u8
+        .Plain => 2u8
+    }
+}
+
+priv fn notation_from_u8(b: u8) -> Option<NotationStyle> {
+    match b {
+        0u8 => .Some(.San)
+        1u8 => .Some(.Fan)
+        2u8 => .Some(.Plain)
+        _ => .None
+    }
+}
+
 fn SaveSlot.load_display(slot: SaveSlot) -> Display needs { std.sys.Fs } {
-    let data = std.sys.Fs.read_regular_bounded_nofollow(slot.display_path(), 10) catch {
+    let data = std.sys.Fs.read_regular_bounded_nofollow(slot.display_path(), 12) catch {
         std.sys.IoError { .. } => return Display {}
     }
     let bytes = data.view_of()
     let v = if bytes.is_empty() { 0u8 } else { bytes[0] }
     let valid = (bytes.len() == 5 && v == 1) || (bytes.len() == 6 && v == 2) ||
-        (bytes.len() == 9 && v == 3) || (bytes.len() == 10 && v == 4)
+        (bytes.len() == 9 && v == 3) || (bytes.len() == 10 && v == 4) ||
+        (bytes.len() == 12 && v == 5)
     if !valid { return Display {} }
     if bytes[1].to_u64() >= SETS.len() { return Display {} }
     let bool_end: u64 = if v >= 3 { 7 } else { bytes.len() }
     for i in 2..bool_end { if bytes[i] > 1 { return Display {} } }
-    if v == 4 && bytes[9] > 1 { return Display {} }
+    if v >= 4 && bytes[9] > 1 { return Display {} }
+    let high_contrast = if v >= 5 {
+        if bytes[10] > 1 { return Display {} }
+        bytes[10] == 1
+    } else { false }
+    let notation: NotationStyle = if v >= 5 {
+        let .Some(n) = notation_from_u8(bytes[11]) else { return Display {} }
+        n
+    } else { .San }
     let sounds = if v == 1 { true } else { bytes[5] == 1 }
     let blunder_guard = v >= 3 && bytes[6] == 1
     let adaptive: u64 = if v >= 3 {
@@ -85,20 +113,81 @@ fn SaveSlot.load_display(slot: SaveSlot) -> Display needs { std.sys.Fs } {
         if raw > ADAPTIVE_MAX { return Display {} }
         raw
     } else { ADAPTIVE_DEFAULT }
-    let blunder_prompted = (v == 4 && bytes[9] == 1) || blunder_guard
+    let blunder_prompted = (v >= 4 && bytes[9] == 1) || blunder_guard
     Display { set: SETS[bytes[1].to_u64()], coordinates: bytes[2] == 1, hints: bytes[3] == 1, animate: bytes[4] == 1,
-        sounds, blunder_guard, blunder_prompted, adaptive }
+        sounds, blunder_guard, blunder_prompted, adaptive, high_contrast, notation }
 }
 
 fn SaveSlot.store_display(slot: SaveSlot, prefs: Display) needs { std.sys.Fs } fails { std.sys.IoError } {
     let rating = std.num.min(prefs.adaptive, ADAPTIVE_MAX)
-    let data: [u8; 10] = [4, prefs.set.index().to_u8(), if prefs.coordinates { 1 } else { 0 },
+    let data: [u8; 12] = [5, prefs.set.index().to_u8(), if prefs.coordinates { 1 } else { 0 },
         if prefs.hints { 1 } else { 0 }, if prefs.animate { 1 } else { 0 },
         if prefs.sounds { 1 } else { 0 }, if prefs.blunder_guard { 1 } else { 0 },
         (rating & 0xff).to_u8(), ((rating >> 8) & 0xff).to_u8(),
-        if prefs.blunder_prompted { 1 } else { 0 }]
+        if prefs.blunder_prompted { 1 } else { 0 },
+        if prefs.high_contrast { 1 } else { 0 }, notation_to_u8(prefs.notation)]
     std.sys.Fs.make_dir_all(slot.directory)?
     std.sys.Fs.write_atomic(slot.display_path(), data)?
+}
+
+priv fn SaveSlot.triumphs_path(slot: SaveSlot) -> str {
+    std.path.join_in(std.path.host_flavor(), slot.directory, "triumphs.save")
+}
+
+priv fn SaveSlot.profile_games_path(slot: SaveSlot) -> str {
+    std.path.join_in(std.path.host_flavor(), slot.directory, "profile.save")
+}
+
+fn SaveSlot.read_triumphs(slot: SaveSlot) -> Vec<Triumph> needs { std.sys.Fs } {
+    let path = slot.triumphs_path()
+    let exists = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => return [] }
+    if !exists { return [] }
+    let data = std.sys.Fs.read_regular_bounded_nofollow(path, PROFILE_SAVE_MAX_BYTES) catch {
+        std.sys.IoError { .. } => return []
+    }
+    let text = std.text.from_utf8_slice(data.view_of()) catch {
+        std.Malformed { .. } => return []
+    }
+    decode_triumphs(text)
+}
+
+fn SaveSlot.store_triumphs(slot: SaveSlot, log: Vec<Triumph>) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all(slot.directory) catch { std.sys.IoError { .. } => return false }
+    let path = slot.triumphs_path()
+    let lock = std.sys.Fs.try_lock_path(path) catch { std.sys.IoError { .. } => return false }
+    let .Some(lock) = lock else { return false }
+    defer std.sys.Fs.Lock.release(move lock)
+    let encoded = encode_triumphs(log)
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(encoded).view_of()) catch {
+        std.sys.IoError { .. } => return false
+    }
+    true
+}
+
+fn SaveSlot.read_profile_games(slot: SaveSlot) -> Vec<GameRecord> needs { std.sys.Fs } {
+    let path = slot.profile_games_path()
+    let exists = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => return [] }
+    if !exists { return [] }
+    let data = std.sys.Fs.read_regular_bounded_nofollow(path, PROFILE_SAVE_MAX_BYTES) catch {
+        std.sys.IoError { .. } => return []
+    }
+    let text = std.text.from_utf8_slice(data.view_of()) catch {
+        std.Malformed { .. } => return []
+    }
+    decode_game_records(text)
+}
+
+fn SaveSlot.store_profile_games(slot: SaveSlot, records: Vec<GameRecord>) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all(slot.directory) catch { std.sys.IoError { .. } => return false }
+    let path = slot.profile_games_path()
+    let lock = std.sys.Fs.try_lock_path(path) catch { std.sys.IoError { .. } => return false }
+    let .Some(lock) = lock else { return false }
+    defer std.sys.Fs.Lock.release(move lock)
+    let encoded = encode_game_records(records)
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(encoded).view_of()) catch {
+        std.sys.IoError { .. } => return false
+    }
+    true
 }
 
 priv fn SaveSlot.update_path(slot: SaveSlot) -> str {
@@ -133,6 +222,22 @@ fn Board.load_save(mut b: Board, move slot: SaveSlot) needs { std.sys.Fs } {
     let (drills, partial_drills) = slot.read_drills()
     b.drills = move drills
     b.partial_drills = partial_drills
+    b.triumphs = slot.read_triumphs()
+    b.profile_games = slot.read_profile_games()
+    let rkp_path = std.path.join_in(std.path.host_flavor(), slot.directory, "puzzles.rkp")
+    if (std.sys.Fs.exists(rkp_path) catch { std.sys.IoError { .. } => false }) {
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(rkp_path, 4_194_304) catch {
+            std.sys.IoError { .. } => std.bytes.Bytes.new()
+        }
+        if !bytes.is_empty() { let _ = b.load_puzzle_pack(move bytes) }
+    }
+    let rko_path = std.path.join_in(std.path.host_flavor(), slot.directory, "openings.rko")
+    if (std.sys.Fs.exists(rko_path) catch { std.sys.IoError { .. } => false }) {
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(rko_path, 4_194_304) catch {
+            std.sys.IoError { .. } => std.bytes.Bytes.new()
+        }
+        if !bytes.is_empty() { let _ = b.load_opening_pack(move bytes) }
+    }
     b.pending_resume = slot.load()
     b.game.resume_available = b.can_continue()
     b.save_slot = .Some(move slot)
@@ -269,6 +374,13 @@ fn Board.update_native(mut b: Board, raw: Msg, mut cmds: ui.Cmds<Msg>) needs { s
             b.drills_dirty = false
         } else {
             b.notice = "Couldn’t save mistake notebook on this device."
+        }
+    }
+    if b.profile_dirty && b.save_slot is .Some(slot) {
+        let ok_t = slot.store_triumphs(b.triumphs)
+        let ok_g = slot.store_profile_games(b.profile_games)
+        if ok_t && ok_g {
+            b.profile_dirty = false
         }
     }
     if display != b.display && b.save_slot is .Some(slot) {

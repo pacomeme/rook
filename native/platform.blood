@@ -76,17 +76,18 @@ fn Board.platform_action(mut b: Board, event: Msg, host: u64) -> str
         let .Some(text) = ui.engine.host_clipboard_read(host) else { return "Clipboard has no text." }
         if !b.load_document(text, true) { return "Clipboard has no valid FEN." }
         return "Position pasted."
-    } else if tool == .ImportPgn || tool == .ExportPgn {
+    } else if tool == .ImportPgn || tool == .ExportPgn || tool == .ExportStudyPgn {
         let .Some(path) = document_path(if tool == .ImportPgn { OPEN_FILE } else { SAVE_FILE }) else {
             if std.os.target() is .Linux { return "Can’t open dialog. Check Zenity or KDialog." }
             return "Can’t open file dialog."
         }
         if path.is_empty() { return "" }
         if tool == .ImportPgn { return b.import_file(path) }
-        std.sys.Fs.write_atomic(path, std.bytes.of_str(b.game.position.pgn())) catch {
+        let pgn_text = if tool == .ExportStudyPgn { b.export_study_pgn() } else { b.game.position.pgn() }
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(pgn_text)) catch {
             std.sys.IoError { .. } => return "Can’t save PGN in this location."
         }
-        return "PGN exported."
+        return if tool == .ExportStudyPgn { "Study PGN exported." } else { "PGN exported." }
     }
     ""
 }

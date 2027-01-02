@@ -30,7 +30,7 @@ priv fn open_board_window(light: bool) -> ui.Window needs { ui.WindowHost } {
 fn Board.load(mut window: ui.Window, reduced: bool) -> Option<Board> needs { ui.WindowHost } {
     let scale = if window.window_display() is .Some(display) { display.scale.to_f64() } else { 1.0 }
     let .Some(images) = Pieces.load(mut window, scale) else { return .None }
-    .Some(Board { game: Game.computer_opening(), images: move images, scale, reduced })
+    .Some(Board { game: Game.computer_opening(), images: move images, scale, reduced, pacing: true })
 }
 
 pub fn main() -> u8 {

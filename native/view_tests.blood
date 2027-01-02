@@ -661,3 +661,97 @@ test "check rays, checkmate spotlight, threat lens, and studio desk glow pass la
         assert f.rule != .CanvasOverflow && f.rule != .ContentOverflow && f.rule != .ClipSlice && f.rule != .SiblingOverlap
     }
 }
+
+test "endgame lens, opening plan arrows, story annotations, and new shelves pass layout lint" {
+    let none = ui.ImageId.none()
+    let cmds = ui.Cmds.new<Msg>()
+    let b = bot_board(true)
+    b.images.pieces = Vec.filled(36, (none, none))
+
+    // Render Dojo, Stories, and Plans shelves across MIN_WIDTH, WIDTH, and Studio posture.
+    for tool in [Tool.EndgameDojo, .Stories, .Plans, .Etudes, .Variations, .Profile] {
+        b.update(.Tool { tool }, mut cmds, 0)
+        for size in [(MIN_WIDTH, MIN_HEIGHT), (WIDTH, HEIGHT), (960.0f32, 700.0f32)] {
+            let s = ui.Scene.open<Msg>(CAPACITY, size.0, size.1 + title_height())
+            let w = ui.Window.headless(.Dark)
+            let _ = s.step_outline(b, mut w, ui.OutlineText {})
+            for f in ui.lint_layout(s, ui.LayoutLintConfig {}) {
+                assert f.rule != .CanvasOverflow && f.rule != .ContentOverflow && f.rule != .ClipSlice && f.rule != .SiblingOverlap
+            }
+        }
+    }
+
+    // Active Endgame Geometry Lens overlay.
+    b.update(.Tool { tool: .StartEndgame { index: 3 } }, mut cmds, 0)
+    for size in [(MIN_WIDTH, MIN_HEIGHT), (WIDTH, HEIGHT)] {
+        let s = ui.Scene.open<Msg>(CAPACITY, size.0, size.1 + title_height())
+        let w = ui.Window.headless(.Dark)
+        let _ = s.step_outline(b, mut w, ui.OutlineText {})
+        for f in ui.lint_layout(s, ui.LayoutLintConfig {}) {
+            assert f.rule != .CanvasOverflow && f.rule != .ContentOverflow && f.rule != .ClipSlice && f.rule != .SiblingOverlap
+        }
+    }
+
+    // Active Opening Plan Arrows overlay.
+    b.update(.Tool { tool: .StartTabiya { index: 0 } }, mut cmds, 0)
+    for size in [(MIN_WIDTH, MIN_HEIGHT), (WIDTH, HEIGHT)] {
+        let s = ui.Scene.open<Msg>(CAPACITY, size.0, size.1 + title_height())
+        let w = ui.Window.headless(.Dark)
+        let _ = s.step_outline(b, mut w, ui.OutlineText {})
+        for f in ui.lint_layout(s, ui.LayoutLintConfig {}) {
+            assert f.rule != .CanvasOverflow && f.rule != .ContentOverflow && f.rule != .ClipSlice && f.rule != .SiblingOverlap
+        }
+    }
+
+    // Active Master Story with [%cal]/[%csl] annotations and story coaching strip.
+    b.update(.Tool { tool: .StartStory { index: 0 } }, mut cmds, 0)
+    for size in [(MIN_WIDTH, MIN_HEIGHT), (WIDTH, HEIGHT)] {
+        let s = ui.Scene.open<Msg>(CAPACITY, size.0, size.1 + title_height())
+        let w = ui.Window.headless(.Dark)
+        let _ = s.step_outline(b, mut w, ui.OutlineText {})
+        for f in ui.lint_layout(s, ui.LayoutLintConfig {}) {
+            assert f.rule != .CanvasOverflow && f.rule != .ContentOverflow && f.rule != .ClipSlice && f.rule != .SiblingOverlap
+        }
+    }
+}
+
+test "fog hides the opposing back rank even during piece peek" {
+    let b = bot_board(true)
+    let cmds = ui.Cmds.new<Msg>()
+    b.update(.Tool { tool: .StartVariant { variant: .FogOfWar } }, mut cmds, 0)
+    b.update(.Tool { tool: .Etudes }, mut cmds, 0)
+    b.update(.Tool { tool: .CycleVisibility }, mut cmds, 0)
+    assert b.game.panel == .Closed && b.piece_visibility != .Full
+    b.update(.Tool { tool: .Palette }, mut cmds, 0)
+    b.update(.Tool { tool: .TogglePeek }, mut cmds, 0)
+    assert b.game.panel == .Closed && b.peeking_pieces
+    assert b.visible_squares() & (1u64 << 4) == 0
+    assert b.visible_squares() & (1u64 << 60) != 0
+    b.inspect_square(4)
+    assert b.inspected_piece.is_none()
+}
+
+test "vision exercises and inspection fit the compact board and leave play intact" {
+    let none = ui.ImageId.none()
+    let cmds = ui.Cmds.new<Msg>()
+    for tool in [Tool.InspectPiece, .CctRadar, .KnightMaze, .TouchCoords, .DeGrootSnapshot, .BoardSandbox] {
+        let b = bot_board(true)
+        b.images.pieces = Vec.filled(36, (none, none))
+        let original = b.game.record()
+        b.update(.Tool { tool }, mut cmds, 0)
+        if b.inspect_mode {
+            b.update(.Tool { tool: .InspectSquare { square: 52 } }, mut cmds, 0)
+            assert b.inspected_piece.is_some()
+        } else { assert b.review.is_some() }
+        let s = ui.Scene.open<Msg>(CAPACITY, MIN_WIDTH, MIN_HEIGHT + title_height())
+        let w = ui.Window.headless(.Dark)
+        let _ = s.step_outline(b, mut w, ui.OutlineText {})
+        for f in ui.lint_layout(s, ui.LayoutLintConfig {}) {
+            assert f.rule != .CanvasOverflow && f.rule != .ContentOverflow && f.rule != .ClipSlice && f.rule != .SiblingOverlap
+        }
+        if b.inspect_mode { b.update(.Tool { tool: .Dismiss }, mut cmds, 0) }
+        else { b.update(.Tool { tool: .Return }, mut cmds, 0) }
+        assert !b.inspect_mode && !b.sandbox_active && b.etude_mode == .None
+        assert b.game.record() == original
+    }
+}

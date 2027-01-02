@@ -202,10 +202,53 @@ test "win probability curve, material imbalance, and search personalities" {
 
     let open_fb = FastBoard.from_layout(Layout.opening())
     assert open_fb.evaluate_search(Personality.balanced()) == 14
-    assert open_fb.evaluate_search(Personality.tactician()) == 29
+    assert open_fb.evaluate_search(Personality.tactician()) == 63
 
     let eg_fb = FastBoard.from_layout(diagram("4k3/8/8/8/8/8/8/4K3", .White))
     assert eg_fb.evaluate_search(Personality.balanced()) == 8
+}
+
+test "Rodent-style asymmetric Personality fields preserve root-relative sign invariance" {
+    let neutral = Personality {}
+    let bal = Personality.balanced()
+    assert neutral == bal
+    assert bal.own_attack == 100
+    assert bal.opp_attack == 100
+    assert bal.keep_queen == 0
+    assert bal.keep_minor == 0
+
+    // Symmetric double king-attack position: both sides have Q+B+N attacking enemy king ring.
+    let sym = diagram("5rk1/5ppp/4Q2B/6N1/6n1/4q2b/5PPP/5RK1", .White)
+    assert sym.evaluate() == 0
+
+    let asym = Personality {
+        contempt: 20,
+        own_attack: 150,
+        opp_attack: 75,
+        keep_queen: 24,
+        keep_minor: 6
+    }
+    let fb_w = FastBoard.from_layout(sym)
+    let sym_b = sym.clone()
+    sym_b.turn = .Black
+    let fb_b = FastBoard.from_layout(sym_b)
+
+    let bd_w = fb_w.eval_breakdown()
+    let mg_w = bd_w.phase
+    let tempo = (mg_w * 14 + (FULL_PHASE - mg_w) * 8) / FULL_PHASE
+    let score_w = fb_w.evaluate_for(asym, WHITE_IDX.to_u8())
+    let score_b = fb_b.evaluate_for(asym, WHITE_IDX.to_u8())
+    // Root-relative asymmetry and piece-retention bonuses must negate cleanly across turns.
+    assert score_w > tempo
+    assert score_w - tempo == -(score_b - tempo)
+
+    // Keep-queen bonus favors keeping queens for Tactician and trading them for Greedy.
+    let with_queens = FastBoard.from_layout(diagram("3qk3/8/8/8/8/8/3Q4/4K3", .White))
+    let no_queens = FastBoard.from_layout(diagram("4k3/8/8/8/8/8/8/4K3", .White))
+    assert with_queens.evaluate_for(Personality.tactician(), WHITE_IDX.to_u8()) >
+        no_queens.evaluate_for(Personality.tactician(), WHITE_IDX.to_u8())
+    assert with_queens.evaluate_for(Personality.greedy(), WHITE_IDX.to_u8()) <
+        no_queens.evaluate_for(Personality.greedy(), WHITE_IDX.to_u8())
 }
 
 test "captured_pieces tracks missing pieces in display order without underflow" {

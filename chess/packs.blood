@@ -1,0 +1,320 @@
+namespace rook
+
+// Compact binary pack decoders for offline puzzles (RKP1) and openings (RKO1).
+// Base puzzle themes 1<<0 .. 1<<12 are defined in chess/puzzles.blood.
+const THEME_MATE_IN_3: u64 = 1 << 13
+const THEME_MATE_IN_4_PLUS: u64 = 1 << 14
+const THEME_SACRIFICE: u64 = 1 << 15
+const THEME_ATTRACTION: u64 = 1 << 16
+const THEME_CLEARANCE: u64 = 1 << 17
+const THEME_INTERFERENCE: u64 = 1 << 18
+const THEME_XRAY: u64 = 1 << 19
+const THEME_ZUGZWANG: u64 = 1 << 20
+const THEME_TRAPPED_PIECE: u64 = 1 << 21
+const THEME_DOUBLE_CHECK: u64 = 1 << 22
+const THEME_QUIET_MOVE: u64 = 1 << 23
+const THEME_EXPOSED_KING: u64 = 1 << 24
+const THEME_CASTLING: u64 = 1 << 25
+const THEME_EN_PASSANT: u64 = 1 << 26
+const THEME_UNDERPROMOTION: u64 = 1 << 27
+const THEME_PAWN_ENDGAME: u64 = 1 << 28
+const THEME_ROOK_ENDGAME: u64 = 1 << 29
+const THEME_BISHOP_ENDGAME: u64 = 1 << 30
+const THEME_KNIGHT_ENDGAME: u64 = 1 << 31
+const THEME_QUEEN_ENDGAME: u64 = 1 << 32
+const THEME_CRUSHING: u64 = 1 << 33
+const THEME_ADVANTAGE: u64 = 1 << 34
+const THEME_EQUALITY: u64 = 1 << 35
+const THEME_OPENING: u64 = 1 << 36
+const THEME_MIDDLEGAME: u64 = 1 << 37
+const THEME_INTERMEZZO: u64 = 1 << 38
+const THEME_ARABIAN_MATE: u64 = 1 << 39
+const THEME_ANASTASIA_MATE: u64 = 1 << 40
+const THEME_BODEN_MATE: u64 = 1 << 41
+const THEME_HOOK_MATE: u64 = 1 << 42
+const THEME_DOVETAIL_MATE: u64 = 1 << 43
+const THEME_KINGSIDE_ATTACK: u64 = 1 << 44
+const THEME_QUEENSIDE_ATTACK: u64 = 1 << 45
+const THEME_DISCOVERED_CHECK: u64 = 1 << 46
+const THEME_PERPETUAL_CHECK: u64 = 1 << 47
+const THEME_STALEMATE: u64 = 1 << 48
+const THEME_CAPTURED_DEFENDER: u64 = 1 << 49
+const THEME_ADVANCED_PAWN: u64 = 1 << 50
+const THEME_MATE: u64 = 1 << 51
+
+priv const RKP1_MAGIC: [u8; 4] = [82u8, 75u8, 80u8, 49u8]
+priv const RKP1_VERSION: u16 = 1u16
+priv const RKP1_HEADER_BYTES: u64 = 16
+priv const RKP1_ENTRY_BYTES: u64 = 48
+
+priv const RKO1_MAGIC: [u8; 4] = [82u8, 75u8, 79u8, 49u8]
+priv const RKO1_VERSION: u16 = 1u16
+priv const RKO1_HEADER_BYTES: u64 = 16
+priv const RKO1_ENTRY_BYTES: u64 = 32
+
+struct PackedPuzzle {
+    index: u64
+    rating: u64
+    themes: u64
+    layout: Layout
+    setup: Move
+    line: Vec<Move>
+}
+
+struct OpeningPackEntry {
+    key: u64
+    eco: str
+    name: str
+    top_move: Option<Move>
+    master_games: u64
+    club_games: u64
+    master_white_pct: u64
+    club_white_pct: u64
+}
+
+priv fn puzzle_pack_header(bytes: [u8]) -> Option<u64> {
+    if bytes.len() < RKP1_HEADER_BYTES { return .None }
+    if !std.bytes.starts_with(bytes, RKP1_MAGIC) { return .None }
+    if std.bytes.load_u16_le(bytes, 4) != RKP1_VERSION { return .None }
+    if std.bytes.load_u16_le(bytes, 6) != 0u16 { return .None }
+    let count = std.bytes.load_u32_le(bytes, 8).to_u64()
+    let stride = std.bytes.load_u32_le(bytes, 12).to_u64()
+    if stride != RKP1_ENTRY_BYTES { return .None }
+    if bytes.len() < RKP1_HEADER_BYTES + count * RKP1_ENTRY_BYTES { return .None }
+    .Some(count)
+}
+
+fn puzzle_pack_count(bytes: [u8]) -> Option<u64> {
+    puzzle_pack_header(bytes)
+}
+
+priv fn decode_nibble_piece(code: u64) -> Option<Piece> {
+    let side: Side = if code >= 1 && code <= 6 {
+        .White
+    } else if code >= 9 && code <= 14 {
+        .Black
+    } else {
+        return .None
+    }
+    let kind: Kind = match code & 7 {
+        1 => .Pawn
+        2 => .Knight
+        3 => .Bishop
+        4 => .Rook
+        5 => .Queen
+        6 => .King
+        _ => return .None
+    }
+    .Some(Piece { side, kind })
+}
+
+priv fn decode_puzzle_layout(bytes: [u8], off: u64) -> Option<Layout> {
+    let occ = std.bytes.load_u64_le(bytes, off)
+    let piece_count = occ.popcount()
+    if piece_count < 2 || piece_count > 32 { return .None }
+
+    let meta = bytes[off + 24].to_u64()
+    if (meta & 0xC0) != 0 { return .None }
+    let ep_byte = bytes[off + 25].to_u64()
+    let has_ep = (meta & 0x20) != 0
+    if !has_ep && ep_byte != 255 { return .None }
+    if has_ep && ep_byte >= 64 { return .None }
+
+    let layout = Layout {
+        turn: if (meta & 1) == 0 { .White } else { .Black }
+    }
+    let kings: [u64; 2] = [0; 2]
+    let counts: [u64; 2] = [0; 2]
+    let pawns: [u64; 2] = [0; 2]
+
+    let iter = occ
+    for idx in 0..piece_count {
+        let sq = iter.trailing_zeros()
+        iter &= iter - 1
+        let raw_byte = bytes[off + 8 + idx / 2].to_u64()
+        let code = if idx % 2 == 0 { raw_byte & 0x0F } else { (raw_byte >> 4) & 0x0F }
+        let .Some(piece) = decode_nibble_piece(code) else { return .None }
+        let s_idx: u64 = if piece.side == .White { 0 } else { 1 }
+        counts[s_idx] += 1
+        if piece.kind == .King { kings[s_idx] += 1 }
+        if piece.kind == .Pawn {
+            if sq < 8 || sq >= 56 { return .None }
+            pawns[s_idx] += 1
+        }
+        layout.cells[sq] = .Some(piece)
+    }
+
+    for rem in piece_count..32 {
+        let raw_byte = bytes[off + 8 + rem / 2].to_u64()
+        let code = if rem % 2 == 0 { raw_byte & 0x0F } else { (raw_byte >> 4) & 0x0F }
+        if code != 0 { return .None }
+    }
+
+    if kings != [1, 1] || counts[0] > 16 || counts[1] > 16 || pawns[0] > 8 || pawns[1] > 8 {
+        return .None
+    }
+
+    layout.rights[3] = (meta & (1 << 1)) != 0
+    layout.rights[2] = (meta & (1 << 2)) != 0
+    layout.rights[1] = (meta & (1 << 3)) != 0
+    layout.rights[0] = (meta & (1 << 4)) != 0
+    if layout.rights[3] && (layout.cells[60] != .Some(Piece { side: .White, kind: .King }) ||
+        layout.cells[63] != .Some(Piece { side: .White, kind: .Rook })) { return .None }
+    if layout.rights[2] && (layout.cells[60] != .Some(Piece { side: .White, kind: .King }) ||
+        layout.cells[56] != .Some(Piece { side: .White, kind: .Rook })) { return .None }
+    if layout.rights[1] && (layout.cells[4] != .Some(Piece { side: .Black, kind: .King }) ||
+        layout.cells[7] != .Some(Piece { side: .Black, kind: .Rook })) { return .None }
+    if layout.rights[0] && (layout.cells[4] != .Some(Piece { side: .Black, kind: .King }) ||
+        layout.cells[0] != .Some(Piece { side: .Black, kind: .Rook })) { return .None }
+
+    if has_ep {
+        let rank: u64 = if layout.turn == .White { 2 } else { 5 }
+        if ep_byte / 8 != rank { return .None }
+        let pawn_sq = if layout.turn == .White { ep_byte + 8 } else { ep_byte - 8 }
+        let origin_sq = if layout.turn == .White { ep_byte - 8 } else { ep_byte + 8 }
+        if layout.cells[ep_byte].is_some() || layout.cells[origin_sq].is_some() ||
+            layout.cells[pawn_sq] != .Some(Piece { side: layout.turn.other(), kind: .Pawn }) {
+            return .None
+        }
+        layout.ep = .Some(ep_byte)
+    }
+
+    if layout.checked(layout.turn.other()) { return .None }
+    .Some(layout)
+}
+
+fn decode_puzzle_pack_entry(bytes: [u8], index: u64) -> Option<PackedPuzzle> {
+    let .Some(count) = puzzle_pack_header(bytes) else { return .None }
+    if index >= count { return .None }
+    let off = RKP1_HEADER_BYTES + index * RKP1_ENTRY_BYTES
+    let .Some(layout) = decode_puzzle_layout(bytes, off) else { return .None }
+
+    let rating = std.bytes.load_u16_le(bytes, off + 26).to_u64()
+    let themes = std.bytes.load_u64_le(bytes, off + 28)
+    let setup_raw = std.bytes.load_u16_le(bytes, off + 36)
+    let .Some(setup) = unpack_move(setup_raw) else { return .None }
+    let .Some(after_setup) = layout.after(setup) else { return .None }
+
+    let line_len = bytes[off + 38].to_u64()
+    if line_len == 0 || line_len > 4 || bytes[off + 39] != 0u8 { return .None }
+
+    let line = Vec.with_capacity<Move>(line_len)
+    let cur = after_setup
+    for i in 0..4 {
+        let raw = std.bytes.load_u16_le(bytes, off + 40 + i * 2)
+        if i < line_len {
+            let .Some(m) = unpack_move(raw) else { return .None }
+            let .Some(next_layout) = cur.after(m) else { return .None }
+            line.push(m)
+            cur = next_layout
+        } else if raw != 0u16 {
+            return .None
+        }
+    }
+
+    .Some(PackedPuzzle {
+        index,
+        rating,
+        themes,
+        layout,
+        setup,
+        line: move line,
+    })
+}
+
+fn query_puzzle_pack(bytes: [u8], min_rating: u64, max_rating: u64, theme_mask: u64, limit: u64) -> Vec<u64> {
+    let out = Vec.with_capacity<u64>(std.num.min(limit, 64))
+    if limit == 0 || min_rating > max_rating { return out }
+    let .Some(count) = puzzle_pack_header(bytes) else { return out }
+    for i in 0..count {
+        if out.len() >= limit { break }
+        let off = RKP1_HEADER_BYTES + i * RKP1_ENTRY_BYTES
+        let rating = std.bytes.load_u16_le(bytes, off + 26).to_u64()
+        if rating < min_rating || rating > max_rating { continue }
+        let themes = std.bytes.load_u64_le(bytes, off + 28)
+        if theme_mask == 0 || (themes & theme_mask) != 0 {
+            out.push(i)
+        }
+    }
+    out
+}
+
+priv fn opening_pack_header(bytes: [u8]) -> Option<(u64, u64)> {
+    if bytes.len() < RKO1_HEADER_BYTES { return .None }
+    if !std.bytes.starts_with(bytes, RKO1_MAGIC) { return .None }
+    if std.bytes.load_u16_le(bytes, 4) != RKO1_VERSION { return .None }
+    if std.bytes.load_u16_le(bytes, 6) != 0u16 { return .None }
+    let count = std.bytes.load_u32_le(bytes, 8).to_u64()
+    let str_off = std.bytes.load_u32_le(bytes, 12).to_u64()
+    let table_end = RKO1_HEADER_BYTES + count * RKO1_ENTRY_BYTES
+    if str_off < table_end || str_off > bytes.len() { return .None }
+    .Some((count, str_off))
+}
+
+fn opening_pack_count(bytes: [u8]) -> Option<u64> {
+    let .Some((count, _)) = opening_pack_header(bytes) else { return .None }
+    .Some(count)
+}
+
+priv fn decode_opening_pack_entry(bytes: [u8], off: u64, str_off: u64, key: u64) -> Option<OpeningPackEntry> {
+    let eco_off = std.bytes.load_u32_le(bytes, off + 8).to_u64()
+    let name_off = std.bytes.load_u32_le(bytes, off + 12).to_u64()
+    let name_len = std.bytes.load_u16_le(bytes, off + 16).to_u64()
+    let top_raw = std.bytes.load_u16_le(bytes, off + 18)
+    let master_games = std.bytes.load_u32_le(bytes, off + 20).to_u64()
+    let club_games = std.bytes.load_u32_le(bytes, off + 24).to_u64()
+    let master_white_pct = bytes[off + 28].to_u64()
+    let club_white_pct = bytes[off + 29].to_u64()
+    let reserved = std.bytes.load_u16_le(bytes, off + 30)
+
+    if reserved != 0u16 || master_white_pct > 100 || club_white_pct > 100 { return .None }
+    let avail = bytes.len() - str_off
+    if eco_off > avail || 3 > avail - eco_off { return .None }
+    if name_off > avail || name_len > avail - name_off { return .None }
+
+    let eco_start = str_off + eco_off
+    let eco = std.text.from_utf8_slice(bytes[eco_start..eco_start + 3]) catch {
+        std.Malformed { .. } => return .None
+    }
+    let name_start = str_off + name_off
+    let name = std.text.from_utf8_slice(bytes[name_start..name_start + name_len]) catch {
+        std.Malformed { .. } => return .None
+    }
+
+    let top_move: Option<Move> = if top_raw == 0u16 {
+        .None
+    } else {
+        let .Some(m) = unpack_move(top_raw) else { return .None }
+        .Some(m)
+    }
+
+    .Some(OpeningPackEntry {
+        key,
+        eco,
+        name,
+        top_move,
+        master_games,
+        club_games,
+        master_white_pct,
+        club_white_pct,
+    })
+}
+
+fn lookup_opening_pack(bytes: [u8], key: u64) -> Option<OpeningPackEntry> {
+    let .Some((count, str_off)) = opening_pack_header(bytes) else { return .None }
+    let lo: u64 = 0
+    let hi: u64 = count
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let off = RKO1_HEADER_BYTES + mid * RKO1_ENTRY_BYTES
+        let k = std.bytes.load_u64_le(bytes, off)
+        if k == key {
+            return decode_opening_pack_entry(bytes, off, str_off, key)
+        } else if k < key {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    .None
+}

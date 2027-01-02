@@ -48,6 +48,9 @@ fn Board.current_drill(b: Board) -> Option<Drill> {
     let .Some(ds) = b.drill_session else { return .None }
     if ds.index >= ds.queue.len() { return .None }
     let id = ds.queue[ds.index]
+    for d in b.ephemeral_drills {
+        if d.id == id { return .Some(d.clone()) }
+    }
     for d in b.drills {
         if d.id == id { return .Some(d.clone()) }
     }
@@ -60,10 +63,56 @@ fn Board.drill_saved_here(b: Board) -> bool {
     has_drill(b.drills, id)
 }
 
+priv fn transformed_drill_position(drill: Drill, mode: BoardTransform) -> Option<(Position, Advice, BoardTransform)> {
+    let .Some(base_pos) = drill.position() else { return .None }
+    let adv = drill.advice()
+    if mode == .None {
+        return .Some((base_pos, adv, .None))
+    }
+    let .Some(tl) = transform_layout(base_pos.layout, mode) else {
+        return .Some((base_pos, adv, .None))
+    }
+    let pos = Position.start(tl)
+    let best = transform_move(adv.suggestion, mode)
+    let line = Vec.with_capacity<Move>(adv.line.len())
+    for m in adv.line { line.push(transform_move(m, mode)) }
+    let (_, _, focal) = classify_move(pos.layout, best, line, 0)
+    let transformed_adv = Advice {
+        ply: 0,
+        title: adv.title,
+        detail: adv.detail,
+        suggestion: best,
+        kind: adv.kind,
+        focal,
+        refutation: .None,
+        win_before: adv.win_before,
+        win_after: adv.win_after,
+        nudge: adv.nudge,
+        line: move line,
+    }
+    .Some((pos, transformed_adv, mode))
+}
+
 fn Board.load_active_drill(mut b: Board) -> bool {
     let .Some(drill) = b.current_drill() else { return false }
-    let .Some(pos) = drill.position() else { return false }
-    let adv = drill.advice()
+    let rec_mode = drill_recommended_transform(drill)
+    let .Some((base_pos, base_adv, applied_mode)) = transformed_drill_position(drill, rec_mode) else { return false }
+    let pos = move base_pos
+    let adv = move base_adv
+    // Move-Before-Blunder: replay the opponent's preceding setup move so its highlight shows context.
+    if !drill.setup_fen.is_empty() && drill.setup_move is .Some(sm) {
+        if Position.from_fen(drill.setup_fen) is .Some(setup_raw) {
+            if transform_layout(setup_raw.layout, applied_mode) is .Some(setup_layout) {
+                let setup_pos = Position.start(setup_layout)
+                let t_sm = transform_move(sm, applied_mode)
+                if setup_pos.commit(t_sm) && setup_pos.layout.zobrist() == pos.layout.zobrist() {
+                    pos = move setup_pos
+                    adv.ply = pos.ply
+                }
+            }
+        }
+    }
+    let side_to_move = if applied_mode == .None { drill.side() } else { pos.layout.turn }
     b.stop_preview()
     b.clear_marks()
     b.clear_premove()
@@ -75,7 +124,7 @@ fn Board.load_active_drill(mut b: Board) -> bool {
     b.quick = .None
     b.shelf = .Closed
     b.game = Game { position: move pos }
-    b.rotated = drill.side() == .Black
+    b.rotated = side_to_move == .Black
     b.analyzing = true
     b.hint_nudged = false
     b.blunder = .None
@@ -88,6 +137,11 @@ fn Board.load_active_drill(mut b: Board) -> bool {
     b.story_index = .None
     b.solved_base = .None
     b.solved_line = []
+    b.drill_transform = applied_mode
+    b.drill_started_sec = b.clock_sec
+    if drill.drill_kind == .Endgame {
+        b.endgame_lens_on = true
+    }
     if b.drill_session is .Some(ds) {
         b.drill_session = .Some(DrillSession {
             queue: ds.queue.clone(),
@@ -104,12 +158,16 @@ fn Board.load_active_drill(mut b: Board) -> bool {
 fn Board.start_drill_session(mut b: Board, start_id: Option<u64>) {
     let now_sec = b.clock_sec
     let queue: Vec<u64> = []
+    let breath = drill_daily_breath(b.drills, now_sec, DRILL_DAILY_CAP)
     if start_id is .Some(id) {
         if has_drill(b.drills, id) { queue.push(id) }
-        let due_indices = drill_practice_queue(b.drills, now_sec, false)
-        for idx in due_indices {
+        for idx in breath {
             let cand = b.drills[idx].id
             if cand != id { queue.push(cand) }
+        }
+    } else if !breath.is_empty() {
+        for idx in breath {
+            queue.push(b.drills[idx].id)
         }
     } else {
         let indices = drill_practice_queue(b.drills, now_sec, true)
@@ -123,6 +181,9 @@ fn Board.start_drill_session(mut b: Board, start_id: Option<u64>) {
         return
     }
     b.dismiss()
+    b.ephemeral_drills = []
+    b.woodpecker = .None
+    b.streak_active = false
     if b.review.is_none() {
         b.review_rotated = b.rotated
         b.review = .Some(b.game.clone())
@@ -134,13 +195,158 @@ fn Board.start_drill_session(mut b: Board, start_id: Option<u64>) {
     }
 }
 
+fn Board.start_woodpecker(mut b: Board) {
+    let ids = Vec.with_capacity<u64>(DRILL_DAILY_CAP)
+    let limit = std.num.min(b.drills.len(), DRILL_DAILY_CAP)
+    for i in 0..limit {
+        ids.push(b.drills[i].id)
+    }
+    if ids.is_empty() {
+        b.dismiss()
+        b.notice = "Save mistakes to your notebook first to start a Woodpecker cycle."
+        return
+    }
+    b.dismiss()
+    b.ephemeral_drills = []
+    b.streak_active = false
+    let wp = WoodpeckerCycle.start(ids)
+    b.woodpecker = .Some(move wp)
+    if b.review.is_none() {
+        b.review_rotated = b.rotated
+        b.review = .Some(b.game.clone())
+    }
+    b.drill_session = .Some(DrillSession { queue: move ids })
+    if !b.load_active_drill() {
+        b.leave_review()
+        b.notice = "Could not start Woodpecker cycle."
+    }
+}
+
+priv fn Board.load_next_streak_puzzle(mut b: Board) -> bool {
+    let seed = b.clock_sec + b.streak_solved * 13 + 1
+    let .Some(idx) = accuracy_streak_puzzle(b.streak_solved, seed) else { return false }
+    let .Some(puz) = offline_puzzle(idx) else { return false }
+    let .Some(drill) = puz.to_drill(b.clock_sec) else { return false }
+    let id = drill.id
+    let ephem = Vec.with_capacity<Drill>(1)
+    ephem.push(move drill)
+    b.ephemeral_drills = move ephem
+    b.drill_session = .Some(DrillSession { queue: [id], index: 0, clean_count: b.streak_solved })
+    b.load_active_drill()
+}
+
+fn Board.start_accuracy_streak(mut b: Board) {
+    b.dismiss()
+    b.woodpecker = .None
+    b.streak_active = true
+    b.streak_solved = 0
+    if b.review.is_none() {
+        b.review_rotated = b.rotated
+        b.review = .Some(b.game.clone())
+    }
+    if !b.load_next_streak_puzzle() {
+        b.leave_review()
+        b.notice = "No offline puzzles available."
+    }
+}
+
+fn Board.practice_similar_puzzles(mut b: Board, motif: str) {
+    let drills = Vec.with_capacity<Drill>(3)
+    let queue = Vec.with_capacity<u64>(3)
+    if b.puzzle_pack is .Some(pack) {
+        let view = pack.view_of()
+        let mask = motif_theme_mask(motif)
+        let packed_ids = query_puzzle_pack(view, 400, 2800, mask, 3)
+        if packed_ids.is_empty() && mask != 0 {
+            packed_ids = query_puzzle_pack(view, 400, 2800, 0, 3)
+        }
+        for idx in packed_ids {
+            let .Some(pp) = decode_puzzle_pack_entry(view, idx) else { continue }
+            if pp.line.is_empty() { continue }
+            let setup_pos = Position.start(pp.layout)
+            let setup_fen = setup_pos.fen()
+            let cur = setup_pos.clone()
+            if !cur.commit(pp.setup) || cur.outcome != .Playing { continue }
+            let best = pp.line[0]
+            let title = if motif.is_empty() { "Packed puzzle" } else { motif.clone() }
+            let adv = Advice {
+                ply: 0,
+                title,
+                detail: "Find the forcing tactic (${pp.rating}).",
+                suggestion: best,
+                kind: .MissedChance,
+                nudge: "Look for checks, captures, or threats.",
+                line: pp.line.clone(),
+            }
+            let .Some(d) = drill_from_moment(cur, best, adv, b.clock_sec) else { continue }
+            d.setup_fen = setup_fen
+            d.setup_move = .Some(pp.setup)
+            d.drill_kind = if (pp.themes & THEME_ENDGAME) != 0 { .Endgame } else { .Tactic }
+            queue.push(d.id)
+            drills.push(move d)
+        }
+    }
+    if queue.is_empty() {
+        let indices = puzzles_for_motif(motif, 3)
+        if indices.is_empty() {
+            let count = std.num.min(3u64, offline_puzzle_count())
+            for i in 0..count { indices.push(i) }
+        }
+        for idx in indices {
+            let .Some(puz) = offline_puzzle(idx) else { continue }
+            let .Some(d) = puz.to_drill(b.clock_sec) else { continue }
+            queue.push(d.id)
+            drills.push(move d)
+        }
+    }
+    if queue.is_empty() {
+        b.dismiss()
+        b.notice = "No matching puzzles found."
+        return
+    }
+    b.dismiss()
+    b.woodpecker = .None
+    b.streak_active = false
+    b.ephemeral_drills = move drills
+    if b.review.is_none() {
+        b.review_rotated = b.rotated
+        b.review = .Some(b.game.clone())
+    }
+    b.drill_session = .Some(DrillSession { queue: move queue })
+    if !b.load_active_drill() {
+        b.leave_review()
+        b.notice = "Could not open practice puzzle."
+    }
+}
+
 fn Board.advance_drill(mut b: Board) {
+    if b.streak_active {
+        if !b.load_next_streak_puzzle() {
+            b.leave_review()
+        }
+        return
+    }
     let .Some(ds) = b.drill_session else { return }
     let next_index = ds.index + 1
-    while next_index < ds.queue.len() && !has_drill(b.drills, ds.queue[next_index]) {
+    while next_index < ds.queue.len() &&
+        !has_drill(b.drills, ds.queue[next_index]) &&
+        !has_drill(b.ephemeral_drills, ds.queue[next_index]) {
         next_index += 1
     }
     if next_index >= ds.queue.len() {
+        if b.woodpecker is .Some(wp) && !wp.ids.is_empty() {
+            let next_queue = wp.ids.clone()
+            b.drill_session = .Some(DrillSession {
+                queue: move next_queue,
+                index: 0,
+                had_miss: false,
+                completed: false,
+                clean_count: 0,
+                last_interval: "",
+            })
+            if !b.load_active_drill() { b.leave_review() }
+            return
+        }
         b.leave_review()
         return
     }
@@ -161,19 +367,49 @@ fn Board.record_active_drill(mut b: Board, outcome: DrillOutcome) {
     let .Some(ds) = b.drill_session else { return }
     if ds.completed || ds.index >= ds.queue.len() { return }
     let id = ds.queue[ds.index]
+    let solve_sec_raw = b.clock_sec.saturating_sub(b.drill_started_sec)
+    let solve_ms = solve_sec_raw * 1000
+    let is_ephemeral = !b.ephemeral_drills.is_empty()
     match outcome {
         .Solved => {
             let clean = !ds.had_miss
-            let updated: Option<Drill> = if clean {
-                let result = record_drill_result(mut b.drills, id, true, b.clock_sec)
-                b.drills_dirty = true
-                result
-            } else { .None }
-            let label = if !clean { "Due again soon" }
-            else if updated is .Some(d) {
-                if d.mastered() { "Mastered" }
-                else { "Next in ${drill_interval_label(d.box)}" }
-            } else { "" }
+            let label = ""
+            if b.streak_active {
+                if clean {
+                    b.streak_solved += 1
+                    label = "Streak ${b.streak_solved}"
+                } else {
+                    label = "Streak reset"
+                }
+            } else if is_ephemeral {
+                label = if clean { "Solved cleanly" } else { "Solved" }
+            } else {
+                let updated: Option<Drill> = if clean {
+                    let grade = auto_grade_drill(DrillAttempt {
+                        clean_solve: true,
+                        used_nudge: false,
+                        late_line_slip: false,
+                        solve_ms,
+                    })
+                    let result = record_drill_grade(mut b.drills, id, grade, b.clock_sec)
+                    b.drills_dirty = true
+                    result
+                } else { .None }
+                label = if !clean { "Due again soon" }
+                else if updated is .Some(d) {
+                    if d.mastered() { "Mastered" }
+                    else { "Next in ${drill_interval_label(d.box)}" }
+                } else { "" }
+            }
+            let pending_wp = b.woodpecker.take()
+            if move pending_wp is .Some(wp) {
+                let cycle_done = wp.advance(std.num.max(solve_sec_raw, 1), clean)
+                let target = wp.target_sec()
+                if cycle_done && target > 0 {
+                    label = "Cycle ${wp.cycle} · Target ${target}s"
+                }
+                b.woodpecker = .Some(move wp)
+            }
             b.drill_session = .Some(DrillSession {
                 queue: ds.queue.clone(),
                 index: ds.index,
@@ -184,9 +420,29 @@ fn Board.record_active_drill(mut b: Board, outcome: DrillOutcome) {
             })
         }
         .Missed | .Revealed => {
-            if !ds.had_miss {
-                let _ = record_drill_result(mut b.drills, id, false, b.clock_sec)
+            if b.streak_active && !ds.had_miss {
+                b.notice = "Streak ended at ${b.streak_solved}."
+                b.streak_solved = 0
+            } else if !is_ephemeral && !ds.had_miss {
+                if outcome == .Missed {
+                    let _ = record_drill_result(mut b.drills, id, false, b.clock_sec)
+                } else {
+                    let grade = auto_grade_drill(DrillAttempt {
+                        clean_solve: false,
+                        used_nudge: true,
+                        late_line_slip: false,
+                        solve_ms,
+                    })
+                    let _ = record_drill_grade(mut b.drills, id, grade, b.clock_sec)
+                }
                 b.drills_dirty = true
+            }
+            if outcome == .Revealed {
+                let pending_wp = b.woodpecker.take()
+                if move pending_wp is .Some(wp) {
+                    let _ = wp.advance(std.num.max(solve_sec_raw, 1), false)
+                    b.woodpecker = .Some(move wp)
+                }
             }
             b.drill_session = .Some(DrillSession {
                 queue: ds.queue.clone(),
@@ -220,7 +476,30 @@ fn Board.harvest_review_drills(mut b: Board, moments: Vec<Advice>) {
     let src_pos = b.source().position.clone()
     let human = b.source().human
     let now_sec = b.clock_sec
-    let added = harvest_drills(mut b.drills, src_pos, moments, .Some(human), now_sec)
+    let eg_added: u64 = 0
+    let tac_moments = Vec.with_capacity<Advice>(moments.len())
+    let cur = src_pos.root()
+    for ply in 0..src_pos.played.len() {
+        for a in moments {
+            if a.ply != ply { continue }
+            if a.kind != .TurningPoint && a.kind != .MissedChance { continue }
+            if cur.layout.turn != human { continue }
+            if is_endgame_position(cur.layout) && eg_added < DRILL_HARVEST_PER_GAME {
+                if drill_from_endgame(cur, a.suggestion, a.title, a.nudge, a.detail, now_sec) is .Some(ed) {
+                    if upsert_drill(mut b.drills, move ed, now_sec) {
+                        eg_added += 1
+                    }
+                }
+            } else {
+                tac_moments.push(a.clone())
+            }
+        }
+        if !cur.commit(src_pos.played[ply]) { break }
+    }
+    let tac_added = if eg_added < DRILL_HARVEST_PER_GAME {
+        harvest_drills(mut b.drills, src_pos, tac_moments, .Some(human), now_sec)
+    } else { 0 }
+    let added = eg_added + tac_added
     if added > 0 {
         b.drills_dirty = true
         b.harvested_notice = if added == 1 {

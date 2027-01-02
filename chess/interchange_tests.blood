@@ -119,3 +119,115 @@ test "PGN rejects ambiguous destinations and incomplete or incorrect suffixes" {
     assert Position.from_pgn("${promote}1. bxa8=R *").is_none()
     assert Position.from_pgn("${promote}1. bxa8=N+ *").is_none()
 }
+
+test "Shredder-FEN castling rights round trip and KQkq compatibility" {
+    let std_shredder = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w HAha - 0 1"
+    let .Some(std_pos) = Position.from_fen(std_shredder) else { assert false; return }
+    assert std_pos.fen() == "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+
+    let haha_fen = "r2k3r/8/8/8/8/8/8/R2K3R w HAha - 0 1"
+    let .Some(haha) = Position.from_fen(haha_fen) else { assert false; return }
+    assert haha.fen() == haha_fen
+    assert haha.layout.rights == [true, true, true, true]
+    assert haha.layout.castle_rooks == [0u8, 7u8, 0u8, 7u8]
+
+    let .Some(ag) = Position.from_fen("4k3/8/8/8/8/8/8/R2K2R1 w AG - 0 1") else { assert false; return }
+    assert ag.layout.rights == [false, false, true, true]
+    assert ag.layout.castle_rooks[2] == 0u8
+    assert ag.layout.castle_rooks[3] == 6u8
+    assert ag.fen() == "4k3/8/8/8/8/8/8/R2K2R1 w GA - 0 1"
+    let .Some(ag_rt) = Position.from_fen(ag.fen()) else { assert false; return }
+    assert ag_rt.fen() == ag.fen()
+
+    let .Some(bh) = Position.from_fen("4k3/8/8/8/8/8/8/1R2K2R w BH - 0 1") else { assert false; return }
+    assert bh.layout.rights == [false, false, true, true]
+    assert bh.layout.castle_rooks[2] == 1u8
+    assert bh.layout.castle_rooks[3] == 7u8
+    assert bh.fen() == "4k3/8/8/8/8/8/8/1R2K2R w HB - 0 1"
+    let .Some(bh_rt) = Position.from_fen(bh.fen()) else { assert false; return }
+    assert bh_rt.fen() == bh.fen()
+}
+
+test "parse_pgn_annotation parses marks and strips directives from prose" {
+    assert PgnAnnotation {}.is_empty()
+    let raw = "Control the center [%cal Gg1f3,Rd1h5] [%csl Ge5,Rd4] before castling. [%hint Develop the knight] [%wrong Avoid early queen raids]"
+    let ann = parse_pgn_annotation(raw)
+    assert !ann.is_empty()
+    assert ann.comment == "Control the center before castling."
+    assert ann.arrows.len() == 2
+    assert ann.arrows[0] == PgnArrow { origin: 62, target: 45, color: .Green }
+    assert ann.arrows[1] == PgnArrow { origin: 59, target: 31, color: .Red }
+    assert ann.squares.len() == 2
+    assert ann.squares[0] == PgnSquareMark { square: 28, color: .Green }
+    assert ann.squares[1] == PgnSquareMark { square: 35, color: .Red }
+    assert ann.hint == "Develop the knight"
+    assert ann.wrong == "Avoid early queen raids"
+}
+
+test "parse_pgn_study preserves nested variations comments position_at and export round trip" {
+    let text = "[Event \"Study Test\"]\n[White \"Alice\"]\n[Black \"Bob\"]\n[Result \"*\"]\n\n{Opening plan} 1. e4 {Center claim [%cal Ge2e4] [%csl Ge4]} e5 (1... c5 {Sicilian} (1... e6 {French}) 2. Nf3) 2. Nf3 Nc6 *"
+    let .Some(study) = parse_pgn_study(text) else { assert false; return }
+    assert study.event == "Study Test"
+    assert study.white == "Alice"
+    assert study.black == "Bob"
+    assert study.root_annotation.comment == "Opening plan"
+    assert study.main_line.len() == 4
+    let e4_id = study.main_line[0]
+    let e5_id = study.main_line[1]
+    assert study.nodes[e4_id].annotation.comment == "Center claim"
+    assert study.nodes[e4_id].annotation.arrows.len() == 1
+    assert study.nodes[e4_id].annotation.squares.len() == 1
+    assert study.nodes[e5_id].variations.len() == 1
+    let c5_id = study.nodes[e5_id].variations[0][0]
+    assert study.nodes[c5_id].san == "c5"
+    assert study.nodes[c5_id].variations.len() == 1
+    let e6_id = study.nodes[c5_id].variations[0][0]
+    assert study.nodes[e6_id].san == "e6"
+
+    let .Some(root_pos) = study.position_at(.None) else { assert false; return }
+    assert root_pos.ply == 0
+    let .Some(main_end) = study.position_at(.Some(study.main_line[3])) else { assert false; return }
+    assert main_end.ply == 4
+    let .Some(var_pos) = study.position_at(.Some(e6_id)) else { assert false; return }
+    assert var_pos.ply == 2
+    assert var_pos.scoresheet[1] == "1... e6"
+
+    let exported = study.export_pgn()
+    let .Some(roundtrip) = parse_pgn_study(exported) else { assert false; return }
+    assert roundtrip.main_line.len() == study.main_line.len()
+    assert roundtrip.nodes.len() == study.nodes.len()
+    assert roundtrip.root_annotation.comment == study.root_annotation.comment
+    assert roundtrip.nodes[roundtrip.main_line[0]].annotation.comment == "Center claim"
+    assert roundtrip.nodes[roundtrip.main_line[0]].annotation.arrows.len() == 1
+    assert roundtrip.nodes[roundtrip.main_line[1]].variations.len() == 1
+    let .Some(rt_end) = roundtrip.position_at(.Some(roundtrip.main_line[3])) else { assert false; return }
+    assert rt_end.fen() == main_end.fen()
+}
+
+test "parse_pgn_collection splits multi-game PGNs including brackets in comments" {
+    let text = "[Event \"Game 1\"]\n[Result \"1-0\"]\n\n1. e4 {Note [with brackets] and [%cal Ge2e4]} e5 2. Qh5 Nc6 3. Bc4 Nf6 4. Qxf7# 1-0\n\n[Event \"Game 2\"]\n[Result \"0-1\"]\n\n1. f3 e5 2. g4 Qh4# 0-1\n\n[Event \"Game 3\"]\n[SetUp \"1\"]\n[FEN \"4k3/P7/8/8/8/8/8/4K3 w - - 0 1\"]\n[Result \"*\"]\n\n1. a8=Q+ *"
+    let games = parse_pgn_collection(text)
+    assert games.len() == 3
+    assert games[0].event == "Game 1"
+    assert games[0].result == "1-0"
+    assert games[0].main_line.len() == 7
+    assert games[1].event == "Game 2"
+    assert games[1].result == "0-1"
+    assert games[1].main_line.len() == 4
+    assert games[2].event == "Game 3"
+    assert games[2].result == "*"
+    assert games[2].main_line.len() == 1
+
+    let capped = parse_pgn_collection(text, 2)
+    assert capped.len() == 2
+}
+
+test "parse_pgn_study rejects malformed variations unbalanced parens and illegal variation moves" {
+    assert parse_pgn_study("1. e4 (1... e5 *").is_none()
+    assert parse_pgn_study("1. e4 e5) *").is_none()
+    assert parse_pgn_study("1. e4 () *").is_none()
+    assert parse_pgn_study("(1. d4) 1. e4 *").is_none()
+    assert parse_pgn_study("1. e4 (1. e5) *").is_none()
+    assert parse_pgn_study("1. e4 e5 (1... Nf3) *").is_none()
+    assert parse_pgn_study("1. e4 (1. d4 1-0) *").is_none()
+}

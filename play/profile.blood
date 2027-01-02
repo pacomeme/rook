@@ -1,0 +1,848 @@
+namespace rook
+
+// Personal learning profile: 1-tap reflection tags, Triumphs log,
+// 12-game gated 6-Pillar & Opening Weather diagnostics, and Two-Loss Cool-Down.
+
+const PROFILE_MIN_GAMES: u64 = 12
+priv const PROFILE_MAX_GAME_RECORDS: u64 = 256
+priv const PROFILE_MAX_TRIUMPHS: u64 = 64
+
+@derive(Copy, Eq)
+enum ReflectionTag { MissedReply, RushedAhead, MissedMotif, Impatience }
+
+fn ReflectionTag.label(tag: ReflectionTag) -> str {
+    match tag {
+        .MissedReply => "Missed a reply"
+        .RushedAhead => "Rushed ahead"
+        .MissedMotif => "Missed the motif"
+        .Impatience => "Lost patience"
+    }
+}
+
+fn ReflectionTag.code(tag: ReflectionTag) -> str {
+    match tag {
+        .MissedReply => "MR"
+        .RushedAhead => "RA"
+        .MissedMotif => "MM"
+        .Impatience => "IM"
+    }
+}
+
+fn ReflectionTag.from_code(code: str) -> Option<ReflectionTag> {
+    match code {
+        "MR" => .Some(.MissedReply)
+        "RA" => .Some(.RushedAhead)
+        "MM" => .Some(.MissedMotif)
+        "IM" => .Some(.Impatience)
+        _ => .None
+    }
+}
+
+struct Triumph {
+    id: u64
+    fen: str
+    move_uci: str
+    san: str
+    title: str
+    detail: str
+    kind: MomentKind
+    created_sec: u64
+}
+
+struct GameRecord {
+    eco: str
+    opening: str
+    human_side: Side
+    result: i64
+    blunders: u64
+    saves: u64
+    endgame_drops: u64
+    converted_lead: bool
+    lost_lead: bool
+    opening_exit_ply: u64
+    motif: str
+    tags: Vec<ReflectionTag>
+    played_sec: u64
+}
+
+struct OpeningWeatherRow {
+    eco: str
+    opening: str
+    games: u64
+    wins: u64
+    draws: u64
+    losses: u64
+}
+
+struct SixPillarSummary {
+    games_counted: u64
+    opening_note: str
+    tactics_note: str
+    conversion_note: str
+    resourcefulness_note: str
+    endgame_note: str
+    opening_weather: str
+    biggest_gap_opening: str
+    focus_title: str
+    focus_detail: str
+    focus_motif: str
+    top_reflection: Option<ReflectionTag>
+}
+
+struct CoolDownPrompt {
+    consecutive_losses: u64
+    title: str
+    detail: str
+    suggestion_label: str
+}
+
+priv fn profile_sanitize_field(text: str, max_bytes: u64) -> str {
+    let cleaned = text.replace("|", " ").replace("\n", " ").replace("\r", " ").replace("\t", " ").replace("!!", "")
+    let trimmed = std.text.trim_view(cleaned).to_owned()
+    let bytes = std.bytes.of_str(trimmed)
+    if bytes.len() <= max_bytes { return trimmed }
+    let end = max_bytes
+    while end > 0 && (bytes[end] & 0xc0) == 0x80 {
+        end -= 1
+    }
+    let slice = std.text.from_utf8_slice(bytes.view_of()[0..end]) catch {
+        std.Malformed { .. } => return ""
+    }
+    std.text.trim_view(slice).to_owned()
+}
+
+priv fn profile_hash_str(text: str) -> u64 {
+    let h: u64 = 14695981039346656037u64
+    let bytes = std.bytes.of_str(text)
+    for i in 0..bytes.len() {
+        h ^= bytes[i].to_u64()
+        h = h.wrapping_mul(1099511628211u64)
+    }
+    h
+}
+
+priv fn profile_move_uci(m: Move) -> str {
+    let a: u64 = m.origin
+    let b: u64 = m.target
+    let out = "${file_name(a)}${8 - a / 8}${file_name(b)}${8 - b / 8}"
+    if m.promotion is .Some(p) {
+        let ch = match p {
+            .Queen => "q"
+            .Rook => "r"
+            .Bishop => "b"
+            .Knight => "n"
+        }
+        out.push(ch)
+    }
+    out
+}
+
+priv fn profile_parse_uci_sq(s: str, offset: u64) -> Option<u64> {
+    if offset + 2 > s.len() { return .None }
+    let f = s.byte(offset)
+    let r = s.byte(offset + 1)
+    if f < 97 || f > 104 || r < 49 || r > 56 { return .None }
+    let file = (f - 97).to_u64()
+    let rank = 8 - (r - 48).to_u64()
+    .Some(rank * 8 + file)
+}
+
+priv fn profile_parse_uci_move(uci: str) -> Option<Move> {
+    if uci.len() != 4 && uci.len() != 5 { return .None }
+    let .Some(a) = profile_parse_uci_sq(uci, 0) else { return .None }
+    let .Some(b) = profile_parse_uci_sq(uci, 2) else { return .None }
+    let promo: Option<Promotion> = if uci.len() == 5 {
+        match uci[4..5] {
+            "q" | "Q" => .Some(.Queen)
+            "r" | "R" => .Some(.Rook)
+            "b" | "B" => .Some(.Bishop)
+            "n" | "N" => .Some(.Knight)
+            _ => return .None
+        }
+    } else { .None }
+    Move.from_indices(a, b, promo)
+}
+
+priv fn profile_move_san(before: Layout, m: Move) -> str {
+    let .Some(piece) = before.cells[m.origin] else { return "" }
+    let san = before.algebraic(m, piece)
+    if before.after(m) is .Some(after) {
+        if after.checked(after.turn) {
+            san.push(if after.has_move() { "+" } else { "#" })
+        }
+    }
+    san
+}
+
+priv fn triumph_id(fen: str, move_uci: str) -> u64 {
+    let h = profile_hash_str("$fen|$move_uci")
+    if h == 0 { 1 } else { h }
+}
+
+priv fn has_triumph_id(list: Vec<Triumph>, id: u64) -> bool {
+    for item in list {
+        if item.id == id { return true }
+    }
+    false
+}
+
+priv fn is_winning_tactic_motif(title: str) -> bool {
+    match title {
+        "Fork" | "Pin" | "Skewer" | "Discovered check" | "Discovered attack" |
+        "Tactical sacrifice" | "Back-rank mate" | "Smothered mate" | "Mate in one" |
+        "Forced mate" => true
+        _ => false
+    }
+}
+
+// Harvests ResourcefulSave moments, clean checkmate deliveries, and strong winning
+// combinations for focus_side, deduplicated by deterministic hash id.
+fn harvest_triumphs(source: Position, moments: Vec<Advice>, focus_side: Option<Side>,
+    now_sec: u64) -> Vec<Triumph> {
+    let out: Vec<Triumph> = []
+    if source.played.is_empty() { return out }
+
+    let cur = source.root()
+    for ply in 0..source.played.len() {
+        let played = source.played[ply]
+        let mover = cur.layout.turn
+        let side_ok = if focus_side is .Some(human) { mover == human } else { true }
+
+        if side_ok {
+            let fen = cur.fen()
+            let move_uci = profile_move_uci(played)
+            let san = profile_move_san(cur.layout, played)
+            let id = triumph_id(fen, move_uci)
+
+            let picked_title = ""
+            let picked_detail = ""
+            let picked_kind: MomentKind = .Hint
+            // 1. Check annotated review moments at this ply.
+            let matched = for a in moments {
+                if a.ply != ply { continue }
+                if a.kind == .ResourcefulSave {
+                    picked_title = profile_sanitize_field(
+                        if a.title.is_empty() { "Resourceful save" } else { a.title.clone() }, 48)
+                    picked_detail = profile_sanitize_field(
+                        if a.detail.is_empty() { "Held the balance under pressure with $san." } else { a.detail.clone() }, 200)
+                    picked_kind = .ResourcefulSave
+                    break true
+                }
+                if a.suggestion == played && is_winning_tactic_motif(a.title) {
+                    let clean_title = if a.title == "Mate in one" { "Checkmate" } else { a.title.clone() }
+                    picked_title = profile_sanitize_field(clean_title, 48)
+                    picked_detail = profile_sanitize_field(
+                        if a.detail.is_empty() { "$san found a decisive tactic." } else { a.detail.clone() }, 200)
+                    picked_kind = .Hint
+                    break true
+                }
+            } else { false }
+
+            // 2. Direct checkmate delivery check even if review omitted it.
+            if !matched {
+                if cur.layout.after(played) is .Some(after) {
+                    if after.checked(after.turn) && !after.has_move() {
+                        picked_title = "Checkmate"
+                        picked_detail = "$san delivered checkmate."
+                        picked_kind = .Hint
+                        matched = true
+                    } else if ply > 0 {
+                        // 3. Strong non-recapture tactical combination verified via FastBoard.
+                        let is_recap = cur.layout.capture(played.origin, played.target) &&
+                            played.target == source.played[ply - 1].target
+                        if !is_recap {
+                            let fb = FastBoard.from_layout(cur.layout)
+                            let see_val = fb.see(played)
+                            let (motif, detail, _) = classify_move(cur.layout, played, [played], 300)
+                            if is_winning_tactic_motif(motif) && (see_val >= 150 || after.checked(after.turn)) {
+                                picked_title = profile_sanitize_field(motif, 48)
+                                picked_detail = profile_sanitize_field(
+                                    if detail.is_empty() { "$san created a winning combination." } else { detail }, 200)
+                                picked_kind = .Hint
+                                matched = true
+                            }
+                        }
+                    }
+                }
+            }
+
+            if matched && !picked_title.is_empty() && !has_triumph_id(out, id) {
+                out.push(Triumph {
+                    id,
+                    fen,
+                    move_uci,
+                    san,
+                    title: picked_title,
+                    detail: picked_detail,
+                    kind: picked_kind,
+                    created_sec: now_sec,
+                })
+            }
+        }
+
+        if !cur.commit(played) { break }
+    }
+    out
+}
+
+priv fn evict_triumph_index(log: Vec<Triumph>) -> u64 {
+    let pick: u64 = 0
+    for i in 1..log.len() {
+        if log[i].created_sec <= log[pick].created_sec {
+            pick = i
+        }
+    }
+    pick
+}
+
+fn upsert_triumph(mut log: Vec<Triumph>, move t: Triumph, max_items: u64 = 64) -> bool {
+    if max_items == 0 { return false }
+    let clean_fen = profile_sanitize_field(t.fen, 128)
+    let clean_uci = profile_sanitize_field(t.move_uci, 8)
+    let clean_san = profile_sanitize_field(t.san, 16)
+    let clean_title = profile_sanitize_field(t.title, 48)
+    let clean_detail = profile_sanitize_field(t.detail, 200)
+    for i in 0..log.len() {
+        if log[i].id == t.id {
+            let earliest = std.num.min(log[i].created_sec, t.created_sec)
+            log[i] = Triumph {
+                id: t.id,
+                fen: clean_fen,
+                move_uci: clean_uci,
+                san: clean_san,
+                title: clean_title,
+                detail: clean_detail,
+                kind: t.kind,
+                created_sec: earliest,
+            }
+            return true
+        }
+    }
+
+    let clean = Triumph {
+        id: t.id,
+        fen: clean_fen,
+        move_uci: clean_uci,
+        san: clean_san,
+        title: clean_title,
+        detail: clean_detail,
+        kind: t.kind,
+        created_sec: t.created_sec,
+    }
+    let next = Vec.with_capacity<Triumph>(std.num.min(log.len() + 1, max_items))
+    next.push(move clean)
+    let evict: Option<u64> = if log.len() >= max_items { .Some(evict_triumph_index(log)) } else { .None }
+    for i in 0..log.len() {
+        if evict == .Some(i) { continue }
+        if next.len() >= max_items { break }
+        next.push(log[i].clone())
+    }
+    log = move next
+    true
+}
+
+fn encode_triumphs(log: Vec<Triumph>) -> str {
+    let out = ""
+    let limit = std.num.min(log.len(), PROFILE_MAX_TRIUMPHS)
+    for i in 0..limit {
+        let t = log[i].clone()
+        let kind_s = match t.kind {
+            .Hint => "H"
+            .TurningPoint => "T"
+            .MissedChance => "M"
+            .ResourcefulSave => "R"
+        }
+        let fen = profile_sanitize_field(t.fen, 128)
+        let uci = profile_sanitize_field(t.move_uci, 8)
+        let san = profile_sanitize_field(t.san, 16)
+        let title = profile_sanitize_field(t.title, 48)
+        let detail = profile_sanitize_field(t.detail, 200)
+        out.push("T1|${t.id}|$fen|$uci|$san|$title|$detail|$kind_s|${t.created_sec}\n")
+    }
+    out
+}
+
+fn decode_triumphs(text: str) -> Vec<Triumph> {
+    let out: Vec<Triumph> = []
+    if text.is_empty() { return out }
+    let lines = text.lines()
+    for line in lines {
+        if out.len() >= PROFILE_MAX_TRIUMPHS { break }
+        if line.is_empty() { continue }
+        let parts = line.split("|")
+        if parts.len() != 9 || parts[0] != "T1" { continue }
+        let id = std.num.parse_u64(parts[1]) catch {
+            std.Malformed { .. } => continue
+            std.Overflow { .. } => continue
+        }
+        let .Some(pos) = Position.from_fen(parts[2]) else { continue }
+        let .Some(m) = profile_parse_uci_move(parts[3]) else { continue }
+        if pos.layout.after(m).is_none() { continue }
+        let san = profile_sanitize_field(parts[4], 16)
+        let title = profile_sanitize_field(parts[5], 48)
+        let detail = profile_sanitize_field(parts[6], 200)
+        if san.is_empty() || title.is_empty() { continue }
+        let kind: MomentKind = match parts[7] {
+            "H" => .Hint
+            "T" => .TurningPoint
+            "M" => .MissedChance
+            "R" => .ResourcefulSave
+            _ => continue
+        }
+        let created_sec = std.num.parse_u64(parts[8]) catch {
+            std.Malformed { .. } => continue
+            std.Overflow { .. } => continue
+        }
+        if has_triumph_id(out, id) { continue }
+        out.push(Triumph {
+            id,
+            fen: pos.fen(),
+            move_uci: profile_move_uci(m),
+            san,
+            title,
+            detail,
+            kind,
+            created_sec,
+        })
+    }
+    out
+}
+
+fn opening_weather_summary(history: Vec<GameRecord>, limit: u64 = 5) -> Vec<OpeningWeatherRow> {
+    let rows: Vec<OpeningWeatherRow> = []
+    if history.is_empty() || limit == 0 { return rows }
+
+    for r in history {
+        let eco = profile_sanitize_field(r.eco, 8)
+        let opening = profile_sanitize_field(r.opening, 64)
+        if eco.is_empty() && opening.is_empty() {
+            opening = "Unclassified"
+        }
+        let w: u64 = if r.result > 0 { 1 } else { 0 }
+        let d: u64 = if r.result == 0 { 1 } else { 0 }
+        let l: u64 = if r.result < 0 { 1 } else { 0 }
+
+        let matched = for i in 0..rows.len() {
+            if rows[i].eco == eco && rows[i].opening == opening {
+                rows[i].games += 1
+                rows[i].wins += w
+                rows[i].draws += d
+                rows[i].losses += l
+                break true
+            }
+        } else { false }
+        if !matched {
+            rows.push(OpeningWeatherRow {
+                eco,
+                opening,
+                games: 1,
+                wins: w,
+                draws: d,
+                losses: l,
+            })
+        }
+    }
+
+    rows.sort_by { a, b =>
+        if a.games != b.games { return std.Ord.cmp(b.games, a.games) }
+        if a.losses != b.losses { return std.Ord.cmp(b.losses, a.losses) }
+        if a.eco != b.eco { return std.Ord.cmp(a.eco, b.eco) }
+        std.Ord.cmp(a.opening, b.opening)
+    }
+
+    let cap = std.num.min(rows.len(), limit)
+    let out = Vec.with_capacity<OpeningWeatherRow>(cap)
+    for i in 0..cap {
+        out.push(rows[i].clone())
+    }
+    out
+}
+
+priv fn profile_top_motif(history: Vec<GameRecord>) -> str {
+    let names: Vec<str> = []
+    let counts: Vec<u64> = []
+    for r in history {
+        let label = profile_sanitize_field(r.motif, 48)
+        if label.is_empty() { continue }
+        let matched = for i in 0..names.len() {
+            if names[i] == label {
+                counts[i] += 1
+                break true
+            }
+        } else { false }
+        if !matched {
+            names.push(move label)
+            counts.push(1)
+        }
+    }
+    let pairs = Vec.with_capacity<(str, u64)>(names.len())
+    for i in 0..names.len() {
+        pairs.push((names[i].clone(), counts[i]))
+    }
+    if pairs.is_empty() { return "" }
+    pairs.sort_by { a, b =>
+        if a.1 != b.1 { return std.Ord.cmp(b.1, a.1) }
+        std.Ord.cmp(a.0, b.0)
+    }
+    pairs[0].0.clone()
+}
+
+priv fn profile_top_reflection(history: Vec<GameRecord>) -> Option<ReflectionTag> {
+    let counts: [u64; 4] = [0; 4]
+    for r in history {
+        for tag in r.tags {
+            let idx: u64 = match tag {
+                .MissedReply => 0
+                .RushedAhead => 1
+                .MissedMotif => 2
+                .Impatience => 3
+            }
+            counts[idx] += 1
+        }
+    }
+    let best_idx: u64 = 0
+    let best_cnt: u64 = counts[0]
+    for i in 1..4 {
+        if counts[i] > best_cnt {
+            best_cnt = counts[i]
+            best_idx = i
+        }
+    }
+    if best_cnt == 0 { return .None }
+    match best_idx {
+        0 => .Some(.MissedReply)
+        1 => .Some(.RushedAhead)
+        2 => .Some(.MissedMotif)
+        _ => .Some(.Impatience)
+    }
+}
+
+priv fn weather_row_label(row: OpeningWeatherRow) -> str {
+    if !row.opening.is_empty() { row.opening.clone() } else { row.eco.clone() }
+}
+
+// 6-Pillar diagnostics across local games. Strictly returns .None below
+// PROFILE_MIN_GAMES (12) and uses qualitative chess language without accuracy %.
+fn profile_six_pillars(history: Vec<GameRecord>) -> Option<SixPillarSummary> {
+    let n = history.len()
+    if n < PROFILE_MIN_GAMES { return .None }
+
+    let total_exit_ply: u64 = 0
+    let early_exits: u64 = 0
+    let total_blunders: u64 = 0
+    let total_saves: u64 = 0
+    let save_games: u64 = 0
+    let total_eg_drops: u64 = 0
+    let eg_drop_games: u64 = 0
+    let converted_leads: u64 = 0
+    let lost_leads: u64 = 0
+
+    for r in history {
+        total_exit_ply += r.opening_exit_ply
+        if r.opening_exit_ply <= 6 { early_exits += 1 }
+        total_blunders += r.blunders
+        total_saves += r.saves
+        if r.saves > 0 { save_games += 1 }
+        total_eg_drops += r.endgame_drops
+        if r.endgame_drops > 0 { eg_drop_games += 1 }
+        if r.converted_lead { converted_leads += 1 }
+        if r.lost_lead { lost_leads += 1 }
+    }
+
+    let top_motif = profile_top_motif(history)
+    let top_reflection = profile_top_reflection(history)
+
+    // 1. Opening pillar
+    let opening_note = if early_exits * 2 >= n {
+        "Games often leave familiar lines early before move 4."
+    } else if total_exit_ply >= n * 10 && early_exits * 4 <= n {
+        "Steady opening foundations across your recent games."
+    } else {
+        "Generally sound openings with occasional early sidelines."
+    }
+
+    // 2. Tactics pillar
+    let tactics_note = if total_blunders * 2 <= n {
+        "Sharp tactical awareness with very few unforced slips."
+    } else if total_blunders >= n * 2 {
+        if !top_motif.is_empty() {
+            "Tactical swings often center on $top_motif."
+        } else {
+            "Tactical moments decide most of your recent games."
+        }
+    } else {
+        if !top_motif.is_empty() {
+            "Steady tactical footing; $top_motif appears most often."
+        } else {
+            "Steady tactical play with a few sharp moments to review."
+        }
+    }
+
+    // 3. Converting Leads pillar
+    let lead_games = converted_leads + lost_leads
+    let conversion_note = if lead_games == 0 {
+        "Few recent games reached a clear early lead."
+    } else if lost_leads == 0 {
+        "Advantages were converted reliably once a lead appeared."
+    } else if lost_leads > converted_leads {
+        "Several promising positions slipped before the finish."
+    } else {
+        "Most leads held, with a few advantages slipping under pressure."
+    }
+
+    // 4. Resourcefulness pillar
+    let resourcefulness_note = if save_games * 3 >= n {
+        "Strong defensive grit when positions get uncomfortable."
+    } else if total_saves > 0 {
+        "Found key defensive resources in several tough positions."
+    } else {
+        "Few defensive saves recorded; looking for counterplay under pressure can help."
+    }
+
+    // 5. Endgame pillar
+    let endgame_note = if total_eg_drops == 0 {
+        "Calm and steady technique in simplified positions."
+    } else if eg_drop_games * 3 >= n {
+        "Endgames are a recurring source of late swings."
+    } else {
+        "Mostly steady endgames with a few late-stage slips."
+    }
+
+    // 6. Opening Weather pillar
+    let weather_rows = opening_weather_summary(history, n)
+    let gap_row: Option<OpeningWeatherRow> = .None
+    let gap_score: u64 = 0
+    let best_row: Option<OpeningWeatherRow> = .None
+    let best_score: i64 = -100_000
+    let best_games: u64 = 0
+
+    for row in weather_rows {
+        if row.games < 2 { continue }
+        let net = row.wins.to_i64() - row.losses.to_i64()
+        if best_row.is_none() || net > best_score || (net == best_score && row.games > best_games) {
+            best_score = net
+            best_games = row.games
+            best_row = .Some(row.clone())
+        }
+        if row.losses > 0 {
+            let weakness = (row.losses * 1000 + row.draws * 200) / row.games + row.losses * 10
+            if gap_row.is_none() || weakness > gap_score {
+                gap_score = weakness
+                gap_row = .Some(row.clone())
+            }
+        }
+    }
+
+    let biggest_gap_opening = if gap_row is .Some(gr) { weather_row_label(gr) } else { "" }
+    let opening_weather = if gap_row is .Some(gr) {
+        let gname = weather_row_label(gr)
+        if best_row is .Some(br) && weather_row_label(br) != gname && br.wins > br.losses {
+            let bname = weather_row_label(br)
+            "Best results in $bname; $gname has been tougher (${gr.losses} losses in ${gr.games} games)."
+        } else {
+            "$gname has been the trickiest recurring opening (${gr.losses} losses in ${gr.games} games)."
+        }
+    } else if best_row is .Some(br) {
+        let bname = weather_row_label(br)
+        "Comfortable results in $bname (${br.wins} wins in ${br.games} games)."
+    } else {
+        "Wide variety of openings with no single recurring trouble spot."
+    }
+
+    // Highest-leverage single training focus
+    let tactic_pressure = total_blunders * 100 / n
+    let conversion_pressure = if lost_leads >= 2 { lost_leads * 140 / n } else { 0 }
+    let endgame_pressure = if eg_drop_games >= 3 { total_eg_drops * 130 / n } else { 0 }
+    let opening_pressure = if !biggest_gap_opening.is_empty() && early_exits * 3 >= n {
+        110
+    } else if early_exits * 2 >= n {
+        95
+    } else {
+        0
+    }
+
+    let focus_title = ""
+    let focus_detail = ""
+    let focus_motif = ""
+
+    if endgame_pressure >= tactic_pressure && endgame_pressure >= conversion_pressure &&
+        endgame_pressure >= opening_pressure && endgame_pressure > 0 {
+        focus_title = "Endgame technique"
+        focus_detail = "Several late positions slipped after simplification. Short king-and-pawn and rook drills will help."
+        focus_motif = if !top_motif.is_empty() { top_motif } else { "Endgame technique" }
+    } else if conversion_pressure >= tactic_pressure && conversion_pressure >= opening_pressure &&
+        conversion_pressure > 0 {
+        focus_title = "Converting advantages"
+        focus_detail = "You are reaching winning positions; pausing to check opponent counterplay will help lock them in."
+        focus_motif = if !top_motif.is_empty() { top_motif } else { "Calculation" }
+    } else if opening_pressure > tactic_pressure && opening_pressure > 0 {
+        focus_title = "Opening comfort"
+        focus_detail = if !biggest_gap_opening.is_empty() {
+            "Games in $biggest_gap_opening often turn tricky early. Reviewing the first few moves will steady the middlegame."
+        } else {
+            "Reviewing your first few moves will bring calmer middlegames."
+        }
+        focus_motif = if !top_motif.is_empty() { top_motif } else { "Opening principles" }
+    } else {
+        focus_title = if !top_motif.is_empty() { "Watch for $top_motif" } else { "Tactical check-ins" }
+        focus_detail = if !top_motif.is_empty() {
+            "$top_motif came up repeatedly across recent games. Try a few focused drills."
+        } else {
+            "Pause before forcing moves to scan opponent checks and captures."
+        }
+        focus_motif = if !top_motif.is_empty() { top_motif } else { "Tactics" }
+    }
+
+    .Some(SixPillarSummary {
+        games_counted: n,
+        opening_note,
+        tactics_note,
+        conversion_note,
+        resourcefulness_note,
+        endgame_note,
+        opening_weather,
+        biggest_gap_opening,
+        focus_title,
+        focus_detail,
+        focus_motif,
+        top_reflection,
+    })
+}
+
+fn encode_game_records(history: Vec<GameRecord>) -> str {
+    let out = ""
+    let limit = std.num.min(history.len(), PROFILE_MAX_GAME_RECORDS)
+    for i in 0..limit {
+        let r = history[i].clone()
+        let eco = profile_sanitize_field(r.eco, 8)
+        let opening = profile_sanitize_field(r.opening, 64)
+        let side_s = if r.human_side == .White { "W" } else { "B" }
+        let res_s = if r.result > 0 { "1" } else if r.result < 0 { "-1" } else { "0" }
+        let conv_s = if r.converted_lead { "1" } else { "0" }
+        let lost_s = if r.lost_lead { "1" } else { "0" }
+        let motif = profile_sanitize_field(r.motif, 48)
+        let tags_s = ""
+        for j in 0..r.tags.len() {
+            if j > 0 { tags_s.push(",") }
+            tags_s.push(r.tags[j].code())
+        }
+        out.push("G1|$eco|$opening|$side_s|$res_s|${r.blunders}|${r.saves}|${r.endgame_drops}|$conv_s|$lost_s|${r.opening_exit_ply}|$motif|$tags_s|${r.played_sec}\n")
+    }
+    out
+}
+
+fn decode_game_records(text: str) -> Vec<GameRecord> {
+    let out: Vec<GameRecord> = []
+    if text.is_empty() { return out }
+    let lines = text.lines()
+    for line in lines {
+        if out.len() >= PROFILE_MAX_GAME_RECORDS { break }
+        if line.is_empty() { continue }
+        let parts = line.split("|")
+        if parts.len() != 14 || parts[0] != "G1" { continue }
+
+        let eco = profile_sanitize_field(parts[1], 8)
+        let opening = profile_sanitize_field(parts[2], 64)
+        let human_side: Side = match parts[3] {
+            "W" => .White
+            "B" => .Black
+            _ => continue
+        }
+        let result: i64 = match parts[4] {
+            "1" => 1
+            "0" => 0
+            "-1" => -1
+            _ => continue
+        }
+        let blunders = std.num.parse_u64(parts[5]) catch {
+            std.Malformed { .. } => continue
+            std.Overflow { .. } => continue
+        }
+        let saves = std.num.parse_u64(parts[6]) catch {
+            std.Malformed { .. } => continue
+            std.Overflow { .. } => continue
+        }
+        let endgame_drops = std.num.parse_u64(parts[7]) catch {
+            std.Malformed { .. } => continue
+            std.Overflow { .. } => continue
+        }
+        let converted_lead = match parts[8] {
+            "1" => true
+            "0" => false
+            _ => continue
+        }
+        let lost_lead = match parts[9] {
+            "1" => true
+            "0" => false
+            _ => continue
+        }
+        let opening_exit_ply = std.num.parse_u64(parts[10]) catch {
+            std.Malformed { .. } => continue
+            std.Overflow { .. } => continue
+        }
+        let motif = profile_sanitize_field(parts[11], 48)
+
+        let tags: Vec<ReflectionTag> = []
+        let bad_tag = false
+        if !parts[12].is_empty() {
+            let items = parts[12].split(",")
+            for item in items {
+                let .Some(tag) = ReflectionTag.from_code(item) else {
+                    bad_tag = true
+                    break
+                }
+                tags.push(tag)
+            }
+        }
+        if bad_tag { continue }
+
+        let played_sec = std.num.parse_u64(parts[13]) catch {
+            std.Malformed { .. } => continue
+            std.Overflow { .. } => continue
+        }
+
+        out.push(GameRecord {
+            eco,
+            opening,
+            human_side,
+            result,
+            blunders,
+            saves,
+            endgame_drops,
+            converted_lead,
+            lost_lead,
+            opening_exit_ply,
+            motif,
+            tags,
+            played_sec,
+        })
+    }
+    out
+}
+
+fn check_two_loss_cooldown(history: Vec<GameRecord>, now_sec: u64,
+    window_sec: u64 = 1800) -> Option<CoolDownPrompt> {
+    if history.len() < 2 { return .None }
+    let consecutive: u64 = 0
+    let idx = history.len()
+    while idx > 0 {
+        idx -= 1
+        let r = history[idx]
+        if r.result >= 0 { break }
+        if r.played_sec > now_sec || now_sec - r.played_sec > window_sec { break }
+        consecutive += 1
+    }
+    if consecutive < 2 { return .None }
+
+    let title = if consecutive == 2 {
+        "Two tough games in a row"
+    } else {
+        "$consecutive tough games in a row"
+    }
+    .Some(CoolDownPrompt {
+        consecutive_losses: consecutive,
+        title,
+        detail: "Replay the turning point, try 3 quick drills, or take a breather.",
+        suggestion_label: "Try 3 quick drills",
+    })
+}

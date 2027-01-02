@@ -79,7 +79,7 @@ nav .brand { color: #fffcf4; margin-right: auto; font-size: 1.75rem; font-weight
 #play { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 8%; align-items: center; }
 #play:not(:target) aside { display: none; }
 #play > .back { display: none; }
-body:has(#play:target) { display: grid; background: #0c0c0e; }
+body:has(#play:target) { display: grid; grid-template-columns: minmax(0, 1fr); background: #0c0c0e; }
 .site:has(#play:target) > :not(#play) { display: none; }
 #play:target { grid-template-columns: min(60%, max(340px, 100svh - 224px)) 1fr; padding-bottom: 18px; }
 #play:target > .back { display: block; grid-column: 1 / -1; width: fit-content; padding: 18px 0; font-size: 1.15rem; }
@@ -290,6 +290,16 @@ aside h2, #desktop h2 { margin: 0; font-size: 2.6rem; font-weight: 570; line-hei
 }
 #play :is(#shortcuts-btn, #palette-btn) span { display: none; }
 #play :is(header, footer) .tool { white-space: nowrap; }
+/* The hosted board shares a single row between navigation and game actions. */
+@container game-window (width < 420px) {
+  #play :is(header, footer) .tool { padding-inline: 5px; }
+  #play #help { font-size: 0; gap: 0; }
+  #play #help svg { display: block; }
+}
+@container game-window (width < 350px) {
+  #play #new { font-size: 0; gap: 0; }
+  #play #new svg { display: block; }
+}
 @media (display-mode: fullscreen) {
   body { display: grid; background: #0c0c0e; }
   .site, .site:not(:has(#play:target)) { width: auto; display: block; }

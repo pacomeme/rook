@@ -870,3 +870,224 @@ test "GameReview.arc synthesizes calm 2-sentence narratives for human, two-playe
     assert rev_d.moments().is_empty()
     assert arc_d.contains("The game ended in a draw with no clear turning point.")
 }
+
+test "classify_move detects Anastasia's, Hook, and Arabian mates without misfiring on regular mates" {
+    // Anastasia's mate: Ne7 + Rh5# trapping Kh7 with pawn on g7.
+    let anastasia = diagram("8/4N1pk/8/8/8/8/8/6KR", .White)
+    let rh5 = Move { origin: 63, target: 39 }
+    let (t_ana, d_ana, f_ana) = classify_move(anastasia, rh5, [rh5], SEARCH_MATE - 1)
+    assert t_ana == "Anastasia's mate"
+    assert d_ana.contains("Anastasia")
+    assert f_ana == [.Some(Square(15)), .None]
+
+    // Hook mate: Rh7# defended by Nf6, which is protected by Pe5, against Kh8.
+    let hook = diagram("7k/8/5N2/4P3/8/8/8/6KR", .White)
+    let rh7 = Move { origin: 63, target: 15 }
+    let (t_hook, d_hook, f_hook) = classify_move(hook, rh7, [rh7], SEARCH_MATE - 1)
+    assert t_hook == "Hook mate"
+    assert d_hook.contains("hook")
+    assert f_hook == [.Some(Square(7)), .None]
+
+    // Arabian mate: Rg8# supported by Nf6 against corner Kh8.
+    let arabian = diagram("7k/8/5N2/8/8/8/8/6RK", .White)
+    let rg8 = Move { origin: 62, target: 6 }
+    let (t_arab, d_arab, f_arab) = classify_move(arabian, rg8, [rg8], SEARCH_MATE - 1)
+    assert t_arab == "Arabian mate"
+    assert d_arab.contains("Arabian")
+    assert f_arab == [.Some(Square(7)), .None]
+
+    // Standard mate does not misfire as a named mate.
+    let regular = diagram("7k/8/6K1/8/3Q4/8/8/8", .White)
+    let qg7 = Move { origin: 35, target: 14 }
+    let (t_reg, _, _) = classify_move(regular, qg7, [qg7], SEARCH_MATE - 1)
+    assert t_reg == "Mate in one"
+}
+
+test "classify_move detects multi-ply PV motifs and rejects routine trades" {
+    // 1. Deflection: Qd5 Qxd5 Re8# (Black queen on d7 guards e8 diagonally; Qxd5 leaves e8 undefended).
+    let defl_b = diagram("6k1/3q1ppp/8/8/8/3Q4/8/4R1K1", .White)
+    let qd5 = Move { origin: 43, target: 27 }
+    let qxd5 = Move { origin: 11, target: 27 }
+    let re8 = Move { origin: 60, target: 4 }
+    let (t_defl, d_defl, f_defl) = classify_move(defl_b, qd5, [qd5, qxd5, re8], SEARCH_MATE - 3)
+    assert t_defl == "Deflection"
+    assert d_defl.contains("Qd5")
+    assert has_focal(f_defl, 4)
+
+    // 2. Decoy / Attraction: Rxh7+ Kxh7 Nf6+ Kg7 Nxe8 winning the queen via royal fork.
+    let decoy_b = diagram("4q2k/5p1p/8/3N4/8/8/7R/6K1", .White)
+    let rxh7 = Move { origin: 55, target: 15 }
+    let kxh7 = Move { origin: 7, target: 15 }
+    let nf6 = Move { origin: 27, target: 21 }
+    let kg7 = Move { origin: 15, target: 14 }
+    let nxe8 = Move { origin: 21, target: 4 }
+    let (t_dec, d_dec, f_dec) = classify_move(decoy_b, rxh7, [rxh7, kxh7, nf6, kg7, nxe8], 600)
+    assert t_dec == "Decoy"
+    assert d_dec.contains("h7")
+    assert has_focal(f_dec, 15)
+
+    // 3. Overloading: Qd6 guards both Nd5 and Bf6; Nxd5 Qxd5 Bxf6.
+    let over_b = diagram("4k3/8/3q1b2/3n2B1/8/2N5/8/4K3", .White)
+    let nxd5 = Move { origin: 42, target: 27 }
+    let qxd5 = Move { origin: 19, target: 27 }
+    let bxf6 = Move { origin: 30, target: 21 }
+    let (t_over, d_over, f_over) = classify_move(over_b, nxd5, [nxd5, qxd5, bxf6], 320)
+    assert t_over == "Overloading"
+    assert d_over.contains("d6") && d_over.contains("f6")
+    assert has_focal(f_over, 19) && has_focal(f_over, 21)
+
+    // 4. Interference: Nd6+ cuts Rd8 off from Qd4; Kf8 Qxd4.
+    let int_b = diagram("3rk3/8/8/8/2Nq3Q/8/8/4K3", .White)
+    let nd6 = Move { origin: 34, target: 19 }
+    let kf8 = Move { origin: 4, target: 5 }
+    let qxd4 = Move { origin: 39, target: 35 }
+    let (t_int, d_int, f_int) = classify_move(int_b, nd6, [nd6, kf8, qxd4], 900)
+    assert t_int == "Interference"
+    assert d_int.contains("d8") && d_int.contains("d4")
+    assert has_focal(f_int, 3) && has_focal(f_int, 35)
+
+    // 5. Clearance: Re8 vacates e5 on the e-file for Rxe8 Rxe8 Qxe8#.
+    let clr_b = diagram("5rk1/5ppp/8/4R3/8/8/4Q3/6K1", .White)
+    let re8 = Move { origin: 28, target: 4 }
+    let rxe8 = Move { origin: 5, target: 4 }
+    let qxe8 = Move { origin: 52, target: 4 }
+    let (t_clr, d_clr, f_clr) = classify_move(clr_b, re8, [re8, rxe8, qxe8], SEARCH_MATE - 3)
+    assert t_clr == "Clearance"
+    assert d_clr.contains("e5")
+    assert has_focal(f_clr, 28) && has_focal(f_clr, 4)
+
+    // 6. Intermezzo: Bb5+ in-between check before exd5.
+    let intm_b = diagram("4k3/2p2ppp/8/3r4/P3P3/8/5PPP/3Q1BK1", .White)
+    let bb5 = Move { origin: 61, target: 25 }
+    let c6 = Move { origin: 10, target: 18 }
+    let exd5 = Move { origin: 36, target: 27 }
+    let (t_intm, d_intm, f_intm) = classify_move(intm_b, bb5, [bb5, c6, exd5], 500)
+    assert t_intm == "Intermezzo"
+    assert d_intm.contains("d5")
+    assert has_focal(f_intm, 25) && has_focal(f_intm, 27)
+
+    // 7. Negative: routine Queen trade Qxd8+ Kxd8 Ke2 must not trigger multi-ply tactical motifs.
+    let trade_b = diagram("3qk3/8/8/8/8/8/8/3QK3", .White)
+    let qxd8 = Move { origin: 59, target: 3 }
+    let kxd8 = Move { origin: 4, target: 3 }
+    let ke2 = Move { origin: 60, target: 52 }
+    let (t_tr, _, _) = classify_move(trade_b, qxd8, [qxd8, kxd8, ke2], 0)
+    assert t_tr != "Deflection" && t_tr != "Decoy" && t_tr != "Overloading" &&
+        t_tr != "Interference" && t_tr != "Clearance" && t_tr != "Intermezzo"
+}
+
+test "classify_move detects Prophylaxis and Pawn break safely" {
+    // Prophylaxis: Rc1 stops ...Nc2+ winning Ra1.
+    let proph_b = diagram("6k1/5ppp/8/8/1n6/8/5PPP/R3K3", .White)
+    let rc1 = Move { origin: 56, target: 58 }
+    let (t_pr, d_pr, f_pr) = classify_move(proph_b, rc1, [rc1], 0)
+    assert t_pr == "Prophylaxis"
+    assert d_pr.contains("Nc2+")
+    assert has_focal(f_pr, 50)
+
+    // When already in check, null_move must not be called and move is classified as Escape check.
+    let in_chk_b = diagram("4r1k1/5ppp/8/8/8/8/5PPP/4K3", .White)
+    let kf1 = Move { origin: 60, target: 61 }
+    let (t_chk, _, _) = classify_move(in_chk_b, kf1, [kf1], -50)
+    assert t_chk == "Escape check"
+
+    // Pawn break: French 3... c5 challenges d4 and opens queen diagonal.
+    let break_b = diagram("rnbqkbnr/ppp2ppp/4p3/3pP3/3P4/8/PPP2PPP/RNBQKBNR", .Black)
+    let c5 = Move { origin: 10, target: 26 }
+    let (t_pb, d_pb, f_pb) = classify_move(break_b, c5, [c5], 0)
+    assert t_pb == "Pawn break"
+    assert d_pb.contains("d4")
+    assert has_focal(f_pb, 26) && has_focal(f_pb, 35)
+}
+
+test "Position.counterfactual evaluates blunders with refutation PV and sound alternatives" {
+    // 1. Fool's mate blunder 2. g4??
+    let fools = Position.opening()
+    assert fools.play(53, 45)
+    assert fools.play(12, 28)
+    let g4 = Move { origin: 54, target: 38 }
+    let .Some(cf_bad) = fools.counterfactual(g4, 6000) else { assert false; return }
+    assert cf_bad.attempt == g4
+    assert cf_bad.attempt_san == "g4"
+    assert cf_bad.reply == .Some(Move { origin: 3, target: 39 })
+    assert !cf_bad.refutation_pv.is_empty() && cf_bad.refutation_pv[0] == Move { origin: 3, target: 39 }
+    assert cf_bad.win_drop_pct >= 6
+    assert cf_bad.detail.contains("Qh4")
+
+    // 2. Deeper tactical blunder: Nd5?? -> cxd5 exd5
+    let .Some(n_to_p) = Position.from_fen("4k3/pp3ppp/2p2n2/8/4P3/2N5/PP3PPP/4K3 w - - 0 1") else {
+        assert false
+        return
+    }
+    let nd5 = Move { origin: 42, target: 27 }
+    let .Some(cf_deep) = n_to_p.counterfactual(nd5, 8000) else { assert false; return }
+    assert cf_deep.reply == .Some(Move { origin: 18, target: 27 })
+    assert cf_deep.refutation_pv.len() >= 2
+    assert cf_deep.win_drop_pct >= 6
+
+    // 3. Sound alternative: 1. d4 from opening
+    let open = Position.opening()
+    let d4 = Move { origin: 51, target: 35 }
+    let .Some(cf_ok) = open.counterfactual(d4, 4000) else { assert false; return }
+    assert cf_ok.win_drop_pct < 6
+    assert cf_ok.title == "Playable alternative"
+    assert !cf_ok.detail.is_empty()
+
+    // 4. Illegal move returns None.
+    assert open.counterfactual(Move { origin: 51, target: 27 }, 2000).is_none()
+}
+
+test "Layout.inspect_piece identifies all static piece roles accurately" {
+    // Empty square returns None.
+    let open = Layout.opening()
+    assert open.inspect_piece(Square(28)).is_none()
+
+    // Protected pawn on e2 in opening: defended by Qd1/Ke1/Bf1/Ng1, no enemy targets.
+    let .Some(pe2) = open.inspect_piece(Square(52)) else { assert false; return }
+    assert pe2.primary == .Protected
+    assert pe2.attackers == 0 && pe2.defenders != 0
+    assert pe2.targets.is_empty()
+
+    // Back-rank rook on a1 defends a2 and b1, with 0 own defenders.
+    let .Some(ra1) = open.inspect_piece(Square(56)) else { assert false; return }
+    assert ra1.attackers == 0 && ra1.defenders == 0
+    assert ra1.defended.len() == 2
+
+    // Hanging undefended knight on d5 attacked by Qd1.
+    let hang_b = diagram("4k3/8/8/3n4/8/8/8/3QK3", .White)
+    let .Some(r_hang) = hang_b.inspect_piece(Square(27)) else { assert false; return }
+    assert r_hang.primary == .Hanging
+    assert r_hang.attackers != 0 && r_hang.defenders == 0
+
+    // Hanging queen attacked by lesser piece (pawn) even when defended by rook.
+    let lesser_b = diagram("3rk3/8/8/3q4/4P3/8/8/4K3", .White)
+    let .Some(r_less) = lesser_b.inspect_piece(Square(27)) else { assert false; return }
+    assert r_less.primary == .Hanging
+    assert r_less.attackers != 0 && r_less.defenders != 0
+
+    // Pinned knight on c6.
+    let pin_b = diagram("4k3/1p6/2n5/1B6/8/8/8/4K3", .White)
+    let .Some(r_pin) = pin_b.inspect_piece(Square(18)) else { assert false; return }
+    assert r_pin.primary == .Pinned
+
+    // Trapped bishop on a5.
+    let trap_b = diagram("4k3/8/1p6/b7/1P6/2P5/8/4K3", .White)
+    let .Some(r_trap) = trap_b.inspect_piece(Square(24)) else { assert false; return }
+    assert r_trap.primary == .Trapped
+
+    // Overloaded queen on d6 solely guarding both attacked Rd3 and attacked Bf6.
+    let over_b = diagram("4k3/8/3q1b2/6B1/8/R2r4/8/4K3", .White)
+    let .Some(r_over) = over_b.inspect_piece(Square(19)) else { assert false; return }
+    assert r_over.primary == .Overloaded
+
+    // Sole defender on d6 guarding attacked Nd5.
+    let sole_b = diagram("4k3/8/3q4/3n4/8/2N5/8/4K3", .White)
+    let .Some(r_sole) = sole_b.inspect_piece(Square(19)) else { assert false; return }
+    assert r_sole.primary == .SoleDefender
+    assert r_sole.detail.contains("d5")
+
+    // Outpost knight on d5 supported by c4 pawn.
+    let out_b = diagram("4k3/8/8/3N4/2P5/8/8/4K3", .White)
+    let .Some(r_out) = out_b.inspect_piece(Square(27)) else { assert false; return }
+    assert r_out.primary == .Outpost
+}

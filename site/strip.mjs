@@ -8,6 +8,7 @@ const settings = {
   animate: 'Animate moves',
   sounds: 'Move sounds',
   blunderGuard: 'Blunder guard',
+  highContrast: 'High contrast',
 }
 const styleSummaries = {
   Balanced: 'Mixes tactics, structure and steady play.',
@@ -136,11 +137,11 @@ export function scoreMoves(list, moves, ply, action) {
     if (!paired) {
       if (entry.textContent !== move) entry.textContent = move
     } else if (entry.getAttribute('aria-label') !== move) {
-      const [number, san] = move.split(' ')
+      const [number, ...words] = move.split(' ')
       const black = number.endsWith('...')
       entry.setAttribute('aria-label', move)
       entry.parentNode.style.gridColumn = black ? '2' : '1'
-      entry.textContent = san
+      entry.textContent = words.join(' ')
       if (!black || i === 0) entry.prepend(element('span', 'number', number))
     }
   }
@@ -419,7 +420,10 @@ export function createStrip(root, action, preview) {
   function switches() {
     // Only Done persists a preview. Escape, Back and outside clicks restore
     // the last saved settings as the panel closes.
-    const draft = { set: prefs.set }
+    const draft = { set: prefs.set, notation: prefs.notation }
+    const notationGroup = element('div', 'segments')
+    notationGroup.setAttribute('role', 'group')
+    notationGroup.setAttribute('aria-label', 'Move notation')
     const picker = setPicker(set => {
       draft.set = set
       update()
@@ -430,6 +434,9 @@ export function createStrip(root, action, preview) {
       picker.select(draft.set)
       for (const item of items.querySelectorAll('[data-pref]')) {
         item.setAttribute('aria-checked', String(draft[item.dataset.pref]))
+      }
+      for (const item of notationGroup.children) {
+        item.setAttribute('aria-pressed', String(item.dataset.style === draft.notation))
       }
       preview(draft)
     }
@@ -444,10 +451,21 @@ export function createStrip(root, action, preview) {
       item.dataset.pref = key
       items.append(item)
     }
+    for (const [style, label] of [['San', 'SAN'], ['Fan', 'FAN'], ['Plain', 'Plain']]) {
+      const item = button(label, () => {
+        draft.notation = style
+        update()
+      })
+      item.dataset.style = style
+      item.setAttribute('aria-pressed', String(style === draft.notation))
+      notationGroup.append(item)
+    }
+    items.append(element('h3', 'play-heading', 'Move notation'), notationGroup)
     actions.replaceChildren(
       button('Restore defaults', () => {
         draft.set = 'Graphite'
-        for (const key of Object.keys(settings)) draft[key] = key !== 'blunderGuard'
+        draft.notation = 'San'
+        for (const key of Object.keys(settings)) draft[key] = key !== 'blunderGuard' && key !== 'highContrast'
         update()
       }),
       button('Cancel', cancel),
@@ -551,10 +569,11 @@ export function createStrip(root, action, preview) {
     status.textContent = game.status
     offer.hidden = !game.offered
     more.setAttribute('aria-label', game.offered ? 'More: draw offered' : 'More')
-    notation.textContent = game.moves.at(-1) || 'Start'
+    const entry = prefs.moves[game.moves.length - 1]
+    notation.textContent = prefs.notation === 'Plain' ? game.moves.at(-1) || 'Start' : entry || 'Start'
     last.hidden = !prefs.moves.length
     last.disabled = !prefs.moves.length
-    last.title = last.disabled ? 'No moves yet' : `${prefs.study ? 'Moves' : 'Review moves'}: ${notation.textContent}`
+    last.title = last.disabled ? 'No moves yet' : `${prefs.study ? 'Moves' : 'Review moves'}: ${entry || 'Start'}`
     last.setAttribute('aria-label', last.title)
     if (prefs.study) {
       last.setAttribute('aria-haspopup', 'dialog')

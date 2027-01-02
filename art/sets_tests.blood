@@ -37,3 +37,23 @@ test "only the empty seat has an open foot" {
         assert art_sample(filled, 12, 13).0 == if white { 255 } else { 16 }
     }
 }
+
+test "Okabe-Ito tokens and high-contrast effective_palette preserve ChessSet and expose accessible tokens" {
+    let tokens = okabe_ito_tokens()
+    assert tokens.alert == 0xD55E00
+    assert tokens.accent == 0x0072B2
+    assert tokens.accent_soft == 0x56B4E9
+    assert tokens.focus == 0xE69F00
+    assert tokens.pattern_marks
+
+    let hc = okabe_ito_palette()
+    assert hc.light != hc.dark
+    assert hc.light == 0xF5F4EE
+    assert hc.dark == 0x758A9B
+    assert hc.strip == 0x14181D
+
+    for set in SETS {
+        assert set.effective_palette(false) == set.palette()
+        assert set.effective_palette(true) == hc
+    }
+}

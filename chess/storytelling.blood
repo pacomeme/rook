@@ -1,0 +1,444 @@
+namespace rook
+
+// Humane post-game storytelling: internal volatility-weighted leverage,
+// paired 2-moment story arc (1 positive anchor + 1 learning moment),
+// phase narrative, and human-first "Gut Check" calibration.
+
+struct StoryArc {
+    phase_summary: str
+    positive: Option<Advice>
+    lesson: Option<Advice>
+    peak_ply: u64
+    has_positive: bool
+    has_lesson: bool
+}
+
+struct GutCheckResult {
+    guessed_ply: u64
+    peak_ply: u64
+    matched: bool
+    title: str
+    detail: str
+}
+
+priv fn story_sqrt(x: f64) -> f64 {
+    if x <= 0.0 { return 0.0 }
+    let g = if x > 1.0 { x * 0.5 } else { 1.0 }
+    for _ in 0..16 {
+        g = 0.5 * (g + x / g)
+    }
+    g
+}
+
+priv fn story_move_san(before: Layout, m: Move) -> str {
+    let .Some(piece) = before.cells[m.origin] else { return "" }
+    let san = before.algebraic(m, piece)
+    if before.after(m) is .Some(after) {
+        if after.checked(after.turn) {
+            san.push(if after.has_move() { "+" } else { "#" })
+        }
+    }
+    san
+}
+
+priv fn story_side_wp(white_wp: u64, side: Side) -> u64 {
+    let clamped = std.num.min(white_wp, 100u64)
+    if side == .White { clamped } else { 100 - clamped }
+}
+
+priv fn story_non_pawn_points(layout: Layout) -> u64 {
+    let pts: u64 = 0
+    for sq in 0..64 {
+        let .Some(piece) = layout.cells[sq] else { continue }
+        pts += match piece.kind {
+            .Knight | .Bishop => 3
+            .Rook => 5
+            .Queen => 9
+            .Pawn | .King => 0
+        }
+    }
+    pts
+}
+
+priv fn story_is_endgame(layout: Layout) -> bool {
+    story_non_pawn_points(layout) <= 26
+}
+
+priv fn story_calm_text(text: str) -> str {
+    text.replace("!!", "")
+}
+
+// Lichess-style local volatility weighting around `ply` using a sliding window
+// of White win-probability values [0..=100]. Used strictly as internal math to
+// prioritize moments where the game was genuinely contested rather than decided.
+fn win_volatility_weight(win_series: Vec<u64>, ply: u64) -> f64 {
+    let n = win_series.len()
+    if n == 0 || ply >= n { return 0.0 }
+    let radius: u64 = 4
+    let lo = ply.saturating_sub(radius)
+    let hi = std.num.min(ply + radius, n - 1)
+    let count = (hi - lo + 1).to_f64()
+
+    let sum: f64 = 0.0
+    for i in lo..=hi {
+        sum += win_series[i].to_f64().clamp(0.0, 100.0)
+    }
+    let mean = sum / count
+
+    let var_sum: f64 = 0.0
+    for i in lo..=hi {
+        let diff = win_series[i].to_f64().clamp(0.0, 100.0) - mean
+        var_sum += diff * diff
+    }
+    let stdev = story_sqrt(var_sum / count)
+
+    let p_cur = win_series[ply].to_f64().clamp(0.0, 100.0) / 100.0
+    let p_next = if ply + 1 < n {
+        win_series[ply + 1].to_f64().clamp(0.0, 100.0) / 100.0
+    } else {
+        p_cur
+    }
+    let p_mid = 0.5 * (p_cur + p_next)
+    let contest_cur = 4.0 * p_cur * (1.0 - p_cur)
+    let contest_mid = 4.0 * p_mid * (1.0 - p_mid)
+    let contested = 0.5 * (contest_cur + contest_mid)
+
+    let vol_scale = 0.5 + (stdev / 12.0).clamp(0.0, 1.5)
+    (vol_scale * contested).clamp(0.0, 2.0)
+}
+
+priv fn story_layouts(pos: Position) -> Vec<Layout> {
+    let n = pos.played.len()
+    let out = Vec.with_capacity<Layout>(n + 1)
+    let cur = pos.root()
+    out.push(cur.layout.clone())
+    for i in 0..n {
+        if !cur.commit(pos.played[i]) { break }
+        out.push(cur.layout.clone())
+    }
+    out
+}
+
+priv fn story_effective_drop(a: Advice, mover: Side, win_series: Vec<u64>) -> u64 {
+    let advice_drop = a.win_before.saturating_sub(a.win_after)
+    let series_drop: u64 = if a.ply + 1 < win_series.len() {
+        let wb = story_side_wp(win_series[a.ply], mover)
+        let wa = story_side_wp(win_series[a.ply + 1], mover)
+        wb.saturating_sub(wa)
+    } else {
+        0
+    }
+    let drop = std.num.max(advice_drop, series_drop)
+    if drop == 0 && (a.title == "Allowed mate" || a.title == "Missed mate") {
+        return 40
+    }
+    drop
+}
+
+priv fn story_is_mate_delivery(pos: Position, a: Advice) -> bool {
+    if a.ply >= pos.played.len() { return false }
+    a.title == "Mate in one" && a.suggestion == pos.played[a.ply] && a.win_after >= a.win_before
+}
+
+priv fn story_pick_lesson(pos: Position, layouts: Vec<Layout>, win_series: Vec<u64>,
+    moments: Vec<Advice>, focus_side: Option<Side>, only_focus: bool) -> Option<Advice> {
+    let best: Option<Advice> = .None
+    let best_score: f64 = -1.0
+    let max_ply = pos.played.len()
+
+    for m in moments {
+        if m.kind != .TurningPoint && m.kind != .MissedChance { continue }
+        if m.ply >= max_ply || m.ply >= layouts.len() { continue }
+        if story_is_mate_delivery(pos, m) { continue }
+        let mover = layouts[m.ply].turn
+        if only_focus {
+            if focus_side is .Some(human) && mover != human { continue }
+        }
+        let drop = story_effective_drop(m, mover, win_series)
+        let weight = if win_series.is_empty() { 1.0 } else { win_volatility_weight(win_series, m.ply) }
+        let score = drop.to_f64() * weight + drop.to_f64() * 0.0001
+        if best.is_none() || score > best_score {
+            best_score = score
+            let clean_title = story_calm_text(m.title)
+            let clean_detail = story_calm_text(m.detail)
+            let clean = m.clone()
+            clean.title = clean_title
+            clean.detail = clean_detail
+            best = .Some(move clean)
+        }
+    }
+    best
+}
+
+priv fn story_pick_positive(pos: Position, layouts: Vec<Layout>, win_series: Vec<u64>,
+    moments: Vec<Advice>, focus_side: Option<Side>, lesson_ply: Option<u64>) -> Option<Advice> {
+    let max_ply = pos.played.len()
+
+    // 1. Prefer a verified ResourcefulSave for the focused side.
+    let best_save: Option<Advice> = .None
+    let best_save_score: f64 = -1.0
+    for m in moments {
+        if m.kind != .ResourcefulSave { continue }
+        if m.ply >= max_ply || m.ply >= layouts.len() { continue }
+        if lesson_ply == .Some(m.ply) { continue }
+        let mover = layouts[m.ply].turn
+        if focus_side is .Some(human) && mover != human { continue }
+        let weight = if win_series.is_empty() { 1.0 } else { win_volatility_weight(win_series, m.ply) }
+        let score = weight + m.win_after.to_f64() * 0.01
+        if best_save.is_none() || score > best_save_score {
+            best_save_score = score
+            let clean_title = story_calm_text(m.title)
+            let clean_detail = story_calm_text(m.detail)
+            let clean = m.clone()
+            clean.title = clean_title
+            clean.detail = clean_detail
+            best_save = .Some(move clean)
+        }
+    }
+    if best_save.is_some() { return best_save }
+
+    // 2. Cleanest decisive checkmate delivered by the focused side (or winner).
+    if pos.outcome is .Won { side: winner, reason } {
+        let side_ok = if focus_side is .Some(human) { winner == human } else { true }
+        if side_ok && max_ply > 0 && max_ply < layouts.len() {
+            let last_ply = max_ply - 1
+            let before = layouts[last_ply]
+            let final_move = pos.played[last_ply]
+            if reason == .Mate && before.turn == winner && lesson_ply != .Some(last_ply) {
+                let san = story_move_san(before, final_move)
+                let wb = if last_ply < win_series.len() {
+                    story_side_wp(win_series[last_ply], winner)
+                } else { 50 }
+                return .Some(Advice {
+                    ply: last_ply,
+                    title: "Checkmate finish",
+                    detail: "$san delivered checkmate.",
+                    suggestion: final_move,
+                    kind: .Hint,
+                    focal: [.Some(final_move.target), .None],
+                    refutation: .None,
+                    win_before: wb,
+                    win_after: 100,
+                    nudge: "",
+                    line: [final_move],
+                })
+            }
+
+            // 3. Cleanest decisive conversion move when win_series shows a lasting breakthrough.
+            if win_series.len() > max_ply {
+                let conv_ply: Option<u64> = .None
+                let conv_gain: u64 = 0
+                for ply in 0..max_ply {
+                    if ply >= layouts.len() { break }
+                    if lesson_ply == .Some(ply) { continue }
+                    if layouts[ply].turn != winner { continue }
+                    let wb = story_side_wp(win_series[ply], winner)
+                    let wa = story_side_wp(win_series[ply + 1], winner)
+                    if wa < 65 || wa <= wb { continue }
+                    let gain = wa - wb
+                    let start = ply + 1
+                    let held = for k in start..=max_ply {
+                        if story_side_wp(win_series[k], winner) < 60 { break false }
+                    } else { true }
+                    if held && (gain >= 8 || (wb < 65 && wa >= 65)) {
+                        if conv_ply.is_none() || gain > conv_gain {
+                            conv_gain = gain
+                            conv_ply = .Some(ply)
+                        }
+                    }
+                }
+                if conv_ply is .Some(cp) {
+                    let before_conv = layouts[cp]
+                    let conv_m = pos.played[cp]
+                    let san = story_move_san(before_conv, conv_m)
+                    let wb = story_side_wp(win_series[cp], winner)
+                    let wa = story_side_wp(win_series[cp + 1], winner)
+                    return .Some(Advice {
+                        ply: cp,
+                        title: "Clean conversion",
+                        detail: "$san secured a lasting advantage.",
+                        suggestion: conv_m,
+                        kind: .Hint,
+                        focal: [.Some(conv_m.target), .None],
+                        refutation: .None,
+                        win_before: wb,
+                        win_after: wa,
+                        nudge: "",
+                        line: [conv_m],
+                    })
+                }
+            }
+        }
+    }
+
+    // 4. Explicit Hint moment with positive gain for focus_side if passed directly.
+    for m in moments {
+        if m.kind != .Hint || m.ply >= max_ply || m.ply >= layouts.len() { continue }
+        if lesson_ply == .Some(m.ply) { continue }
+        if focus_side is .Some(human) && layouts[m.ply].turn != human { continue }
+        if m.win_after >= 65 && m.win_after >= m.win_before {
+            let clean_title = story_calm_text(m.title)
+            let clean_detail = story_calm_text(m.detail)
+            let clean = m.clone()
+            clean.title = clean_title
+            clean.detail = clean_detail
+            return .Some(move clean)
+        }
+    }
+
+    .None
+}
+
+priv fn story_opening_clause(pos: Position, win_series: Vec<u64>, max_ply: u64) -> (str, u64) {
+    let info_opt = pos.opening_info()
+    let open_end = if info_opt is .Some(info) {
+        std.num.min(info.ply + 4, max_ply)
+    } else {
+        std.num.min(12u64, max_ply)
+    }
+    let sharp = false
+    let limit = std.num.min(open_end + 1, win_series.len())
+    for i in 1..limit {
+        let diff = (win_series[i].to_i64() - win_series[i - 1].to_i64()).abs()
+        if diff >= 15 {
+            sharp = true
+            break
+        }
+    }
+    if info_opt is .Some(info) {
+        let colon = info.name.find(":") ?? info.name.len()
+        let open_name = if colon > 40 { "ECO ${info.eco}" } else { info.name[0..colon] }
+        let adj = if sharp { "Sharp" } else { "Solid" }
+        ("$adj $open_name opening", open_end)
+    } else {
+        let adj = if sharp { "Sharp" } else { "Quiet" }
+        ("$adj opening", open_end)
+    }
+}
+
+priv fn story_phase_summary(pos: Position, layouts: Vec<Layout>, win_series: Vec<u64>,
+    positive: Option<Advice>, lesson: Option<Advice>) -> str {
+    let n = pos.played.len()
+    if n == 0 || layouts.is_empty() {
+        return "No moves played yet."
+    }
+    let (open_clause, open_end) = story_opening_clause(pos, win_series, n)
+    let final_layout = layouts[layouts.len() - 1]
+    let reached_endgame = story_is_endgame(final_layout)
+
+    let swing_ply: Option<u64> = if lesson is .Some(l) {
+        .Some(l.ply)
+    } else if positive is .Some(p) {
+        let big_shift = p.kind == .ResourcefulSave || p.win_after.saturating_sub(p.win_before) >= 10 || p.win_after >= 85
+        if big_shift { .Some(p.ply) } else { .None }
+    } else {
+        .None
+    }
+
+    let .Some(sp) = swing_ply else {
+        if pos.opening_info().is_some() {
+            if reached_endgame {
+                return "$open_clause · Steady middlegame into a quiet endgame"
+            }
+            return "$open_clause · Quiet game with no single decisive turning point"
+        }
+        return "Quiet game with no single decisive turning point"
+    }
+
+    let move_num = sp / 2 + 1
+    let in_opening = sp <= open_end && sp < 16
+    let in_endgame = sp < layouts.len() && story_is_endgame(layouts[sp])
+
+    if in_opening {
+        return "$open_clause · Decided early on move $move_num"
+    }
+    if in_endgame {
+        return "$open_clause · Even middlegame · Endgame decided on move $move_num"
+    }
+    if reached_endgame {
+        return "$open_clause · Sharp middlegame turn on move $move_num before the endgame"
+    }
+    "$open_clause · Sharp middlegame decided on move $move_num"
+}
+
+fn build_story_arc(pos: Position, win_series: Vec<u64>, moments: Vec<Advice>,
+    focus_side: Option<Side>) -> StoryArc {
+    if pos.played.is_empty() {
+        return StoryArc {
+            phase_summary: "No moves played yet.",
+            positive: .None,
+            lesson: .None,
+            peak_ply: 0,
+            has_positive: false,
+            has_lesson: false,
+        }
+    }
+
+    let layouts = story_layouts(pos)
+    // Prioritize focused human mistakes against Rook; fall back only if focus side made none.
+    let lesson = story_pick_lesson(pos, layouts, win_series, moments, focus_side, true)
+    if lesson.is_none() && focus_side.is_some() {
+        lesson = story_pick_lesson(pos, layouts, win_series, moments, focus_side, false)
+    }
+
+    let lesson_ply: Option<u64> = if lesson is .Some(l) { .Some(l.ply) } else { .None }
+    let positive = story_pick_positive(pos, layouts, win_series, moments, focus_side, lesson_ply)
+
+    let peak_ply: u64 = if lesson is .Some(l) {
+        l.ply
+    } else if positive is .Some(p) {
+        p.ply
+    } else {
+        0
+    }
+
+    let phase_summary = story_phase_summary(pos, layouts, win_series, positive, lesson)
+    let has_positive = positive.is_some()
+    let has_lesson = lesson.is_some()
+
+    StoryArc {
+        phase_summary,
+        positive,
+        lesson,
+        peak_ply,
+        has_positive,
+        has_lesson,
+    }
+}
+
+fn evaluate_gut_check(pos: Position, guessed_ply: u64, arc: StoryArc) -> GutCheckResult {
+    let _ = pos
+    let .Some(lesson) = arc.lesson.clone() else {
+        return GutCheckResult {
+            guessed_ply,
+            peak_ply: arc.peak_ply,
+            matched: true,
+            title: "Steady game",
+            detail: "This was a balanced game with no single decisive turning point.",
+        }
+    }
+
+    let peak = arc.peak_ply
+    let diff = (guessed_ply.to_i64() - peak.to_i64()).abs()
+    let peak_move = peak / 2 + 1
+    let guess_move = guessed_ply / 2 + 1
+    let lesson_title = if lesson.title.is_empty() { "key moment" } else { lesson.title.clone() }
+
+    if diff <= 2 {
+        return GutCheckResult {
+            guessed_ply,
+            peak_ply: peak,
+            matched: true,
+            title: "Sharp read",
+            detail: "You spotted the turning point around move $peak_move ($lesson_title).",
+        }
+    }
+
+    GutCheckResult {
+        guessed_ply,
+        peak_ply: peak,
+        matched: false,
+        title: "Different turning point",
+        detail: "You flagged move $guess_move, while the key shift came on move $peak_move ($lesson_title).",
+    }
+}

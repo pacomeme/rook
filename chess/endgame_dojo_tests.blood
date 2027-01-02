@@ -1,0 +1,203 @@
+namespace rook
+
+priv fn kpk_assert(table: KpkTable, fen: str, verdict: KpkVerdict, pawn_owner: Side) {
+    let .Some(p) = Position.from_fen(fen) else { assert false; return }
+    assert kpk_probe_with(table, p.layout) == .Some(KpkResult { verdict, pawn_owner })
+}
+
+test "KpkTable exact verdicts across canonical theoretical KPK positions" {
+    let table = KpkTable.build()
+
+    // 1-3. Rook pawn stalemate corner draws (h-file and a-file mirror symmetry).
+    kpk_assert(table, "7k/7P/6K1/8/8/8/8/8 w - - 0 1", .Draw, .White)
+    kpk_assert(table, "7k/8/6KP/8/8/8/8/8 w - - 0 1", .Draw, .White)
+    kpk_assert(table, "k7/P7/1K6/8/8/8/8/8 w - - 0 1", .Draw, .White)
+
+    // 4-5. White king on 6th rank ahead of 5th-rank center pawn wins regardless of turn.
+    kpk_assert(table, "4k3/8/4K3/4P3/8/8/8/8 w - - 0 1", .Win, .White)
+    kpk_assert(table, "4k3/8/4K3/4P3/8/8/8/8 b - - 0 1", .Win, .White)
+
+    // 6-7. 6th-rank pawn beside 6th-rank king: White to move wins (e7), Black to move draws (Kf8!).
+    kpk_assert(table, "4k3/8/4PK2/8/8/8/8/8 w - - 0 1", .Win, .White)
+    kpk_assert(table, "4k3/8/4PK2/8/8/8/8/8 b - - 0 1", .Draw, .White)
+
+    // 8-9. Direct opposition flip on 5th rank (Ke5, e4 vs Ke7): Black to move wins, White to move draws.
+    kpk_assert(table, "8/4k3/8/4K3/4P3/8/8/8 b - - 0 1", .Win, .White)
+    kpk_assert(table, "8/4k3/8/4K3/4P3/8/8/8 w - - 0 1", .Draw, .White)
+
+    // 10-11. Direct opposition flip on 4th rank (Ke4, e3 vs Ke6).
+    kpk_assert(table, "8/8/4k3/8/4K3/4P3/8/8 b - - 0 1", .Win, .White)
+    kpk_assert(table, "8/8/4k3/8/4K3/4P3/8/8 w - - 0 1", .Draw, .White)
+
+    // 12-13. Rule of the Square race (a4 vs Kf5): White to move wins, Black to move draws.
+    kpk_assert(table, "8/8/8/5k2/P7/8/8/6K1 w - - 0 1", .Win, .White)
+    kpk_assert(table, "8/8/8/5k2/P7/8/8/6K1 b - - 0 1", .Draw, .White)
+
+    // 14-16. Black-pawn normalization and right-half e..h file mirroring symmetry.
+    kpk_assert(table, "8/8/8/8/8/4pk2/8/4K3 b - - 0 1", .Win, .Black)
+    kpk_assert(table, "8/8/8/8/8/4pk2/8/4K3 w - - 0 1", .Draw, .Black)
+    kpk_assert(table, "8/8/8/8/8/2kp4/8/3K4 b - - 0 1", .Win, .Black)
+
+    // 17-19. Left/right file mirroring symmetry (c-file vs f-file).
+    kpk_assert(table, "8/2k5/8/2K5/2P5/8/8/8 b - - 0 1", .Win, .White)
+    kpk_assert(table, "8/5k2/8/5K2/5P2/8/8/8 b - - 0 1", .Win, .White)
+    kpk_assert(table, "8/5k2/8/5K2/5P2/8/8/8 w - - 0 1", .Draw, .White)
+
+    // Non-KPK positions return None.
+    assert kpk_probe_with(table, Layout.opening()).is_none()
+    let .Some(krk) = Position.from_fen("4k3/8/8/8/4K3/8/8/R7 w - - 0 1") else { assert false; return }
+    assert kpk_probe_with(table, krk.layout).is_none()
+}
+
+test "kpk_best_move_with finds winning, drawing, promoting, and pawn-capturing moves" {
+    let table = KpkTable.build()
+
+    // Winning KPK (Drill #4): White must preserve the win.
+    let .Some(win_pos) = Position.from_fen("8/4k3/8/8/4K3/4P3/8/8 w - - 0 1") else { assert false; return }
+    let .Some(win_move) = kpk_best_move_with(table, win_pos.layout) else { assert false; return }
+    let .Some(after_win) = win_pos.layout.after(win_move) else { assert false; return }
+    assert kpk_probe_with(table, after_win) == .Some(KpkResult { verdict: .Win, pawn_owner: .White })
+
+    // Drawing KPK defender (Drill #5): Black must preserve the draw (Ke7).
+    let .Some(draw_pos) = Position.from_fen("4k3/8/4P3/4K3/8/8/8/8 b - - 0 1") else { assert false; return }
+    let .Some(draw_move) = kpk_best_move_with(table, draw_pos.layout) else { assert false; return }
+    let .Some(after_draw) = draw_pos.layout.after(draw_move) else { assert false; return }
+    assert kpk_probe_with(table, after_draw) == .Some(KpkResult { verdict: .Draw, pawn_owner: .White })
+
+    // Immediate safe promotion prefers Queen.
+    let .Some(promo_pos) = Position.from_fen("4k3/1P6/1K6/8/8/8/8/8 w - - 0 1") else { assert false; return }
+    let .Some(promo_move) = kpk_best_move_with(table, promo_pos.layout) else { assert false; return }
+    assert promo_move.promotion == .Some(.Queen)
+
+    // Defender immediately captures an undefended pawn to reach K vs K draw.
+    let .Some(cap_pos) = Position.from_fen("8/8/8/3k4/4P3/8/8/7K b - - 0 1") else { assert false; return }
+    let .Some(cap_move) = kpk_best_move_with(table, cap_pos.layout) else { assert false; return }
+    assert cap_move == (Move { origin: 27, target: 36 })
+}
+
+test "endgame_lens detects Rule of the Square, Key Squares, Opposition, and Rook Cut-off" {
+    // 1. Rule of the Square: Black king on f5 (29) is outside the a4 pawn's square.
+    let .Some(sq_pos) = Position.from_fen("8/8/8/5k2/P7/8/8/6K1 w - - 0 1") else { assert false; return }
+    let sq_lens = endgame_lens(sq_pos.layout)
+    assert sq_lens.active
+    assert sq_lens.square_of_pawn != 0
+    assert ((sq_lens.square_of_pawn >> 29) & 1) == 0
+    assert sq_lens.summary == "Black's king is outside the square of the a4 pawn."
+
+    // 2. Key Squares: pawn on e3 has key squares d5 (27), e5 (28), f5 (29).
+    let .Some(key_pos) = Position.from_fen("8/4k3/8/8/4K3/4P3/8/8 w - - 0 1") else { assert false; return }
+    let key_lens = endgame_lens(key_pos.layout)
+    assert key_lens.active
+    assert ((key_lens.key_squares >> 27) & 1) == 1
+    assert ((key_lens.key_squares >> 28) & 1) == 1
+    assert ((key_lens.key_squares >> 29) & 1) == 1
+
+    // King already controlling a key square (e6 = 20) ahead of e5 pawn.
+    let .Some(ctrl_pos) = Position.from_fen("4k3/8/4K3/4P3/8/8/8/8 w - - 0 1") else { assert false; return }
+    let ctrl_lens = endgame_lens(ctrl_pos.layout)
+    assert ctrl_lens.active
+    assert ctrl_lens.summary == "White's king controls a key square on e6."
+
+    // 3. Direct Opposition: Ke5 (28) vs Ke7 (12), Black to move.
+    let .Some(dir_pos) = Position.from_fen("8/4k3/8/4K3/4P3/8/8/8 b - - 0 1") else { assert false; return }
+    let dir_lens = endgame_lens(dir_pos.layout)
+    let .Some(dir_opp) = dir_lens.opposition else { assert false; return }
+    assert dir_opp.kind == "Direct"
+    assert dir_opp.attacker_king == Square(28)
+    assert dir_opp.defender_king == Square(12)
+
+    // 4. Distant Opposition: Kc2 (50) vs Kc8 (2), Black to move.
+    let .Some(dist_pos) = Position.from_fen("2k5/p7/1p6/1P6/8/P7/2K5/8 b - - 0 1") else { assert false; return }
+    let dist_lens = endgame_lens(dist_pos.layout)
+    let .Some(dist_opp) = dist_lens.opposition else { assert false; return }
+    assert dist_opp.kind == "Distant"
+
+    // 5. Rook Cut-off by file (d1 rook cuts off Black king on e7 from b5 passed pawn).
+    let .Some(cut_pos) = Position.from_fen("8/4k3/8/1P6/1K6/8/6r1/3R4 b - - 0 1") else { assert false; return }
+    let cut_lens = endgame_lens(cut_pos.layout)
+    assert cut_lens.active
+    assert cut_lens.cutoff_mask != 0
+    assert ((cut_lens.cutoff_mask >> 59) & 1) == 1
+
+    // 6. Opening position is not an endgame.
+    assert !endgame_lens(Layout.opening()).active
+}
+
+test "endgame_invariant_note explains premature pawn push, square exit, and lost cut-off" {
+    // 1. Advancing e5->e6 too early allows 1...Ke7! (Draw); Kf6 wins.
+    let .Some(p1) = Position.from_fen("4k3/8/8/4PK2/8/8/8/8 w - - 0 1") else { assert false; return }
+    let n1 = endgame_invariant_note(p1.layout, Move { origin: 28, target: 20 }, Move { origin: 29, target: 21 })
+    assert n1 == "Advancing the pawn too early gives up the win; lead with your king."
+
+    // 2. Defender stepping outside the pawn's square (Kf5->g5 instead of Kf5->e5).
+    let .Some(p2) = Position.from_fen("8/8/8/5k2/P7/8/8/6K1 b - - 0 1") else { assert false; return }
+    let n2 = endgame_invariant_note(p2.layout, Move { origin: 29, target: 30 }, Move { origin: 29, target: 28 })
+    assert n2 == "Stepping outside the pawn's square lets it promote unstopped."
+
+    // 3. Rook moving off the cut-off d-file (Rd1->a1 instead of Kb4->a5).
+    let .Some(p3) = Position.from_fen("8/4k3/8/1P6/1K6/8/6r1/3R4 w - - 0 1") else { assert false; return }
+    let n3 = endgame_invariant_note(p3.layout, Move { origin: 59, target: 56 }, Move { origin: 33, target: 24 })
+    assert n3 == "Moving off the cut-off line frees the enemy king."
+
+    // 4. Playing the best move returns empty note.
+    assert endgame_invariant_note(p1.layout, Move { origin: 36, target: 27 }, Move { origin: 36, target: 27 }).is_empty()
+}
+
+test "all 16 Endgame Dojo drills parse cleanly, mirror safely, and reject castling rights" {
+    assert endgame_dojo_count() == 16
+    assert endgame_dojo_item(16).is_none()
+
+    assert endgame_dojo_by_tier(.Foundations).len() == 5
+    assert endgame_dojo_by_tier(.Essential).len() == 5
+    assert endgame_dojo_by_tier(.Club).len() == 4
+    assert endgame_dojo_by_tier(.Curiosity).len() == 2
+
+    for i in 0..endgame_dojo_count() {
+        let .Some(item) = endgame_dojo_item(i) else { assert false; return }
+        assert item.id == i + 1
+        assert !item.title.is_empty()
+        assert !item.clue.is_empty()
+        assert !item.concept.is_empty()
+
+        let .Some(pos) = Position.from_fen(item.fen) else { assert false; return }
+        assert pos.outcome == .Playing
+        assert is_endgame_position(pos.layout)
+
+        let .Some(mirrored_fen) = endgame_drill_mirrored_fen(item.fen) else { assert false; return }
+        let .Some(mirrored_pos) = Position.from_fen(mirrored_fen) else { assert false; return }
+        assert mirrored_pos.outcome == .Playing
+    }
+
+    // FENs with castling rights must be rejected by endgame_drill_mirrored_fen.
+    assert endgame_drill_mirrored_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1").is_none()
+    assert endgame_drill_mirrored_fen("4k2r/8/8/8/8/8/8/4K2R w Kk - 0 1").is_none()
+    assert !is_endgame_position(Layout.opening())
+}
+
+test "ResistanceState tracks survival streaks and stops when win drop exceeds threshold" {
+    let r = ResistanceState {
+        start_fen: "4k3/r7/8/4P3/4K3/8/8/1R6 b - - 0 1",
+        threshold_win_drop: 15
+    }
+    assert r.active
+    assert r.survived_plies == 0
+    assert r.best_streak == 0
+
+    // Holding within threshold increments streak.
+    assert r.step(50, 50)
+    assert r.step(50, 42)
+    assert r.step(50, 35) // drop == 15 (at threshold, still active)
+    assert r.active
+    assert r.survived_plies == 3
+    assert r.best_streak == 3
+
+    // Drop of 16 exceeds threshold -> stops and returns false.
+    assert !r.step(50, 34)
+    assert !r.active
+    assert r.survived_plies == 3
+    assert r.best_streak == 3
+
+    // Subsequent calls remain inactive.
+    assert !r.step(50, 50)
+    assert r.survived_plies == 3
+}

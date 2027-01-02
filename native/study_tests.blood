@@ -793,3 +793,80 @@ test "blunder guard transitions through PreviewLine, Dismiss, and PlayAnyway cle
     assert b.blunder.is_none() && b.preview_layout.is_none()
     assert b.game.position.ply == 3 && b.game.position.notation() == "2. g4"
 }
+
+test "opening and endgame practice return to the live position and its saved identity" {
+    let cmds = ui.Cmds.new<Msg>()
+    let b = bot_board(true)
+    b.game_id = 42
+    b.rotated = true
+    let original = b.game.record()
+    for tool in [Tool.StartEndgame { index: 3 }, .StartTabiya { index: 0 }] {
+        b.update(.Tool { tool }, mut cmds, 0)
+        assert b.review.is_some() && b.game.record() != original
+        assert b.game.mode == .Computer && b.game.position.layout.turn == b.game.human
+        b.update(.Tool { tool: .Return }, mut cmds, 0)
+        assert b.game.record() == original && b.game_id == 42 && b.rotated
+        assert b.active_tabiya.is_none() && !b.plan_arrows_on && !b.endgame_lens_on
+    }
+}
+
+test "chess960, endgame dojo, master stories, opening plans, and study pgn work end-to-end" {
+    let cmds = ui.Cmds.new<Msg>()
+    let b = bot_board(true)
+    b.clock_sec = 100
+
+    // 1. Chess960 generates a non-standard Fischer Random starting position.
+    b.update(.Tool { tool: .Chess960 }, mut cmds, 0)
+    assert b.game.position.root_fen.is_some()
+    assert b.game.position.layout != Layout.opening()
+
+    // 2. Endgame Dojo + KPK tablebase hint + Mirrored retry + Resistance mode.
+    b.update(.Tool { tool: .EndgameDojo }, mut cmds, 0)
+    assert b.shelf == .Dojo
+    b.update(.Tool { tool: .StartEndgame { index: 3 } }, mut cmds, 0)
+    assert b.shelf == .Closed && b.endgame_lens_on && b.dojo_mirror_fen.is_some()
+    b.update(.Tool { tool: .Hint }, mut cmds, 0)
+    assert b.advice.is_some() && b.kpk_table.is_some()
+    b.update(.Tool { tool: .MirrorEndgame }, mut cmds, 0)
+    assert b.dojo_mirror_fen.is_none() && b.endgame_lens_on
+    b.update(.Tool { tool: .ResistanceMode }, mut cmds, 0)
+    assert b.resistance.is_some()
+    b.update(.Tool { tool: .ResistanceMode }, mut cmds, 0)
+    assert b.resistance.is_none()
+
+    // 3. Master Stories: load Opera Game, play master move, grade Exact, advance, export study PGN.
+    b.update(.Tool { tool: .Stories }, mut cmds, 0)
+    assert b.shelf == .Stories
+    b.update(.Tool { tool: .StartStory { index: 0 } }, mut cmds, 0)
+    assert b.active_story.is_some() && !b.story_key_list.is_empty()
+    let .Some(study0) = story_study(0) else { assert false; return }
+    let key0 = b.story_key_list[0]
+    let master_m = study0.nodes[study0.main_line[key0]].mov
+    let s_grid = Grid.fit(576.0, 576.0, 1.0)
+    s_grid.flipped = b.flipped()
+    for sq in [master_m.origin, master_m.target] {
+        b.update(.Input { action: .Down, point: s_grid.center(sq), grid: s_grid }, mut cmds, 0)
+        b.update(.Input { action: .Up, point: s_grid.center(sq), grid: s_grid }, mut cmds, 0)
+    }
+    assert b.story_feedback is .Some(fb) && fb.grade == .Exact
+    let exported = b.export_study_pgn()
+    assert exported.contains("[%cal")
+    b.update(.Tool { tool: .NextStoryMoment }, mut cmds, 0)
+    assert b.story_cursor == 1 && b.story_feedback.is_none()
+    b.update(.Tool { tool: .Return }, mut cmds, 0)
+    assert b.active_story.is_none()
+
+    // 4. Opening Plans & Tabiya sparring + Deviations toggle.
+    b.update(.Tool { tool: .Plans }, mut cmds, 0)
+    assert b.shelf == .Plans
+    b.update(.Tool { tool: .StartTabiya { index: 0 } }, mut cmds, 0)
+    assert b.active_tabiya == .Some(0) && b.plan_arrows_on
+    b.update(.Tool { tool: .ToggleDeviations }, mut cmds, 0)
+    assert b.punish_deviations
+
+    // 5. Importing an annotated PGN study preserves annotations for export.
+    let ann_pgn = "[Event \"Study\"]\n[Result \"*\"]\n\n1. e4 {Center control [%cal Ge2e4] [%csl Gd5]} e5 *"
+    assert b.load_document(ann_pgn, false)
+    assert b.active_story.is_some()
+    assert b.export_study_pgn().contains("[%cal Ge2e4]")
+}

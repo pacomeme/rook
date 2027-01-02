@@ -194,15 +194,31 @@ priv fn mode_button(mut v: ui.View<Msg>, b: Board, w: f64, seat: Side, mat_text:
 
 priv fn notation_button(mut v: ui.View<Msg>, b: Board, w: f64, start: f64, end: f64) {
     let p = b.game.position
-    let last = p.notation()
+    if b.visible_squares() != ALL_SQUARES { return }
+    let last = if b.display.notation != .San && p.last is .Some(m) && p.previous_layout is .Some(before) {
+        let formatted = before.format_move(m, b.display.notation)
+        if b.display.notation == .Fan {
+            let num = (p.ply + 1) / 2
+            let dots = if p.layout.turn == .Black { "." } else { "..." }
+            "$num$dots $formatted"
+        } else {
+            formatted
+        }
+    } else {
+        p.notation()
+    }
     let avail = end - start
     if last.is_empty() || avail < 24.0 { return }
     let font = ui.Font.sized(if w < 400.0 { 12.0 } else { 13.0 }, ui.FACE_MONO)
     let caption = last.clone()
-    if v.measure_text(last, font).to_f64() + 22.0 > avail {
-        let parts = last.split(" ")
+    if b.display.notation == .Plain && v.measure_text(last, font).to_f64() + 4.0 > avail {
+        caption = p.notation()
+    }
+    if v.measure_text(caption, font).to_f64() + 22.0 > avail {
+        let parts = caption.split(" ")
         if parts.len() == 2 { caption = parts[1].clone() }
     }
+    if v.measure_text(caption, font).to_f64() + 4.0 > avail { caption = "Moves" }
     let hash = p.layout.zobrist()
     let reps: u64 = 0
     for h in p.history_hashes {
@@ -232,7 +248,11 @@ priv fn notation_button(mut v: ui.View<Msg>, b: Board, w: f64, start: f64, end: 
             v.button_box("last", "", .Fixed { pt: width.to_f32() }, .Fixed { pt: 40.0 }, strip_style(mut v, false), .Tool { tool: .Review })
         }
         let spoken = p.spoken_last(.Concise)
-        let spoken_label = if spoken.is_empty() { last } else { spoken }
+        let spoken_label = if !spoken.is_empty() {
+            spoken
+        } else if p.last is .Some(m) && p.previous_layout is .Some(before) {
+            before.plain_move(m)
+        } else { last }
         v.describe_label(if available { "Review: $spoken_label" } else { spoken_label })
         v.describe_live_polite()
         let inset = ((width - text_width - (if show_arrow { arrow_w } else { 0.0 })) / 2.0).max(2.0)
@@ -256,7 +276,11 @@ priv fn result_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
     let moves = if count == 1 { "1 move" } else { "$count moves" }
     let heading = p.status()
     if count > 0 { heading.push("  ·  $moves") }
-    let arc = b.review_arc()
+    let arc = if b.story_arc is .Some(sa) && !sa.phase_summary.is_empty() {
+        sa.phase_summary.clone()
+    } else {
+        b.review_arc()
+    }
     let h_font = ui.Font.sized(11.0, ui.FACE_MEDIUM)
     let h_w = if b.harvested_notice.is_empty() { 0.0 } else { v.measure_text(b.harvested_notice, h_font).to_f64().ceil() }
     let head_w = v.measure_text(heading, ui.Font.sized(14.0, ui.FACE_SEMIBOLD)).to_f64().ceil()
@@ -314,13 +338,14 @@ priv fn result_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
         study_button(mut v, "explore", 72.0, 55.0, (new_x - 76.0).min(150.0), explore, .Analyze)
     }
     command_button(mut v, "new", new_x, 54.0, new_width, "New game", .New, false)
-    study_button(mut v, "rematch", w - rematch_width - 10.0, 55.0, rematch_width, "Rematch", .Rematch, 0, true)
+    let soften_rematch = b.cooldown_prompt.is_some() && !b.cooldown_dismissed
+    study_button(mut v, "rematch", w - rematch_width - 10.0, 55.0, rematch_width, "Rematch", .Rematch, 0, !soften_rematch)
 }
 
 fn strip(mut v: ui.View<Msg>, board: Board, w: f64) {
     if board.review.is_some() { review_strip(mut v, board, w); return }
     let p = board.game.position
-    block(mut v, "strip", 0.0, 0.0, w, STRIP, solid(mut v, board.preview().set.palette().strip))
+    block(mut v, "strip", 0.0, 0.0, w, STRIP, solid(mut v, board.preview().palette().strip))
     if p.outcome != .Playing {
         result_strip(mut v, board, w)
         return
@@ -330,7 +355,17 @@ fn strip(mut v: ui.View<Msg>, board: Board, w: f64) {
     let size: f32 = if w < 400.0 { 13.0 } else { 14.0 }
     let style = text_style(mut v, size, ui.FACE_SEMIBOLD, LABEL)
     let offered = board.game.mode == .Local && p.offered
-    let status = board.game.status()
+    let status = if board.variant_game is .Some(vg) && vg.variant != .Standard && vg.variant != .Chess960 {
+        if vg.variant == .ThreeCheck {
+            "${vg.variant.label()} (${vg.checks_given_white}-${vg.checks_given_black})"
+        } else {
+            "${vg.variant.label()} · ${board.game.status()}"
+        }
+    } else if board.handicap_config.preset != .None && p.ply == 0 {
+        board.handicap_config.preset.label()
+    } else {
+        board.game.status()
+    }
     let mat = material_imbalance(p.layout)
     let (by_white, by_black) = captured_pieces(p.layout)
     let left_caps = if left == .White { by_white } else { by_black }
@@ -742,7 +777,7 @@ fn popover(mut v: ui.View<Msg>, b: Board, studio: StudioLayout) {
         if c is .Promote { kind } {
             let piece = Piece { side: b.game.position.layout.turn, kind: kind.kind() }
             if piece.side == .Black {
-                let chip = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(b.display.set.palette().light, 1.0)), radius: 4.0 })
+                let chip = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(b.preview().palette().light, 1.0)), radius: 4.0 })
                 block(mut v, "back$i", x + 18.0, top + 2.0, 30.0, 30.0, chip)
             }
             image(mut v, "preview$i", x + 18.0, top + 2.0, 30.0, b.images.image(piece, 30.0, b.display.set))

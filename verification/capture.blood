@@ -605,6 +605,31 @@ priv fn studio_and_palette(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>,
     let _ = scene.step_host(board, mut window)
 }
 
+priv fn training(mut window: ui.Window, mut scene: ui.Scene<rook.Msg>, mut board: rook.Board)
+    needs { ui.WindowHost } {
+    let original = board.game.record()
+    board.display.high_contrast = true
+    board.study(.StartTabiya { index: 0 })
+    scene.invalidate()
+    snapshot(mut window, mut scene, board, "build/practice-opening.png")
+    board.study(.Return)
+    assert board.game.record() == original
+    board.study(.KnightMaze)
+    scene.invalidate()
+    snapshot(mut window, mut scene, board, "build/knight-maze.png")
+    board.study(.Return)
+    assert board.game.record() == original
+    board.study(.StartVariant { variant: .FogOfWar })
+    scene.invalidate()
+    snapshot(mut window, mut scene, board, "build/fog.png")
+    board.study(.InspectPiece)
+    scene.invalidate()
+    let _ = scene.step_host(board, mut window)
+    click(mut scene, mut board, 324.0, 468.0)
+    assert board.inspected_piece is .Some(role) && role.square == 52
+    snapshot(mut window, mut scene, board, "build/inspect.png")
+}
+
 pub fn main() -> u8 {
     provide { ui.WindowHost, std.sys.SystemStdio, rook.Platform, rook.Feedback, rook.Updater, std.sys.SystemEnv, std.sys.MemFs, std.sys.Clock.Live } {
         let title = rook.title_height()
@@ -665,6 +690,7 @@ pub fn main() -> u8 {
         continue_game(mut window, mut scene, mut board)
         native_round_trip(mut window, mut scene, mut board)
         studio_and_palette(mut window, mut scene, mut board)
+        training(mut window, mut scene, mut board)
         0
     }
 }

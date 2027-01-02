@@ -81,6 +81,26 @@ test "bot timers wait for the human glide and pause while the menu is open" {
     assert board.game.position.ply == 1
 }
 
+test "a paced book reply commits once when its delay expires" {
+    let board = bot_board(false)
+    board.pacing = true
+    board.display.animate = false
+    let cmds = ui.Cmds.new<Msg>()
+    let now = std.perf.now_ns()
+    bot_click(mut board, 52, mut cmds, now)
+    bot_click(mut board, 36, mut cmds, now)
+    let first = bot_think_timer(mut cmds, board.generation)
+    board.update(first, mut cmds, now + 1000000)
+    assert board.think_ready && board.game.position.ply == 1
+    let timer = bot_timer(mut cmds, 50000000)
+    let deadline = board.think_started_ns
+    board.update(timer, mut cmds, deadline)
+    assert board.game.position.ply == 2 && !board.think_ready
+    assert board.search.is_none() && cmds.is_empty()
+    board.update(timer, mut cmds, deadline + 1000000)
+    assert board.game.position.ply == 2 && cmds.is_empty()
+}
+
 test "bot timers from a restarted game cannot move at the same ply" {
     let board = bot_board(true)
     let cmds = ui.Cmds.new<Msg>()
