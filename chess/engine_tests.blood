@@ -422,6 +422,45 @@ test "engine solves mate in 3 with full PV and Search.start_bounded personality"
     }
 }
 
+test "engine adaptive search limits agree at every threshold" {
+    for (rating, depth, duration, q) in [
+        (0u64, 2u64, 110_000_000u64, 0u64),
+        (199, 2, 110_000_000, 0),
+        (200, 3, 160_000_000, 2),
+        (419, 3, 160_000_000, 2),
+        (420, 5, 340_000_000, 5),
+        (679, 5, 340_000_000, 5),
+        (680, 7, 550_000_000, 6),
+        (859, 7, 550_000_000, 6),
+        (860, 16, 850_000_000, 8),
+        (std.u64.MAX, 16, 850_000_000, 8)
+    ] {
+        assert Level.Adaptive.limits_for(rating) == (depth, duration)
+        let s = Search.start_styled(Position.opening(), .Adaptive, .Balanced, rating, 0, 1)
+        assert (s.depth_limit, s.deadline, s.q_limit) == (depth, duration, q)
+    }
+}
+
+test "engine MultiPV keeps the last completed pair during a deeper second pass" {
+    let .Some(p) = Position.from_fen("r3k2r/pppq1ppp/2n1bn2/4p3/3P4/2N1BN2/PPP2PPP/R2QK2R w KQkq - 0 1") else {
+        assert false
+        return
+    }
+    let s = Search.start(p, .Easy, std.u64.MAX)
+    s.enable_multipv()
+    assert !s.advance(std.u64.MAX, 100)
+    assert s.metrics() == (100u64, 1u64)
+    let pair = s.top_two()
+    assert pair.1.is_some()
+    let first_pv = s.pv()
+    let second_pv = s.second_pv()
+    assert !s.advance(std.u64.MAX, 200)
+    assert s.metrics() == (300u64, 1u64)
+    assert s.mpv_pass == 1
+    assert s.top_two() == pair
+    assert s.pv() == first_pv && s.second_pv() == second_pv
+}
+
 test "engine true 2-pass MultiPV returns exact second-best score even when #1 is mate" {
     let p = Position.opening()
     assert p.play(53, 45)
