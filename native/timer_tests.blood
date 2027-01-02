@@ -135,8 +135,15 @@ priv struct TimerReplay {
     yielded: bool = false
 }
 
+priv fn timer_replay_board() -> Board {
+    let board = bot_board(false)
+    // Replay controls when a slice settles; it does not need a desktop-sized TT.
+    board.configure_tt_budget(65_536)
+    move board
+}
+
 impl verify.Sut<TimerState, TimerAction> for TimerReplay {
-    fn reset(mut r: TimerReplay) { r = TimerReplay { board: bot_board(false) } }
+    fn reset(mut r: TimerReplay) { r = TimerReplay { board: timer_replay_board() } }
 
     fn apply(mut r: TimerReplay, a: TimerAction) fails { verify.Refused } {
         let cmds = ui.Cmds.new<Msg>()
@@ -244,7 +251,7 @@ test "bounded native timer schedules conform to Board updates" {
     }
     reach.assert_all()
 
-    let actual = TimerReplay { board: bot_board(false) }
+    let actual = TimerReplay { board: timer_replay_board() }
     let proof = spec.try_conform(graph, mut actual, verify.ConformOptions { name: "native timers" })
     if proof is .Proved { stats: .Graph { states, edges, depth, .. } } {
         assert states == graph.states_len()

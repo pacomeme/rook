@@ -83,21 +83,35 @@ test "bot timers wait for the human glide and pause while the menu is open" {
 
 test "a paced book reply commits once when its delay expires" {
     let board = bot_board(false)
+    board.configure_tt_budget(65_536)
     board.pacing = true
     board.display.animate = false
     let cmds = ui.Cmds.new<Msg>()
-    let now = std.perf.now_ns()
+    let now = 1_000_000_000u64
     bot_click(mut board, 52, mut cmds, now)
     bot_click(mut board, 36, mut cmds, now)
+    assert book_move(board.game.position, now, board.game.style).is_some()
+
+    // Control only the slice result; the Board owns pacing and timer tokens.
     let first = bot_think_timer(mut cmds, board.generation)
-    board.update(first, mut cmds, now + 1000000)
+    board.update_with_search(first, mut cmds, now + 1_000_000) { mut _search, _now => false }
+    assert !board.think_ready && board.game.position.ply == 1
+    let second = bot_think_timer(mut cmds, board.generation)
+    board.update_with_search(second, mut cmds, now + 2_000_000) { mut _search, _now => true }
     assert board.think_ready && board.game.position.ply == 1
-    let timer = bot_timer(mut cmds, 50000000)
     let deadline = board.think_started_ns
-    board.update(timer, mut cmds, deadline)
+    assert deadline >= now + 120_000_000 && deadline <= now + 240_000_000
+
+    let early = bot_timer(mut cmds, 50_000_000)
+    board.update_with_search(early, mut cmds, now + 52_000_000) { mut _search, _now => false }
+    assert board.think_ready && board.game.position.ply == 1
+    let timer = bot_timer(mut cmds, 50_000_000)
+    board.update_with_search(early, mut cmds, deadline) { mut _search, _now => false }
+    assert board.think_ready && board.game.position.ply == 1 && cmds.is_empty()
+    board.update_with_search(timer, mut cmds, deadline) { mut _search, _now => false }
     assert board.game.position.ply == 2 && !board.think_ready
     assert board.search.is_none() && cmds.is_empty()
-    board.update(timer, mut cmds, deadline + 1000000)
+    board.update_with_search(timer, mut cmds, deadline + 1_000_000) { mut _search, _now => false }
     assert board.game.position.ply == 2 && cmds.is_empty()
 }
 
