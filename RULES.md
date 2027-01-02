@@ -6,7 +6,7 @@ Rook uses the [FIDE Laws of Chess effective 1 January 2023](https://handbook.fid
 
 ## Choose an opponent
 
-Click **Rook · Normal** below the board or press **P** to open **Play options**. Choose **Easy**, **Normal** or **Hard**, or select **Two players** to share the board. Use the arrow keys and Return to choose, or Escape to cancel.
+Click **Rook · Adaptive** below the board or press **P** to open **Play options**. Pick a difficulty or select **Two players** to share the board. Use the arrow keys and Return to choose, or Escape to cancel.
 
 Changing difficulty keeps your position. Under **Play as**, choose **White**, **Random** or **Black**. Changing opponents or color starts a fresh game. **Random** starts a fresh game even if you get the same color. Rook asks for confirmation before replacing a game in progress and makes the opening move when you play Black. **New game** keeps your opponent, color and difficulty.
 
@@ -16,13 +16,13 @@ Changing difficulty keeps your position. Under **Play as**, choose **White**, **
 
 Click the piece and its destination, drag it, or use Tab, the arrow keys and Space or Return. For castling, move the king two squares. For en passant, move to the empty square behind the pawn. To promote, choose Queen, Rook, Bishop or Knight. Escape cancels a selection or pending promotion. The board changes only after a complete legal move.
 
-Use **More** (the three dots, or **M**) to claim a draw, resign or start over. Choose **New game** above the board in the browser or press **⌘N** on Mac (**Ctrl+N** on Windows or Linux). Confirm before replacing an unfinished game.
+Use **More** (the three dots, or **M**) to claim a draw or resign. Choose **New game** in the browser header or in **More** on desktop. Desktop also supports **⌘N** on Mac (**Ctrl+N** on Windows or Linux). Confirm before replacing an unfinished game.
 
 Use **Undo**, **Hint** and **Flip** below the board. Undo against the computer takes you back to your previous turn. Open **Settings** to preview coordinates, legal-move markers, animation and move sounds; sounds are off by default. **Done** saves the choices when storage is available.
 
 A number such as **+3** beside a player shows their material advantage in pawn units. Near the last move, **2×** means the position has occurred twice. **30/50** counts progress toward a fifty-move draw claim. A pawn move or capture resets that count.
 
-Desktop keeps up to 50 recent games on the device; open **More → Games** to revisit one. In the browser, **Games** lists locally stored games and launch resumes the latest unfinished one. If browser storage is blocked or full, games may only remain in the current tab. Export a PGN to keep a copy. A downloaded `Rook.html` can also use **More → Save game** and **Open game…** for a portable `.rook` file, even when storage for local pages is blocked.
+Open **Games** to revisit a game on this device. Desktop keeps up to 50 recent games. The browser resumes the latest unfinished game on launch. If browser storage is blocked or full, games may only remain in the current tab. Export a PGN to keep a copy. A downloaded `Rook.html` can also use **More → Save game** and **Open game…** for a portable `.rook` file, even when storage for local pages is blocked.
 
 In two-player games, the player who just moved can offer a draw after both players have moved. The other player can accept, decline or play a move to decline. Resignation applies to the player whose turn it is.
 
@@ -32,9 +32,15 @@ Select the last move to open the timeline. Drag the slider, select a move or ste
 
 Play another move to try a variation, or choose **Play Rook** to practice from that position. **Return to game** restores the original game and board orientation. On desktop, Escape also returns when no piece, hint or menu is active.
 
-**Hint** draws an arrow and explains one legal move. Play the suggestion, choose a different move or press Escape to dismiss the hint.
+**Hint** offers a clue. Choose **Show move** for an arrow and an explanation. Play the suggestion, choose a different move or press Escape to dismiss the hint.
 
-In review, the timeline chart shows how Rook estimates White’s chances changed during the game. Analysis runs locally and can take a moment. Select a marker to revisit a key position. After a game, **Explore** takes you back to a tactic when Rook finds one. Try a move on the board or choose **Show idea** to reveal the suggestion. Rook can accept more than one move. These are quick estimates and can miss stronger lines.
+After a game, choose **Review** to inspect the whole game. The timeline chart shows how Rook estimates White’s chances changed. Analysis runs locally and can take a moment. Select a marker to revisit a key position.
+
+When Rook identifies a mistake to retry, choose **Retry** beside the result. For example, after `1. f3 e5 2. g4 Qh4#`, retrying White’s second move takes you back to the position after `1... e5`. Try a different move on the board. If it still allows mate, try again or reveal the suggestion. Rook can accept more than one move. These are quick estimates and can miss stronger lines. Returning restores the finished game and its original score.
+
+Choose **Learn** or press **L** to practice without starting a new game. On your first visit, try a mate in one. You can also browse puzzles, explore opening plans, follow a master game or practice an endgame. Rook saves mistakes from games against the computer on this device. When a position is due for practice, it appears first in Learn. Return from a lesson to continue your original game.
+
+Open **Commands** with **⌘K** or **Ctrl+K**. In the browser, type a feature name to find it. Press **?** for shortcuts.
 
 On desktop, **More → Tools** offers undo, flip, hint, analysis, PGN and FEN actions. Shortcuts: **H** hint, **A** turning point, **Shift+P** practice, **G** games, **F** flip, **M** More and **P** play options. Use **⌘Z/O/S/C/V** on Mac, or **Ctrl+Z/O/S/C/V** on Windows and Linux, to undo, open PGN, export PGN, copy FEN or paste FEN. **⌘,** or **Ctrl+,** opens settings; **⌘Shift+N** or **Ctrl+Shift+N** opens another window.
 
@@ -86,6 +92,8 @@ ROOK_FUZZ_SEED=42 ROOK_FUZZ_STEPS=160 node --test web/engine.fuzz.test.mjs
 ```
 
 Set `ROOK_FUZZ_TRACE=1` to print the actions on success too. `make web-serve` builds the page and previews it at <http://127.0.0.1:8080/>. Stop the preview with Ctrl+C.
+
+For the optional browser interaction check, build the page first and run `node verification/browser-flows.cjs` with `playwright-core` and its Chromium headless shell available. The check uses disposable browser profiles, serves the built homepage through local request interception, and opens `Rook.html` offline. It exercises touch and mouse input, learning, retry, review and saved games. Screenshots go to `build/browser-flows/`.
 
 ## Build and verify
 
