@@ -2,7 +2,7 @@ namespace rook
 
 // Release update recommendation checker against GitHub Releases' manifest.json.
 // Pure parsing and state transitions live here; native shims own HTTPS and browser launch.
-const ROOK_VERSION: str = "0.7.0"
+const ROOK_VERSION: str = "0.8.0"
 const UPDATE_MANIFEST_URL: str = "https://github.com/pacomeme/rook/releases/latest/download/manifest.json"
 const UPDATE_RELEASE_BASE: str = "https://github.com/pacomeme/rook/releases/tag/v"
 const UPDATE_CHECK_INTERVAL_S: u64 = 86400
