@@ -166,15 +166,32 @@ fn mating_escape_mask(layout: Layout) -> u64 {
     mask
 }
 
+fn Board.visible_squares(b: Board) -> u64 {
+    if b.variant_game is .Some(vg) && vg.variant == .FogOfWar && b.review.is_none() && b.game.position.outcome == .Playing {
+        return fog_visible_mask(b.game.position.layout, b.game.position.layout.turn)
+    }
+    ALL_SQUARES
+}
+
+priv fn piece_disk(mut v: ui.View<Msg>, key: str, c: Point, size: f64, side: Side) {
+    let color = if side == .White { LABEL } else { INK }
+    let disk = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(color, 1.0)), corners: .Capsule,
+        border: .Some(ui.Color.from_rgb(INK, 1.0)), border_w: 1.5 })
+    block(mut v, key, c.x - size * 0.3, c.y - size * 0.3, size * 0.6, size * 0.6, disk)
+}
+
 fn army(mut v: ui.View<Msg>, b: Board, grid: Grid, ghost_target: Option<u64> = .None) {
     let size = grid.side / 9.0
     let set = b.preview().set
     let previewing = b.preview_layout.is_some()
     let layout = if b.preview_layout is .Some(pl) { pl } else { b.game.position.layout }
+    let visible = b.visible_squares()
+    let visibility = if b.peeking_pieces { PieceVisibility.Full } else { b.piece_visibility }
+    if visibility == .Blank { return }
     let last = if previewing { b.preview_last } else { b.game.position.last }
     let prior: Option<Layout> = if b.preview_motion is .Some((before, _)) { .Some(before.clone()) } else { b.prior.clone() }
     let lifted: Option<u64> = .None
-    let rook: Option<u64> = .None
+    let rook: Option<(u64, u64)> = .None
     let center = Point { x: 0.0, y: 0.0 }
     let lift: f64 = 0.0
     let contact: f64 = 0.0
@@ -216,10 +233,22 @@ fn army(mut v: ui.View<Msg>, b: Board, grid: Grid, ghost_target: Option<u64> = .
                 }
             }
         }
-    } else if last is .Some(m) {
+    } else if visible == ALL_SQUARES && visibility == .Full && last is .Some(m) {
         if t < 1.0 && !b.reduced && b.display.animate {
-            lifted = .Some(m.target)
-            center = travel(grid, m.origin, m.target, t)
+            let is_kxr = prior is .Some(before) &&
+                before.cells[m.origin] == .Some(Piece { side: before.turn, kind: .King }) &&
+                before.cells[m.target] == .Some(Piece { side: before.turn, kind: .Rook })
+            let is_std_castle = prior is .Some(before) &&
+                before.cells[m.origin] == .Some(Piece { side: before.turn, kind: .King }) &&
+                (m.origin.to_i64() - m.target.to_i64()).abs() == 2
+            let is_castle = is_kxr || is_std_castle
+            let king_dest: u64 = if is_castle {
+                m.origin / 8 * 8 + (if m.target > m.origin { 6u64 } else { 2u64 })
+            } else { m.target }
+            if !is_castle || m.origin != king_dest {
+                lifted = .Some(king_dest)
+                center = travel(grid, m.origin, king_dest, t)
+            }
             // Contact at 72% of elapsed time, followed by a small compression.
             let arc = (t / 0.92).min(1.0)
             lift = 4.0 * arc * (1.0 - arc)
@@ -228,7 +257,7 @@ fn army(mut v: ui.View<Msg>, b: Board, grid: Grid, ghost_target: Option<u64> = .
                 if before.cells[m.origin] is .Some(mover) {
                     lift *= piece_lift_weight(mover.kind)
                 }
-                if before.capture(m.origin, m.target) {
+                if !is_castle && before.capture(m.origin, m.target) {
                     // En passant removes the pawn on the moving pawn's original rank.
                     let i: u64 = if before.cells[m.target].is_some() { m.target } else { m.origin / 8 * 8 + m.target % 8 }
                     if before.cells[i] is .Some(victim) {
@@ -238,9 +267,19 @@ fn army(mut v: ui.View<Msg>, b: Board, grid: Grid, ghost_target: Option<u64> = .
                     }
                 }
                 if m.promotion.is_some() { pawn = before.cells[m.origin] }
-                if before.cells[m.origin] == .Some(Piece { side: before.turn, kind: .King }) &&
-                        (m.origin.to_i64() - m.target.to_i64()).abs() == 2 {
-                    rook = .Some((m.origin + m.target) / 2)
+                if is_castle {
+                    let kingside = m.target > m.origin
+                    let base = m.origin / 8 * 8
+                    let rook_dest = base + (if kingside { 5u64 } else { 3u64 })
+                    let rook_orig: u64 = if is_kxr {
+                        m.target
+                    } else {
+                        let wing: u64 = (if before.turn == .White { 2u64 } else { 0u64 }) + (if kingside { 1u64 } else { 0u64 })
+                        base + before.castle_rooks[wing].to_u64()
+                    }
+                    if rook_orig != rook_dest {
+                        rook = .Some((rook_orig, rook_dest))
+                    }
                 }
             }
         }
@@ -260,10 +299,21 @@ fn army(mut v: ui.View<Msg>, b: Board, grid: Grid, ghost_target: Option<u64> = .
     let mate_spotlight = !previewing && b.game.position.outcome is .Won { reason: .Mate, .. } &&
         !(b.game.gesture is .Dragging { .. })
     let net_mask: u64 = if mate_spotlight { mating_net_mask(layout) } else { 0u64 }
+    let rook_dest_sq: Option<u64> = if rook is .Some((_, rd)) { .Some(rd) } else { .None }
     for i in 0..64 {
-        if lifted == .Some(i) || rook == .Some(i) { continue }
+        if (visible & (1u64 << i)) == 0 { continue }
+        if lifted == .Some(i) || rook_dest_sq == .Some(i) { continue }
         if layout.cells[i] is .Some(piece) {
             let c = piece_center(grid, i)
+            if visibility == .HidePawns && piece.kind == .Pawn { continue }
+            if visibility == .Disks {
+                piece_disk(mut v, "disk$i", c, size, piece.side)
+                continue
+            }
+            if visibility == .Ghost {
+                moving_piece(mut v, "piece$i", c, size, b.images.image(piece, size, set), 0.24)
+                continue
+            }
             if ghost_target == .Some(i) {
                 moving_piece(mut v, "piece$i", c, size, b.images.image(piece, size, set), 0.38)
                 continue
@@ -290,14 +340,22 @@ fn army(mut v: ui.View<Msg>, b: Board, grid: Grid, ghost_target: Option<u64> = .
             image(mut v, "piece$i", c.x - size / 2.0, c.y - size / 2.0, size, b.images.image(piece, size, set))
         }
     }
-    if rook is .Some(target) {
-        let origin = target / 8 * 8 + (if target % 8 == 5 { 7 } else { 0 })
+    if rook is .Some((origin, target)) {
         if layout.cells[target] is .Some(piece) {
             moving_piece(mut v, "castle", travel(grid, origin, target, castle_rook_ease(t)), size, b.images.image(piece, size, set), 1.0)
         }
     }
     let .Some(square) = lifted else { return }
     let .Some(piece) = layout.cells[square] else { return }
+    if (visible & (1u64 << square)) == 0 || (visibility == .HidePawns && piece.kind == .Pawn) { return }
+    if visibility == .Disks {
+        piece_disk(mut v, "lift", center, size, piece.side)
+        return
+    }
+    if visibility == .Ghost {
+        moving_piece(mut v, "lift", center, size, b.images.image(piece, size, set), 0.24)
+        return
+    }
     if !previewing && (b.game.gesture is .Dragging { .. } || b.premove_drag.is_some()) {
         moving_piece(mut v, "ghost", piece_center(grid, square), size, b.images.image(piece, size, set), 0.28)
     }
@@ -351,10 +409,10 @@ fn focus_ring(mut v: ui.View<Msg>, grid: Grid, square: u64) {
     }
 }
 
-fn marks(mut v: ui.View<Msg>, game: Game, grid: Grid, hints: bool) {
+fn marks(mut v: ui.View<Msg>, game: Game, grid: Grid, hints: bool, visible: u64 = ALL_SQUARES) {
     let s = grid.side / 576.0
     let ink = ui.Color.from_rgb(INK, 1.0)
-    if game.position.last is .Some(m) {
+    if game.position.last is .Some(m) && (visible & (1u64 << m.target)) != 0 {
         let style = v.style(ui.Style { bg: .Some(ink), corners: .Capsule })
         let b = grid.center(m.target)
         let line = (3.0 * s).max(2.0)
@@ -706,6 +764,99 @@ priv fn paint_bezel(mut v: ui.View<Msg>, studio: StudioLayout, title_inset: f64,
     }
 }
 
+priv fn paint_endgame_lens(mut v: ui.View<Msg>, layout: Layout, grid: Grid) {
+    let lens = endgame_lens(layout)
+    if !lens.active { return }
+    let side = grid.side.to_f32()
+    if side <= 0.0 { return }
+    let cell = side / 8.0
+    v.stack("endgame-lens", at(grid.x, grid.y)) { mut v =>
+        v.canvas_static("geo", ui.Size.new(side, side)) { mut ctx =>
+            let sq_ink = ui.Color.from_rgb(0x8ECAE6, 0.14)
+            let cut_ink = ui.Color.from_rgb(ACCENT, 0.17)
+            let key_stroke = ui.canvas.StrokeStyle {
+                width: (cell * 0.042).clamp(1.6, 2.6),
+                ink: ui.Color.from_rgb(0x8CD8A0, 0.88),
+                caps: ui.CAP_ROUND
+            }
+            for screen in 0..64 {
+                let i = grid.orient(screen)
+                let bit = 1u64 << i
+                let col = screen % 8
+                let row = screen / 8
+                let x0 = grid.edge(col).to_f32()
+                let y0 = grid.edge(row).to_f32()
+                let x1 = grid.edge(col + 1).to_f32()
+                let y1 = grid.edge(row + 1).to_f32()
+                if (lens.square_of_pawn & bit) != 0 {
+                    let tl = ui.canvas.Pt.new(x0, y0)
+                    let tr = ui.canvas.Pt.new(x1, y0)
+                    let br = ui.canvas.Pt.new(x1, y1)
+                    let bl = ui.canvas.Pt.new(x0, y1)
+                    ctx.tri_solid(tl, tr, br, sq_ink, 0)
+                    ctx.tri_solid(tl, br, bl, sq_ink, 0)
+                }
+                if (lens.cutoff_mask & bit) != 0 {
+                    let tl = ui.canvas.Pt.new(x0, y0)
+                    let tr = ui.canvas.Pt.new(x1, y0)
+                    let br = ui.canvas.Pt.new(x1, y1)
+                    let bl = ui.canvas.Pt.new(x0, y1)
+                    ctx.tri_solid(tl, tr, br, cut_ink, 0)
+                    ctx.tri_solid(tl, br, bl, cut_ink, 0)
+                }
+                if (lens.key_squares & bit) != 0 {
+                    let pad = cell * 0.10
+                    let arm = cell * 0.20
+                    ctx.line(ui.canvas.Pt.new(x0 + pad, y0 + pad), ui.canvas.Pt.new(x0 + pad + arm, y0 + pad), key_stroke)
+                    ctx.line(ui.canvas.Pt.new(x0 + pad, y0 + pad), ui.canvas.Pt.new(x0 + pad, y0 + pad + arm), key_stroke)
+                    ctx.line(ui.canvas.Pt.new(x1 - pad - arm, y0 + pad), ui.canvas.Pt.new(x1 - pad, y0 + pad), key_stroke)
+                    ctx.line(ui.canvas.Pt.new(x1 - pad, y0 + pad), ui.canvas.Pt.new(x1 - pad, y0 + pad + arm), key_stroke)
+                    ctx.line(ui.canvas.Pt.new(x0 + pad, y1 - pad - arm), ui.canvas.Pt.new(x0 + pad, y1 - pad), key_stroke)
+                    ctx.line(ui.canvas.Pt.new(x0 + pad, y1 - pad), ui.canvas.Pt.new(x0 + pad + arm, y1 - pad), key_stroke)
+                    ctx.line(ui.canvas.Pt.new(x1 - pad - arm, y1 - pad), ui.canvas.Pt.new(x1 - pad, y1 - pad), key_stroke)
+                    ctx.line(ui.canvas.Pt.new(x1 - pad, y1 - pad - arm), ui.canvas.Pt.new(x1 - pad, y1 - pad), key_stroke)
+                }
+            }
+            if lens.opposition is .Some(opp) {
+                let a = grid.center(opp.attacker_king)
+                let z = grid.center(opp.defender_king)
+                let opp_style = ui.canvas.StrokeStyle {
+                    width: (cell * 0.052).clamp(2.0, 3.2),
+                    ink: ui.Color.from_rgb(0x8CD8A0, 0.78),
+                    dash_period: 8.0,
+                    dash_duty: 0.55,
+                    caps: ui.CAP_ROUND
+                }
+                ctx.line(
+                    ui.canvas.Pt.new((a.x - grid.x).to_f32(), (a.y - grid.y).to_f32()),
+                    ui.canvas.Pt.new((z.x - grid.x).to_f32(), (z.y - grid.y).to_f32()),
+                    opp_style
+                )
+            }
+        }
+        v.decorative()
+    }
+    v.decorative()
+}
+
+priv fn paint_plan_arrows(mut v: ui.View<Msg>, b: Board, grid: Grid) {
+    let found = if b.active_tabiya is .Some(idx) {
+        opening_plan(idx)
+    } else {
+        opening_plan_for(b.game.position)
+    }
+    let .Some(plan) = found else { return }
+    for i in 0..plan.arrows.len() {
+        let ar = plan.arrows[i]
+        let rgb: u32 = match ar.kind {
+            .PawnBreak => ACCENT
+            .Maneuver => 0x56C2B6
+            .Target => 0xFF9792
+        }
+        coaching_arrow(mut v, grid, Move { origin: ar.origin, target: ar.target }, rgb, 0.72, "plan$i", 0.14)
+    }
+}
+
 priv fn paint_threat_lens(mut v: ui.View<Msg>, grid: Grid, info: ThreatInfo) {
     let side = grid.side.to_f32()
     if side <= 0.0 { return }
@@ -985,7 +1136,8 @@ priv fn blunder_pill(mut v: ui.View<Msg>, b: Board, grid: Grid, bw: BlunderWarni
 priv fn paint(mut v: ui.View<Msg>, b: Board, studio: StudioLayout) {
     let grid = studio.grid
     let prefs = b.preview()
-    let palette = prefs.set.palette()
+    let palette = prefs.palette()
+    let visible = b.visible_squares()
     let light = solid(mut v, palette.light)
     let dark = solid(mut v, palette.dark)
     let s = grid.side / 576.0
@@ -1008,10 +1160,12 @@ priv fn paint(mut v: ui.View<Msg>, b: Board, studio: StudioLayout) {
         let style = if (col + row) % 2 == 0 { light } else { dark }
         v.stack_ix(i, at(x, y)) { mut v =>
             v.rect("cell", ui.Box { w: .Fixed { pt: w.to_f32() }, h: .Fixed { pt: h.to_f32() }, style })
-            v.describe_image(square_description(b.game, i))
+            v.describe_image(if (visible & (1u64 << i)) == 0 { "${square_name(i)}, hidden" } else { square_description(b.game, i) })
             if b.game.focus == .Some(i) { v.request_a11y_focus(i + 1) }
         }
-        if shown_last is .Some(m) && (i == m.origin || i == m.target) {
+        if (visible & (1u64 << i)) == 0 {
+            block(mut v, "fog$i", x, y, w, h, v.style(ui.Style { bg: .Some(ui.Color.from_rgb(INK, 0.48)) }))
+        } else if shown_last is .Some(m) && (i == m.origin || i == m.target) {
             let wash = if (col + row) % 2 == 0 {
                 ui.Color.from_rgb(INK, if i == m.origin { 0.12 } else { 0.17 })
             } else {
@@ -1027,10 +1181,30 @@ priv fn paint(mut v: ui.View<Msg>, b: Board, studio: StudioLayout) {
         if in_check_here { check_corner = .Some(Point { x: x + w, y }) }
     }
     board_lighting(mut v, grid, prefs.set)
+    if show_marks && b.endgame_lens_on {
+        paint_endgame_lens(mut v, shown_layout, grid)
+    }
     if show_marks && b.threat is .Found { info } {
         paint_threat_lens(mut v, grid, info)
     }
-    if prefs.coordinates {
+    if b.etude_mode == .KnightMaze && b.knight_maze is .Some(maze) {
+        for i in 0..64 {
+            if (maze.blocked_mask & (1u64 << i)) == 0 && i != maze.goal { continue }
+            let c = grid.center(i)
+            let r = grid.side / 32.0
+            let color = if i == maze.goal { ACCENT } else { INK }
+            block(mut v, "maze$i", c.x - r, c.y - r, r * 2.0, r * 2.0, solid(mut v, color))
+        }
+    }
+    if b.etude_mode == .CctRadar {
+        for sq in b.cct_taps {
+            let c = grid.center(sq)
+            let r = grid.side / 16.0
+            block(mut v, "target${square_name(sq)}", c.x - r, c.y - r, r * 2.0, r * 2.0,
+                v.style(ui.Style { border: .Some(ui.Color.from_rgb(INK, 1.0)), border_w: 3.0 }))
+        }
+    }
+    if prefs.coordinates && !(b.etude_mode == .TouchCoords && b.coord_hide_labels) {
         for screen in 0..64 {
             let i = grid.orient(screen)
             let col = screen % 8
@@ -1048,9 +1222,14 @@ priv fn paint(mut v: ui.View<Msg>, b: Board, studio: StudioLayout) {
             }
         }
     }
-    paint_check_and_mate(mut v, shown_layout, grid, show_mate_spotlight)
+    if visible == ALL_SQUARES && !b.sandbox_active && b.etude_mode == .None {
+        paint_check_and_mate(mut v, shown_layout, grid, show_mate_spotlight)
+    }
     v.stack("status", at(grid.x, grid.y + grid.side)) { mut v =>
-        if (b.advice.is_some() || b.threat.is_active() || b.hint_search.is_some() || b.retry_feedback.is_some() || b.blunder.is_some()) && b.game.panel == .Closed {
+        if b.postgame_retry || ((b.advice.is_some() || b.threat.is_active() || b.hint_search.is_some() || b.retry_feedback.is_some() ||
+            b.blunder.is_some() || (b.active_story.is_some() && (b.active_story_idx.is_some() || b.source().position.outcome == .Playing)) ||
+            b.story_feedback.is_some() || b.inspect_mode ||
+            b.counterfactual.is_some() || b.gut_check.is_some() || b.sandbox_active || b.etude_mode != .None) && b.game.panel == .Closed) {
             coaching_strip(mut v, b, grid.side)
         } else { strip(mut v, b, grid.side) }
     }
@@ -1083,7 +1262,7 @@ priv fn paint(mut v: ui.View<Msg>, b: Board, studio: StudioLayout) {
             block(mut v, "destination", dest_c.x - 12.0 * s, dest_c.y + 32.0 * s - line_h, 24.0 * s, line_h, line_style)
         }
     } else {
-        marks(mut v, b.game, grid, prefs.hints)
+        marks(mut v, b.game, grid, prefs.hints, visible)
         if b.game.panel == .Closed && b.review.is_none() {
             premove_marks(mut v, b, grid, prefs.hints)
         }
@@ -1102,6 +1281,12 @@ priv fn paint(mut v: ui.View<Msg>, b: Board, studio: StudioLayout) {
         (b.blunder.is_some() || (b.retry_hidden && b.retry_feedback.is_some())) {
         coaching_arrow(mut v, grid, b.preview_moves[1], 0xFF9792, 0.88, "refutation-tip")
     } else if show_marks {
+        if b.plan_arrows_on {
+            paint_plan_arrows(mut v, b, grid)
+        }
+        if b.active_story.is_some() && !b.postgame_retry {
+            study_annotation_marks(mut v, b, grid)
+        }
         user_marks(mut v, b, grid)
         if b.threat is .Found { info } {
             let in_focal = info.focal[0] == .Some(info.threat.target) || info.focal[1] == .Some(info.threat.target)
@@ -1128,13 +1313,36 @@ priv fn paint(mut v: ui.View<Msg>, b: Board, studio: StudioLayout) {
     if b.game.panel != .Closed {
         let reveal = v.style(ui.Style { fade_enter: !b.reduced, transition: tool_transition(b) })
         v.stack("popover", ui.Box { h: .Fill, style: reveal }) { mut v => popover(mut v, b, studio) }
-    } else if !b.notice.is_empty() && (b.game.position.outcome == .Playing || b.review.is_some() || b.guard_prompt) {
-        let x = grid.x + grid.side / 2.0 - 160.0
+    } else if !b.postgame_retry && !b.notice.is_empty() && (b.game.position.outcome == .Playing || b.review.is_some()) {
+        let width = std.num.min(480.0, grid.side - 16.0)
+        let font = ui.Font.sized(13.0, ui.FACE_MEDIUM)
+        let text = fit_text_line(mut v, b.notice, font, width - 24.0)
+        let box_w = v.measure_text(text, font).to_f64().ceil() + 24.0
+        let x = grid.x + (grid.side - box_w) / 2.0
         let y = grid.y + grid.side - 54.0
-        block(mut v, "notice", x, y, 320.0, 42.0, panel_style(mut v))
-        label(mut v, "message", x + 12.0, y + 12.0, b.notice, text_style(mut v, 13.0, ui.FACE_MEDIUM, LABEL), true)
+        block(mut v, "notice", x, y, box_w, 42.0, panel_style(mut v))
+        label(mut v, "message", x + 12.0, y + 12.0, text, text_style(mut v, 13.0, ui.FACE_MEDIUM, LABEL), true)
     } else if b.game.position.outcome == .Playing && b.review.is_none() && b.update.banner() is .Some(info) {
         update_banner(mut v, info, grid)
+    }
+    let warning = b.study_save_warning()
+    if !warning.is_empty() {
+        // Draw after panels so this status stays visible during review and
+        // game over. Keep the banner above the top-rank promotion controls.
+        let width = std.num.min(320.0, grid.side - 16.0)
+        let x = grid.x + (grid.side - width) / 2.0
+        let y = grid.y + 4.0
+        let risk = "Closing may lose unsaved changes."
+        block(mut v, "save-warning", x, y, width, 40.0, panel_style(mut v))
+        v.stack("save-warning-title", at(x + 12.0, y + 3.0)) { mut v =>
+            v.text("label", warning, text_style(mut v, 13.0, ui.FACE_MEDIUM, 0xFF9792))
+            v.describe_label("$warning $risk")
+            v.describe_live_polite()
+        }
+        v.stack("save-warning-risk", at(x + 12.0, y + 20.0)) { mut v =>
+            v.text("label", risk, text_style(mut v, 13.0, ui.FACE_MEDIUM, LABEL))
+            v.decorative()
+        }
     }
 }
 
@@ -1142,7 +1350,7 @@ fn tool_transition(b: Board) -> ui.Transition {
     if b.reduced { .Snap } else { .Curve(motion.Spring { duration: 0.08, bounce: 0.0 }) }
 }
 
-priv fn keys(mut v: ui.View<Msg>, studio: StudioLayout) {
+priv fn keys(mut v: ui.View<Msg>, b: Board, studio: StudioLayout) {
     let grid = studio.grid
     let docked = studio.active
     let folio_w = studio.folio_w
@@ -1162,10 +1370,16 @@ priv fn keys(mut v: ui.View<Msg>, studio: StudioLayout) {
     v.key(.Char { ch: 'f' }, ui.Mods {}, .Tool { tool: .Flip })
     v.key(.Char { ch: 'h' }, ui.Mods {}, .Tool { tool: .Hint })
     v.key(.Char { ch: 't' }, ui.Mods {}, .Tool { tool: .Threat })
-    v.key(.Char { ch: 'a' }, ui.Mods {}, .Tool { tool: .Analyze })
+    let analysis_tool: Tool = if b.source().position.outcome == .Playing { .Analyze }
+        else if b.postgame_moment().is_some() { .RetryGameMoment } else { .Review }
+    v.key(.Char { ch: 'a' }, ui.Mods {}, .Tool { tool: analysis_tool })
     v.key(.Char { ch: 'p' }, ui.Mods { shift: true }, .Tool { tool: .Practice })
-    v.key(.Char { ch: 'r' }, ui.Mods {}, .Tool { tool: .Moves })
+    let review_tool: Tool = if b.review.is_none() && b.game.position.outcome != .Playing && b.game.panel == .Closed {
+        .Review
+    } else { .Moves }
+    v.key(.Char { ch: 'r' }, ui.Mods {}, .Tool { tool: review_tool })
     v.key(.Char { ch: 'g' }, ui.Mods {}, .Tool { tool: .History })
+    v.key(.Char { ch: 'l' }, ui.Mods {}, .Tool { tool: .Learn })
     v.key(.Char { ch: 'd' }, ui.Mods {}, .Tool { tool: .Drills })
     v.key(.Char { ch: '?' }, ui.Mods {}, .Tool { tool: .Shortcuts })
     v.key(.Char { ch: '?' }, ui.Mods { shift: true }, .Tool { tool: .Shortcuts })
@@ -1214,7 +1428,7 @@ impl ui.App<Msg> for Board {
         let held = b.game.gesture is .Pressed { .. } || b.game.gesture is .Dragging { .. } ||
             b.premove_start.is_some() || b.premove_drag.is_some()
         let marking = b.mark_drag.is_some()
-        let can_wheel = b.game.panel == .Closed && b.editor.is_none() && b.shelf == .Closed &&
+        let can_wheel = !b.postgame_retry && b.game.panel == .Closed && b.editor.is_none() && b.shelf == .Closed &&
             (b.review.is_some() || (b.game.position.outcome != .Playing && b.game.position.ply > 0))
         v.on_input { move e =>
             let point = Point { x: e.x.to_f64(), y: e.y.to_f64() }
@@ -1233,7 +1447,7 @@ impl ui.App<Msg> for Board {
                 _ => .Pass
             }
         }
-        keys(mut v, studio)
+        keys(mut v, b, studio)
         if b.game.panel != .Closed {
             v.key(.Tab, ui.Mods { shift: true }, .Input { action: .UpArrow, point: Point { x: 0.0, y: 0.0 }, grid, docked, folio_w })
         }

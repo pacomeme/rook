@@ -61,3 +61,75 @@ test "blocked paths, diagonal capture and occupied intermediate square" {
     assert !p.play(13, 29)
     assert p.ply == 5
 }
+
+test "Chess960 SP-ID 518 matches standard opening and all 960 layouts are valid" {
+    assert Layout.chess960(518) == .Some(Layout.opening())
+    assert Layout.chess960(960).is_none()
+    assert Position.chess960(960).is_none()
+
+    let .Some(sp0) = Layout.chess960(0) else { assert false; return }
+    assert sp0.cells[56] == .Some(Piece { side: .White, kind: .Bishop })
+    assert sp0.cells[57] == .Some(Piece { side: .White, kind: .Bishop })
+    assert sp0.cells[58] == .Some(Piece { side: .White, kind: .Queen })
+    assert sp0.cells[62] == .Some(Piece { side: .White, kind: .King })
+    assert sp0.castle_rooks == [5u8, 7u8, 5u8, 7u8]
+
+    let .Some(pos0) = Position.chess960(0) else { assert false; return }
+    assert pos0.root_fen == .Some("bbqnnrkr/pppppppp/8/8/8/8/PPPPPPPP/BBQNNRKR w HFhf - 0 1")
+    let .Some(pos518) = Position.chess960(518) else { assert false; return }
+    assert pos518.root_fen.is_none()
+
+    for id in 0..960 {
+        let .Some(l) = Layout.chess960(id) else { assert false; return }
+        assert l.rights == [true; 4]
+        assert l.castle_rooks[0] == l.castle_rooks[2]
+        assert l.castle_rooks[1] == l.castle_rooks[3]
+        let rq = l.castle_rooks[2].to_u64()
+        let rk = l.castle_rooks[3].to_u64()
+        let bishops: [u64; 2] = [0; 2]
+        let bc: u64 = 0
+        let king_file: u64 = 8
+        for f in 0..8 {
+            let .Some(wp) = l.cells[56 + f] else { assert false; return }
+            let .Some(bp) = l.cells[f] else { assert false; return }
+            assert wp.side == .White && bp.side == .Black && wp.kind == bp.kind
+            if wp.kind == .Bishop {
+                bishops[bc] = f
+                bc += 1
+            } else if wp.kind == .King {
+                king_file = f
+            }
+        }
+        assert bc == 2 && (bishops[0] % 2) != (bishops[1] % 2)
+        assert rq < king_file && king_file < rk
+        assert l.cells[56 + rq] == .Some(Piece { side: .White, kind: .Rook })
+        assert l.cells[56 + rk] == .Some(Piece { side: .White, kind: .Rook })
+    }
+}
+
+test "Chess960 castle_target and KxR castling handle standard and non-standard rooks" {
+    let .Some(p) = Position.from_fen("4k3/8/8/8/8/8/8/R2K2R1 w AG - 0 1") else { assert false; return }
+    assert p.castle_target(59, 56) == .Some(Square(56))
+    assert p.castle_target(59, 62) == .Some(Square(62))
+
+    let kingside = p.clone()
+    assert kingside.play(59, 62)
+    assert kingside.notation() == "1. O-O"
+    assert kingside.layout.cells[62] == .Some(Piece { side: .White, kind: .King })
+    assert kingside.layout.cells[61] == .Some(Piece { side: .White, kind: .Rook })
+
+    let queenside = p.clone()
+    assert queenside.play(59, 56)
+    assert queenside.notation() == "1. O-O-O"
+    assert queenside.layout.cells[58] == .Some(Piece { side: .White, kind: .King })
+    assert queenside.layout.cells[59] == .Some(Piece { side: .White, kind: .Rook })
+
+    // Hybrid position: king on e1 with queenside rook on b1 and kingside rook on h1.
+    let .Some(hybrid) = Position.from_fen("4k3/8/8/8/8/8/8/1R2K2R w BH - 0 1") else { assert false; return }
+    assert hybrid.castle_target(60, 63) == .Some(Square(62))
+    assert hybrid.castle_target(60, 57) == .Some(Square(57))
+    assert hybrid.play(60, 57)
+    assert hybrid.notation() == "1. O-O-O"
+    assert hybrid.layout.cells[58] == .Some(Piece { side: .White, kind: .King })
+    assert hybrid.layout.cells[59] == .Some(Piece { side: .White, kind: .Rook })
+}

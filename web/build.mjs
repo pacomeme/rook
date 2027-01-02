@@ -24,9 +24,11 @@ const license = readFileSync('LICENSE', 'utf8').trimEnd();
 if (!license) throw Error('LICENSE must not be empty.');
 
 // Allow for the coaching code, Studio UI upgrades (terrain, check-rays, pill),
-// download metadata, and LLVM size differences across hosts.
-const MAX_WASM_BYTES = 360 * 1024;
-const MAX_HTML_BYTES = 456 * 1024;
+// Wave 1/Wave 2 modules (stories, puzzles, endgame dojo, opening plans, drills,
+// storytelling, profile, etudes, variants, packs), download metadata, and LLVM
+// size differences across hosts. Exact built byte sizes are verified at build time.
+const MAX_WASM_BYTES = 640 * 1024;
+const MAX_HTML_BYTES = 720 * 1024;
 
 // Keep the Mac UI and its native FFI out of the freestanding Wasm package.
 const stage = mkdtempSync(join(tmpdir(), 'rook-web-'));
@@ -41,8 +43,10 @@ try {
   stageSources([
     'chess/layout.blood', 'chess/bitboard.blood', 'chess/tt.blood', 'chess/openings.blood',
     'chess/position.blood', 'chess/notation.blood',
-    'chess/endgame.blood', 'chess/evaluation.blood', 'chess/engine.blood',
-    'chess/interchange.blood', 'chess/coach.blood', 'play/library.blood',
+    'chess/endgame.blood', 'chess/endgame_dojo.blood', 'chess/evaluation.blood', 'chess/engine.blood',
+    'chess/interchange.blood', 'chess/coach.blood', 'chess/stories.blood', 'chess/storytelling.blood',
+    'chess/puzzles.blood', 'chess/plans.blood', 'chess/etudes.blood', 'chess/variants.blood',
+    'chess/packs.blood', 'play/library.blood', 'play/drills.blood', 'play/profile.blood',
     'play/session.blood', 'play/input.blood', 'play/grid.blood', 'play/commands.blood',
     'play/resume.blood',
   ]);
@@ -56,10 +60,22 @@ try {
   execFileSync('blood', ['lint'], target);
   execFileSync('blood', ['build', 'rook', '--emit', 'cdylib', '--target', 'wasm32-unknown-unknown',
     '--opt', 'z', '--lto', 'full', '-o', 'linked.wasm'], target);
-  // Blood strips the target-features section. Declare the instructions it uses
-  // so Binaryen can validate the module before and after optimization.
-  execFileSync('wasm-opt', ['linked.wasm', '--enable-bulk-memory', '--enable-sign-ext',
-    '--enable-simd', '--enable-nontrapping-float-to-int', '-Oz', '--merge-similar-functions',
+  // Type-check the whole bridge, but don't ship experimental tools with no
+  // browser controls. Keep new exports by default, including runtime helpers.
+  const deferred = new Set([
+    'rook_blind_tactic', 'rook_cct_radar', 'rook_knight_maze', 'rook_coord_prompt',
+    'rook_variant_start', 'rook_fog_mask', 'rook_handicap_start', 'rook_short_game_start',
+    'rook_validate_setup', 'rook_pack_inspect', 'rook_profile_summary', 'rook_harvest_triumphs',
+    'rook_gut_check', 'rook_story_arc',
+  ]);
+  const linked = new WebAssembly.Module(readFileSync(join(stage, 'linked.wasm')));
+  const graph = WebAssembly.Module.exports(linked).map(({ name }) =>
+    deferred.has(name) ? { name, export: name } : { name, export: name, root: true });
+  writeFileSync(join(stage, 'exports.json'), JSON.stringify(graph));
+  // Blood strips the target-features section. Declare the instructions it uses.
+  const features = ['--enable-bulk-memory', '--enable-sign-ext', '--enable-simd', '--enable-nontrapping-float-to-int'];
+  execFileSync('wasm-metadce', ['linked.wasm', ...features, '-f', 'exports.json', '-o', 'browser.wasm'], { cwd: stage });
+  execFileSync('wasm-opt', ['browser.wasm', ...features, '-Oz', '--merge-similar-functions',
     '--reorder-functions', '--converge', '-o', 'rook.wasm'], { cwd: stage, stdio: 'inherit' });
   mkdirSync('build/site', { recursive: true });
   copyFileSync(join(stage, 'rook.wasm'), 'build/rook.wasm');

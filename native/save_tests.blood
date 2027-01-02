@@ -1,5 +1,271 @@
 namespace rook
 
+test "native storage rejects stale notebook and profile revisions" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let temp = std.test.TempDir.with_prefix("rook-stale-storage")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let a = bot_board(true)
+        let b = bot_board(true)
+        a.load_save(SaveSlot.in_directory(temp.path()))
+        b.load_save(SaveSlot.in_directory(temp.path()))
+        let cmds = ui.Cmds.new<Msg>()
+        let .Some(pos) = Position.from_fen("6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1") else { assert false; return }
+        let mate = Move { origin: 59, target: 3 }
+        let advice = Advice { ply: 0, title: "Mate", detail: "Mate.", suggestion: mate,
+            kind: .MissedChance, line: [mate] }
+        let .Some(drill) = drill_from_moment(pos, Move { origin: 53, target: 45 }, advice, 1) else { assert false; return }
+        a.drills.push(move drill)
+        a.drills_dirty = true
+        a.update_native(.Choose { command: .More }, mut cmds)
+        assert !a.drills_dirty
+        let drill_path = temp.join("drills.save")?
+        let saved_drills = std.sys.Fs.read(drill_path)?
+        b.drills_dirty = true
+        b.update_native(.Choose { command: .More }, mut cmds)
+        assert b.drills_dirty
+        assert std.sys.Fs.read(drill_path)? == saved_drills
+        b.update_native(.Choose { command: .More }, mut cmds)
+        assert b.drills_dirty
+        assert std.sys.Fs.read(drill_path)? == saved_drills
+        let record = GameRecord { eco: "A00", opening: "Test", human_side: .White, result: 1,
+            blunders: 0, saves: 0, endgame_drops: 0, converted_lead: false, lost_lead: false,
+            opening_exit_ply: 0, motif: "", tags: [], played_sec: 1 }
+        a.profile_games.push(record.clone())
+        a.profile_dirty = true
+        a.update_native(.Choose { command: .More }, mut cmds)
+        assert !a.profile_dirty
+        let path = temp.join("profile.save")?
+        let saved = std.sys.Fs.read(path)?
+        b.profile_games.push(record.clone())
+        b.profile_games.push(record.clone())
+        b.profile_dirty = true
+        b.update_native(.Choose { command: .More }, mut cmds)
+        assert b.profile_dirty
+        assert !b.study_save_warning().is_empty()
+        assert std.sys.Fs.read(path)? == saved
+        b.update_native(.Choose { command: .More }, mut cmds)
+        assert b.profile_dirty
+        assert std.sys.Fs.read(path)? == saved
+        b.persist_study()
+        assert b.profile_dirty
+        assert std.sys.Fs.read(path)? == saved
+
+        // The triumphs file is independent of the stale game-record file.
+        b.triumphs.push(Triumph { id: 1, fen: pos.fen(), move_uci: "d1d8", san: "Rd8#",
+            title: "Mate", detail: "Mate.", kind: .MissedChance, created_sec: 1 })
+        b.triumphs_dirty = true
+        b.update_native(.Choose { command: .More }, mut cmds)
+        assert !b.triumphs_dirty && b.profile_dirty
+        assert std.sys.Fs.read(path)? == saved
+        let triumph_path = temp.join("triumphs.save")?
+        let saved_triumphs = std.sys.Fs.read(triumph_path)?
+
+        // A removal is a revision too: an older snapshot must not restore it.
+        let c = bot_board(true)
+        c.load_save(SaveSlot.in_directory(temp.path()))
+        assert c.triumphs.len() == 1 && c.triumphs[0].san == "Rd8#"
+        a.drills = []
+        a.drills_dirty = true
+        a.update_native(.Choose { command: .More }, mut cmds)
+        assert !a.drills_dirty
+        let removed_drills = std.sys.Fs.read(drill_path)?
+        assert removed_drills.is_empty()
+        c.drills_dirty = true
+        c.update_native(.Choose { command: .More }, mut cmds)
+        assert c.drills_dirty
+        assert std.sys.Fs.read(drill_path)? == removed_drills
+        a.profile_games = []
+        a.profile_dirty = true
+        a.update_native(.Choose { command: .More }, mut cmds)
+        assert !a.profile_dirty
+        assert std.sys.Fs.read(triumph_path)? == saved_triumphs
+        let removed = std.sys.Fs.read(path)?
+        assert removed.is_empty()
+        c.profile_dirty = true
+        c.update_native(.Choose { command: .More }, mut cmds)
+        assert c.profile_dirty
+        assert std.sys.Fs.read(path)? == removed
+    }
+}
+
+test "native save warning persists on finished boards and panels and clears after retry" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let temp = std.test.TempDir.with_prefix("rook-study-warning")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let board = bot_board(true)
+        let none = ui.ImageId.none()
+        board.images.pieces = Vec.filled(36, (none, none))
+        board.drills_dirty = true
+        assert board.study_save_warning().is_empty()
+        board.drills_dirty = false
+        board.load_save(SaveSlot.in_directory(temp.path()))
+        let cmds = ui.Cmds.new<Msg>()
+        let path = temp.join("drills.save")?
+        {
+            let .Some(lock) = std.sys.Fs.try_lock_path(path)? else { assert false; return }
+            defer std.sys.Fs.Lock.release(move lock)
+            board.drills_dirty = true
+            board.harvested_notice = "1 mistake saved to notebook"
+            board.persist_study()
+            assert board.harvested_notice.is_empty()
+            board.drills_dirty = false
+            let suggestion = Move { origin: Square(52), target: Square(36) }
+            board.advice = .Some(Advice { ply: 0, title: "Center", detail: "Advance the king pawn.",
+                suggestion, kind: .MissedChance, line: [suggestion] })
+            board.analyzing = true
+            board.update_native(.Tool { tool: .SaveDrill }, mut cmds)
+            assert board.drills.len() == 1 && board.drills_dirty
+            assert board.notice.is_empty()
+            board.advice = .None
+            board.analyzing = false
+            board.game.position.outcome = .Drawn { reason: .Agreement }
+            board.game.panel = .More
+            board.update_native(.Choose { command: .More }, mut cmds)
+            assert board.drills_dirty
+            board.notice = ""
+            assert board.study_save_warning() == "Notebook changes not saved."
+            for panel in [Panel.Closed, .More] {
+                board.game.panel = panel
+                let scene = ui.Scene.open<Msg>(CAPACITY, MIN_WIDTH, MIN_HEIGHT + title_height())
+                let window = ui.Window.headless(.Dark)
+                let _ = scene.step_outline(board, mut window, ui.OutlineText {})
+                let text = std.text.from_utf8_slice(scene.slab.v.decl.bytes.view_of())?
+                assert text.contains("Notebook changes not saved.")
+                assert text.contains("Notebook changes not saved. Closing may lose unsaved changes.")
+            }
+        }
+        // The same operation used by close retries after the lock is released.
+        board.persist_study()
+        assert !board.drills_dirty
+        assert board.study_save_warning().is_empty()
+        let scene = ui.Scene.open<Msg>(CAPACITY, MIN_WIDTH, MIN_HEIGHT + title_height())
+        let window = ui.Window.headless(.Dark)
+        let _ = scene.step_outline(board, mut window, ui.OutlineText {})
+        let text = std.text.from_utf8_slice(scene.slab.v.decl.bytes.view_of())?
+        assert !text.contains("Notebook changes not saved.")
+        board.profile_dirty = true
+        board.triumphs_dirty = true
+        assert board.study_save_warning() == "Profile changes not saved."
+        board.drills_dirty = true
+        assert board.study_save_warning() == "Notebook and profile not saved."
+        let combined_scene = ui.Scene.open<Msg>(CAPACITY, MIN_WIDTH, MIN_HEIGHT + title_height())
+        let _ = combined_scene.step_outline(board, mut window, ui.OutlineText {})
+        let combined_text = std.text.from_utf8_slice(combined_scene.slab.v.decl.bytes.view_of())?
+        assert combined_text.contains("Notebook and profile not saved.")
+    }
+}
+
+test "native host close retries pending study saves" {
+    provide { ui.WindowHost, Platform, Feedback, Updater, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let temp = std.test.TempDir.with_prefix("rook-close-retry")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let board = bot_board(true)
+        board.load_save(SaveSlot.in_directory(temp.path()))
+        let path = temp.join("profile.save")?
+        let cmds = ui.Cmds.new<Msg>()
+        {
+            let .Some(lock) = std.sys.Fs.try_lock_path(path)? else { assert false; return }
+            defer std.sys.Fs.Lock.release(move lock)
+            board.profile_dirty = true
+            board.update_native(.Choose { command: .More }, mut cmds)
+            assert board.profile_dirty
+            assert !(std.sys.Fs.exists(path)?)
+        }
+        let window = ui.Window.open(MIN_WIDTH, MIN_HEIGHT, "Close retry", .Dark, .Headless {})
+        assert window.is_open()
+        defer window.close()
+        let scene = ui.Scene.open<Msg>(CAPACITY, MIN_WIDTH, MIN_HEIGHT)
+        let empty = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
+        let events: [ui.engine.HostEvent; 64] = [empty; 64]
+        assert window.post_event(ui.engine.EV_QUIT, 0, 0, 0)
+        assert !poll_board(mut window, mut events, mut scene, mut board, 0)
+        assert !board.profile_dirty
+        assert board.study_save_warning().is_empty()
+        assert (std.sys.Fs.read(path)?).is_empty()
+
+        let stale = bot_board(true)
+        stale.load_save(SaveSlot.in_directory(temp.path()))
+        let newer = "newer profile bytes\n"
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(newer))?
+        stale.profile_dirty = true
+        let second = ui.Window.open(MIN_WIDTH, MIN_HEIGHT, "Stale close", .Dark, .Headless {})
+        assert second.is_open()
+        defer second.close()
+        let other_scene = ui.Scene.open<Msg>(CAPACITY, MIN_WIDTH, MIN_HEIGHT)
+        assert second.post_event(ui.engine.EV_QUIT, ui.QUIT_APP, 0, 0)
+        assert !poll_board(mut second, mut events, mut other_scene, mut stale, 0)
+        assert stale.profile_dirty
+        assert std.sys.Fs.read(path)? == std.bytes.of_str(newer)
+    }
+}
+
+test "native storage preserves malformed and unreadable notebook and profile" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live } {
+        let temp = std.test.TempDir.with_prefix("rook-corrupt-storage")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let profile = temp.join("profile.save")?
+        let drills = temp.join("drills.save")?
+        let broken: [u8; 4] = [0xff, 1, 2, 3]
+        std.sys.Fs.write_atomic(profile, broken)?
+        std.sys.Fs.write_atomic(drills, broken)?
+        let board = bot_board(true)
+        board.load_save(SaveSlot.in_directory(temp.path()))
+        assert board.partial_drills
+        board.profile_dirty = true
+        board.drills_dirty = true
+        let cmds = ui.Cmds.new<Msg>()
+        board.update_native(.Choose { command: .More }, mut cmds)
+        assert board.profile_dirty && board.drills_dirty
+        assert std.sys.Fs.read(profile)? == broken
+        assert std.sys.Fs.read(drills)? == broken
+        let malformed = "not a profile record\n"
+        std.sys.Fs.write_atomic(profile, std.bytes.of_str(malformed))?
+        let again = bot_board(true)
+        again.load_save(SaveSlot.in_directory(temp.path()))
+        again.profile_dirty = true
+        again.update_native(.Choose { command: .More }, mut cmds)
+        assert again.profile_dirty
+        assert std.sys.Fs.read(profile)? == std.bytes.of_str(malformed)
+
+        std.sys.Fs.remove(drills)?
+        let future = "D999|new-format\n"
+        std.sys.Fs.write_atomic(drills, std.bytes.of_str(future))?
+        let future_board = bot_board(true)
+        future_board.load_save(SaveSlot.in_directory(temp.path()))
+        assert future_board.partial_drills
+        future_board.drills_dirty = true
+        future_board.update_native(.Tool { tool: .Drills }, mut cmds)
+        assert future_board.drills_dirty && std.sys.Fs.read(drills)? == std.bytes.of_str(future)
+
+        std.sys.Fs.remove(drills)?
+        std.sys.Fs.create_dir(drills)?
+        let blocked = bot_board(true)
+        blocked.load_save(SaveSlot.in_directory(temp.path()))
+        blocked.drills_dirty = true
+        blocked.update_native(.Choose { command: .More }, mut cmds)
+        assert blocked.drills_dirty
+        assert (std.sys.Fs.lstat(drills)?).kind == .Dir
+    }
+}
+
+test "native storage retries identical writes and distinguishes missing from empty" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.test.TempDir.with_prefix("rook-storage-retry")?
+        defer std.test.TempDir.close_quiet(move temp)
+        let path = temp.join("snapshot")?
+        let first = storage_revision(path, 100)
+        let retry = storage_revision(path, 100)
+        assert store_revision(temp.path(), path, 100, mut first, "one")
+        assert store_revision(temp.path(), path, 100, mut retry, "one")
+        assert store_revision(temp.path(), path, 100, mut first, "")
+        assert retry is .Present { bytes } && std.bytes.eq(bytes.view_of(), std.bytes.of_str("one"))
+        let empty = storage_revision(path, 100)
+        std.sys.Fs.remove(path)?
+        assert !store_revision(temp.path(), path, 100, mut empty, "two")
+        assert !(std.sys.Fs.exists(path)?)
+    }
+}
+
 fn autosave_click(mut b: Board, square: u64, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Clock } {
     let grid = Grid.fit(576.0, 624.0, 1.0)
     let point = grid.center(square)
@@ -239,13 +505,13 @@ test "native notebook keeps and retries progress when reopening after a failed s
             board.update_native(.Tool { tool: .Drills }, mut cmds)
             assert board.drills_dirty
             assert board.drills[0].attempts == 1
-            let (saved, warning) = slot.read_drills()
+            let (saved, warning, _) = slot.read_drills()
             assert !warning && saved[0].attempts == 0
         }
 
         board.update_native(.Tool { tool: .Drills }, mut cmds)
         assert !board.drills_dirty
-        let (saved, warning) = slot.read_drills()
+        let (saved, warning, _) = slot.read_drills()
         assert !warning && saved[0].attempts == 1
     }
 }

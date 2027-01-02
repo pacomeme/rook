@@ -109,6 +109,7 @@ struct Search {
     priv candidate: Option<u64> = .None
     priv variation: Option<u64> = .None
     priv track_second: bool = false
+    priv retain_completed_pair: bool = false
     priv mpv_pass: u8 = 0
     priv mpv_first_move: Option<Move> = .None
     priv mpv_first_score: i64 = 0
@@ -132,6 +133,60 @@ priv fn root_move_score(board: FastBoard, m: Move) -> i64 {
 
 priv fn search_order(board: FastBoard, mut moves: Vec<Move>) {
     moves.sort_unstable_by { a, b => std.Ord.cmp(root_move_score(board, b), root_move_score(board, a)) }
+}
+
+priv fn Search.human_horizon_active(s: Search) -> bool {
+    match s.level {
+        .Beginner | .Easy => true
+        .Adaptive => s.adaptive < 1100
+        .Normal | .Hard => false
+    }
+}
+
+// Gentle human-horizon check: non-forcing backward quiet knight retreats and
+// long-range quiet slider retreats when the moved piece is unattacked and not in check.
+@budget(max_heap_allocs: 0)
+priv fn is_quiet_retreat(board: FastBoard, m: Move) -> bool {
+    if m.promotion.is_some() || board.is_capture(m) { return false }
+    if board.in_check() { return false }
+    let a: u64 = m.origin
+    let t: u64 = m.target
+    let code = board.board[a]
+    if code == 0 { return false }
+    let kind = (code & 7).to_u64() - 1
+    if kind != BB_KNIGHT && kind != BB_BISHOP && kind != BB_ROOK && kind != BB_QUEEN {
+        return false
+    }
+    let us = board.turn.to_u64()
+    if board.is_attacked(a, us ^ 1) { return false }
+    let ar = a / 8
+    let tr = t / 8
+    let backward = if us == WHITE_IDX { tr > ar } else { tr < ar }
+    if !backward { return false }
+    if kind != BB_KNIGHT {
+        let dr = if tr > ar { tr - ar } else { ar - tr }
+        let af = a % 8
+        let tf = t % 8
+        let df = if tf > af { tf - af } else { af - tf }
+        if std.num.max(dr, df) < 2 { return false }
+    }
+    let child = board.make_move(m)
+    !child.in_check()
+}
+
+priv fn Search.order_root_for_level(mut s: Search) {
+    if s.finished || s.stack_len == 0 || s.stack[0].moves.is_empty() { return }
+    let board = s.stack[0].board
+    if s.human_horizon_active() {
+        s.stack[0].moves.sort_unstable_by { a, b =>
+            let sa = root_move_score(board, a) - (if is_quiet_retreat(board, a) { 35 } else { 0 })
+            let sb = root_move_score(board, b) - (if is_quiet_retreat(board, b) { 35 } else { 0 })
+            std.Ord.cmp(sb, sa)
+        }
+    } else {
+        search_order(board, mut s.stack[0].moves)
+    }
+    s.choice = .Some(s.stack[0].moves[0])
 }
 
 priv fn pick_best(mut moves: Vec<Move>, mut scores: Vec<i64>, idx: u64) {
@@ -172,21 +227,26 @@ priv fn victim_value(board: FastBoard, m: Move) -> i64 {
     }
 }
 
-fn Level.limits_for(level: Level, adaptive: u64) -> (u64, u64) {
+priv fn Level.search_limits(level: Level, adaptive: u64) -> (u64, u64, u64) {
     match level {
-        .Beginner => (2u64, 100_000_000u64)
-        .Easy => (3u64, 150_000_000u64)
-        .Normal => (6u64, 450_000_000u64)
-        .Hard => (24u64, 1_000_000_000u64)
+        .Beginner => (2u64, 100_000_000u64, 0u64)
+        .Easy => (3u64, 150_000_000u64, 2u64)
+        .Normal => (6u64, 450_000_000u64, 6u64)
+        .Hard => (24u64, 1_000_000_000u64, 8u64)
         .Adaptive => {
             let r = std.num.min(adaptive, ADAPTIVE_MAX)
-            if r < 200 { (2u64, 110_000_000u64) }
-            else if r < 420 { (3u64, 160_000_000u64) }
-            else if r < 680 { (5u64, 340_000_000u64) }
-            else if r < 860 { (7u64, 550_000_000u64) }
-            else { (16u64, 850_000_000u64) }
+            if r < 200 { (2u64, 110_000_000u64, 0u64) }
+            else if r < 420 { (3u64, 160_000_000u64, 2u64) }
+            else if r < 680 { (5u64, 340_000_000u64, 5u64) }
+            else if r < 860 { (7u64, 550_000_000u64, 6u64) }
+            else { (16u64, 850_000_000u64, 8u64) }
         }
     }
+}
+
+fn Level.limits_for(level: Level, adaptive: u64) -> (u64, u64) {
+    let (depth, duration, _) = level.search_limits(adaptive)
+    (depth, duration)
 }
 
 fn Level.limits(level: Level) -> (u64, u64) {
@@ -194,20 +254,8 @@ fn Level.limits(level: Level) -> (u64, u64) {
 }
 
 priv fn Level.q_limit_for(level: Level, adaptive: u64) -> u64 {
-    match level {
-        .Beginner => 0u64
-        .Easy => 2u64
-        .Normal => 6u64
-        .Hard => 8u64
-        .Adaptive => {
-            let r = std.num.min(adaptive, ADAPTIVE_MAX)
-            if r < 200 { 0u64 }
-            else if r < 420 { 2u64 }
-            else if r < 680 { 5u64 }
-            else if r < 860 { 6u64 }
-            else { 8u64 }
-        }
-    }
+    let (_, _, q) = level.search_limits(adaptive)
+    q
 }
 
 priv fn Level.q_limit(level: Level) -> u64 {
@@ -327,12 +375,19 @@ fn Search.reuse_tt(mut s: Search, move tt: TranspositionTable) {
 
 fn Search.enable_multipv(mut s: Search) {
     s.track_second = true
+    s.retain_completed_pair = true
+}
+
+// Set an additional cap before advancing, so a slice cannot overshoot it.
+fn Search.limit_depth(mut s: Search, depth: u64) {
+    s.depth_limit = std.num.min(s.depth_limit, std.num.max(depth, 1))
 }
 
 fn Search.start(p: Position, level: Level, now_ns: u64) -> Search {
     let (depth_limit, duration) = level.limits()
     let s = Search.start_bounded(p, depth_limit, level.q_limit(), now_ns, duration, Personality.balanced())
     s.level = level
+    s.order_root_for_level()
     s
 }
 
@@ -345,6 +400,7 @@ fn Search.start_styled(p: Position, level: Level, style: Style, adaptive: u64, n
     s.level = level
     s.adaptive = clamped
     if s.finished { return s }
+    s.order_root_for_level()
     s.margin = match level {
         .Beginner => 650
         .Easy => 400
@@ -371,9 +427,7 @@ fn Search.start_styled(p: Position, level: Level, style: Style, adaptive: u64, n
     s.root_scores = Vec.filled(s.stack[0].moves.len(), -SEARCH_LIMIT)
     let rng = std.rand.seeded(seed)
     rng.shuffle(mut s.stack[0].moves.items.slice_mut(0, s.stack[0].moves.len()))
-    let root_board = s.stack[0].board.clone()
-    search_order(root_board, mut s.stack[0].moves)
-    s.choice = .Some(s.stack[0].moves[0])
+    s.order_root_for_level()
     s
 }
 
@@ -415,6 +469,33 @@ fn Search.top_two(s: Search) -> (Option<(Move, i64)>, Option<(Move, i64)>) {
     if s.top_first.is_some() { return (s.top_first, s.top_second) }
     if s.choice is .Some(m) { return (.Some((m, s.best_score)), .None) }
     (.None, .None)
+}
+
+@derive(Copy, Eq)
+enum ThinkContext { Normal, Book, ObviousRecapture }
+
+// Complexity-driven human reply cadence in milliseconds with deterministic jitter.
+fn Search.think_delay_ms(s: Search, context: ThinkContext, seed: u64) -> u64 {
+    let rng = std.rand.seeded(seed ^ 0x9E3779B97F4A7C15u64)
+    if s.stack_len > 0 && s.stack[0].moves.len() <= 1 {
+        return 140u64 + rng.below(81u64)
+    }
+    if context == .Book || context == .ObviousRecapture {
+        return 120u64 + rng.below(121u64)
+    }
+    let (first, second) = s.top_two()
+    if first is .Some((_, s1)) && second is .Some((_, s2)) {
+        let gap = (s1 - s2).abs()
+        if gap <= 35 {
+            let tightness = (35 - gap).to_u64()
+            let base = 1500u64 + tightness * 1300u64 / 35u64
+            return base + rng.below(401u64)
+        }
+        let clamped_gap = std.num.min(gap, 300).to_u64()
+        let extra = (300u64 - clamped_gap) * 450u64 / 264u64
+        return 450u64 + extra + rng.below(301u64)
+    }
+    450u64 + rng.below(751u64)
 }
 
 // Absolute monotonic deadlines; clock checks are amortized every 256 visits.
@@ -489,7 +570,8 @@ priv fn Search.score_moves(mut s: Search, ply: u64, board: FastBoard, tt_move: O
         } else {
             let hi = (us * 4096) + (m.origin * 64) + m.target
             let h = s.history_table[hi].to_i64()
-            s.stack[ply].scores.push(h + board.priority(m))
+            let bias: i64 = if s.human_horizon_active() && is_quiet_retreat(board, m) { -35 } else { 0 }
+            s.stack[ply].scores.push(h + board.priority(m) + bias)
         }
     }
 }
@@ -938,13 +1020,16 @@ priv fn Search.complete_iteration(mut s: Search) {
             s.mpv_first_move = .Some(best_move)
             s.mpv_first_score = root_score
             s.mpv_first_pv = cur_pv.clone()
-            // Make the latest pass-0 best move available immediately if time/nodes expire in pass 1.
-            s.choice = .Some(best_move)
-            s.best_score = root_score
-            s.best_pv = move cur_pv
-            s.top_first = .Some((best_move, root_score))
-            s.top_second = .None
-            s.second_pv_moves.clear()
+            // UCI analysis retains the last ranked pair. Hints prefer the
+            // deeper first line, even when the second pass runs out of budget.
+            if !s.retain_completed_pair || s.completed_depth == 0 {
+                s.choice = .Some(best_move)
+                s.best_score = root_score
+                s.best_pv = move cur_pv
+                s.top_first = .Some((best_move, root_score))
+                s.top_second = .None
+                s.second_pv_moves.clear()
+            }
             s.tt.store(s.stack[0].key, root_score, s.depth.to_i64(), TT_EXACT, .Some(best_move), 0, s.stack[0].quiet)
             s.mpv_pass = 1u8
             s.aspiration_delta = 0
@@ -1109,6 +1194,9 @@ priv fn Search.complete_iteration(mut s: Search) {
                     let m = s.stack[0].moves[k]
                     let prio = std.num.min(std.num.max(s.stack[0].board.priority(m), -100), 1200)
                     let prior = 1.0 + prio.to_f64() / 6000.0
+                    if s.human_horizon_active() && is_quiet_retreat(s.stack[0].board, m) {
+                        prior *= 0.45
+                    }
                     let raw_w = (fast_exp(-wp_gap / temp) * prior * 1000.0).to_u64()
                     let w = std.num.max(raw_w, 1u64)
                     weights.push(w)

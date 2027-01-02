@@ -1,16 +1,48 @@
 namespace rook
 
+// Shared plot geometry; callers keep their own baseline, playhead and hit target.
+fn advantage_contour(mut ctx: ui.canvas.Ctx, series: Vec<u64>, end: u64, w: f32, h: f32,
+    inset: f32, max_samples: u64, white_ink: ui.Color, black_ink: ui.Color, line_style: ui.canvas.StrokeStyle) {
+    let samples = std.num.min(series.len(), max_samples)
+    if samples < 2 || end == 0 { return }
+    let mid = h / 2.0
+    let prev = ui.canvas.Pt.new(0.0, ((100.0 - series[0].to_f32()) / 100.0 * h).clamp(inset, h - inset))
+    for s_i in 1..samples {
+        let idx = if samples == series.len() { s_i } else { s_i * (series.len() - 1) / (samples - 1) }
+        let x = (std.num.min(idx, end).to_f32() / end.to_f32()) * w
+        let y = ((100.0 - series[idx].to_f32()) / 100.0 * h).clamp(inset, h - inset)
+        let cur = ui.canvas.Pt.new(x, y)
+        let y0 = prev.y
+        let y1 = cur.y
+        if (y0 < mid && y1 > mid) || (y0 > mid && y1 < mid) {
+            let frac = (mid - y0) / (y1 - y0)
+            let cross = ui.canvas.Pt.new(prev.x + (cur.x - prev.x) * frac, mid)
+            ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), prev, cross, if y0 < mid { white_ink } else { black_ink }, 0)
+            ctx.tri_solid(cross, cur, ui.canvas.Pt.new(cur.x, mid), if y1 < mid { white_ink } else { black_ink }, 0)
+        } else if y0 < mid || y1 < mid {
+            ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), prev, cur, white_ink, 0)
+            ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), cur, ui.canvas.Pt.new(cur.x, mid), white_ink, 0)
+        } else if y0 > mid || y1 > mid {
+            ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), prev, cur, black_ink, 0)
+            ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), cur, ui.canvas.Pt.new(cur.x, mid), black_ink, 0)
+        }
+        ctx.line(prev, cur, line_style)
+        prev = cur
+    }
+}
+
 // The track spans the entire line, while the ribbon follows the selected ply.
 priv fn scrubber(mut v: ui.View<Msg>, b: Board, ply: u64, end: u64, w: f64) {
     let spec = ui.kit.SliderSpec { max: end.to_f32(), step: 1.0 }
     let travel = w - 32.0
     let fill = travel * ui.kit.slider_ratio(ply.to_f32(), spec).to_f64()
     let main_line = b.variation.is_none() && b.game.mode == .Local
+    let finished = b.finished_review()
     v.stack("scrubber", at(10.0, 38.0)) { mut v =>
         if end > 0 {
             let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
             v.button_box("track", "", .Fixed { pt: (w - 20.0).to_f32() }, .Fixed { pt: 22.0 }, clear,
-                .Tool { tool: .Seek { ply: std.num.min(ply + 1, end) } })
+                .Tool { tool: .Seek { ply } })
             v.describe_label("Move timeline, ply $ply of $end")
             v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
                 if ev.kind is .Cancel { return .None }
@@ -23,9 +55,7 @@ priv fn scrubber(mut v: ui.View<Msg>, b: Board, ply: u64, end: u64, w: f64) {
             let series = rp.win_series()
             if series.len() >= 2 {
                 let tw = travel.to_f32()
-                let ef = end.to_f32()
                 let mid: f32 = 9.0
-                let samples = std.num.min(series.len(), 60)
                 v.stack("contour", at(6.0, 2.0)) { mut v =>
                     v.canvas_static("sparkline", ui.Size.new(tw, 18.0)) { mut ctx =>
                         let base_style = ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.from_rgb(LABEL, 0.18) }
@@ -33,31 +63,7 @@ priv fn scrubber(mut v: ui.View<Msg>, b: Board, ply: u64, end: u64, w: f64) {
                         let white_ink = ui.Color.from_rgb(0xE3DFD2, 0.28)
                         let black_ink = ui.Color.from_rgb(0xFFB577, 0.24)
                         let line_style = ui.canvas.StrokeStyle { width: 1.5, ink: ui.Color.from_rgb(LABEL, 0.72), caps: ui.CAP_ROUND }
-                        let prev = ui.canvas.Pt.new(0.0, ((100.0 - series[0].to_f32()) / 100.0 * 18.0).clamp(1.0, 17.0))
-                        for s_i in 1..samples {
-                            let idx = if samples == series.len() { s_i } else { s_i * (series.len() - 1) / (samples - 1) }
-                            let ix = std.num.min(idx, end).to_f32()
-                            let x_i = (ix / ef) * tw
-                            let y_i = ((100.0 - series[idx].to_f32()) / 100.0 * 18.0).clamp(1.0, 17.0)
-                            let cur = ui.canvas.Pt.new(x_i, y_i)
-                            let y0 = prev.y
-                            let y1 = cur.y
-                            if (y0 < mid && y1 > mid) || (y0 > mid && y1 < mid) {
-                                let frac = (mid - y0) / (y1 - y0)
-                                let xc = prev.x + (cur.x - prev.x) * frac
-                                let cross = ui.canvas.Pt.new(xc, mid)
-                                ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), prev, cross, if y0 < mid { white_ink } else { black_ink }, 0)
-                                ctx.tri_solid(cross, cur, ui.canvas.Pt.new(cur.x, mid), if y1 < mid { white_ink } else { black_ink }, 0)
-                            } else if y0 < mid || y1 < mid {
-                                ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), prev, cur, white_ink, 0)
-                                ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), cur, ui.canvas.Pt.new(cur.x, mid), white_ink, 0)
-                            } else if y0 > mid || y1 > mid {
-                                ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), prev, cur, black_ink, 0)
-                                ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), cur, ui.canvas.Pt.new(cur.x, mid), black_ink, 0)
-                            }
-                            ctx.line(prev, cur, line_style)
-                            prev = cur
-                        }
+                        advantage_contour(mut ctx, series, end, tw, 18.0, 1.0, 60, white_ink, black_ink, line_style)
                     }
                     v.decorative()
                 }
@@ -97,9 +103,10 @@ priv fn scrubber(mut v: ui.View<Msg>, b: Board, ply: u64, end: u64, w: f64) {
         if main_line && b.review_pass is .Some(rp) && end > 0 {
             let moments = rp.moments()
             for idx in 0..moments.len() {
-                let px = 6.0 + (std.num.min(moments[idx].ply, end).to_f64() / end.to_f64()) * travel
+                let anchor = if finished { moments[idx].ply + 1 } else { moments[idx].ply }
+                let px = 6.0 + (std.num.min(anchor, end).to_f64() / end.to_f64()) * travel
                 let solved = idx < 4 && b.story_solved[idx]
-                let active = moments[idx].ply == ply
+                let active = anchor == ply
                 let kind = moments[idx].kind
                 let pip_label = "Key moment ${idx + 1} of ${moments.len()}: ${moments[idx].title}"
                 let clear_hit = v.style(ui.Style {
@@ -110,9 +117,13 @@ priv fn scrubber(mut v: ui.View<Msg>, b: Board, ply: u64, end: u64, w: f64) {
                 let dot_size: f64 = if active { 10.0 } else { 8.5 }
                 let dot_off = (18.0 - dot_size) * 0.5
                 v.stack("pip$idx", at(px - 9.0, 2.0)) { mut v =>
-                    v.button_box("jump", "", .Fixed { pt: 18.0 }, .Fixed { pt: 18.0 }, clear_hit,
-                        .Tool { tool: .JumpMoment { index: idx } })
-                    v.describe_label(pip_label)
+                    // In a finished review the track already seeks to this ply.
+                    // A second button here would intercept drags over the marker.
+                    if !finished {
+                        v.button_box("jump", "", .Fixed { pt: 18.0 }, .Fixed { pt: 18.0 }, clear_hit,
+                            .Tool { tool: .JumpMoment { index: idx } })
+                        v.describe_label(pip_label)
+                    }
                     if active {
                         let halo = v.style(ui.Style {
                             bg: .Some(ui.Color.from_rgb(ACCENT, 0.18)),
@@ -212,6 +223,7 @@ priv fn scrubber(mut v: ui.View<Msg>, b: Board, ply: u64, end: u64, w: f64) {
                         v.decorative()
                     }
                 }
+                if finished { v.decorative() }
             }
         }
     }
@@ -285,10 +297,14 @@ fn fit_text_line(mut v: ui.View<Msg>, text: str, font: ui.Font, max_w: f64) -> s
 }
 
 fn review_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
-    block(mut v, "strip", 0.0, 0.0, w, STRIP, solid(mut v, b.preview().set.palette().strip))
+    block(mut v, "strip", 0.0, 0.0, w, STRIP, solid(mut v, b.preview().palette().strip))
     let p = b.line().position
     let end = p.ply
     let ply = std.num.min(b.game.position.ply, end)
+    if b.finished_review() {
+        postgame_review_controls(mut v, b, p, w, ply)
+        return
+    }
     let mode = if b.game.mode == .Computer { "Practice" } else if b.variation.is_some() { "Variation" } else { "Review" }
     let mode_color = if b.variation.is_some() { ACCENT } else { LABEL }
     let finished = b.game.position.outcome != .Playing
@@ -327,10 +343,10 @@ fn review_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
         label(mut v, "progress", 12.0, 21.0, progress,
             text_style(mut v, if progress.len() > 9 { 9.0 } else { 11.0 }, ui.FACE_MONO, 0xBCBFB9), true)
     }
-    study_button(mut v, "first", x, 6.0, step, "|‹", .Seek { ply: 0 }, 0, false, "Start position", .Transport)
+    study_button(mut v, "first", x, 6.0, step, "«", .Seek { ply: 0 }, 0, false, "Start position", .Transport)
     study_button(mut v, "previous", x + step, 6.0, step, "‹", .Seek { ply: ply.saturating_sub(1) }, 0, false, "Previous move", .Transport)
     study_button(mut v, "next", x + step * 2.0, 6.0, step, "›", .Seek { ply: std.num.min(ply + 1, end) }, 0, false, "Next move", .Transport)
-    study_button(mut v, "end", x + step * 3.0, 6.0, step, "›|", .Seek { ply: end }, 0, false, "End position", .Transport)
+    study_button(mut v, "end", x + step * 3.0, 6.0, step, "»", .Seek { ply: end }, 0, false, "End position", .Transport)
     if b.game.position.outcome == .Playing && b.game.mode == .Local {
         study_button(mut v, "practice", action, 6.0, 76.0, "Play Rook", .Practice)
     } else if has_finish_story {
@@ -345,14 +361,61 @@ fn review_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
     scrubber(mut v, b, ply, end, w)
     let show_moments_pill = wide && moment_count > 0 && b.variation.is_none() && b.game.mode == .Local
     let show_main = b.variation.is_some()
-    ribbon(mut v, p, ply, if show_moments_pill || show_main { w - 160.0 } else { w - 80.0 })
+    let show_why = wide && b.variation.is_some() && b.game.position.last.is_some() && b.game.mode == .Local
+    let show_gut = wide && !show_main && !show_moments_pill && b.story_arc.is_some()
+    let ribbon_w = if show_why { w - 222.0 } else if show_moments_pill || show_main || show_gut { w - 160.0 } else { w - 80.0 }
+    ribbon(mut v, p, ply, ribbon_w)
+    if show_why {
+        study_button(mut v, "why-not", w - 214.0, 60.0, 58.0, "Why?", .Counterfactual, 0, false, "Why not this move?")
+    }
     if show_main {
         study_button(mut v, "main", w - 150.0, 60.0, 78.0, "Main line", .MainLine, 0, false, "Return to main line")
     } else if show_moments_pill {
         let cap = if moment_count == 1 { "1 moment" } else { "$moment_count moments" }
         study_button(mut v, "moments", w - 150.0, 60.0, 78.0, cap, .Analyze, 0, false, "Explore key moments")
+    } else if show_gut {
+        study_button(mut v, "gut-check", w - 150.0, 60.0, 78.0, "Gut check", .GutCheck { ply }, 0, false, "Test your turning point read")
     }
     block(mut v, "divider", w - 68.0, 67.0, 1.0, 18.0, study_rule(mut v))
     study_button(mut v, "notation", w - 64.0, 60.0, 56.0, "Moves", .Moves, 0, false, "Open scoresheet")
+}
+
+fn Board.finished_review(b: Board) -> bool {
+    b.review.is_some() && b.source().position.outcome != .Playing && b.variation.is_none() &&
+        b.game.mode == .Local && b.drill_session.is_none() && b.active_story_idx.is_none() &&
+        b.etude_mode == .None && !b.sandbox_active
+}
+
+priv fn postgame_review_controls(mut v: ui.View<Msg>, b: Board, p: Position, w: f64, ply: u64) {
+    let end = p.ply
+    let wide = w >= 464.0
+    let ret_w: f64 = if wide { 128.0 } else { 70.0 }
+    let ret_x = w - ret_w - 8.0
+    let step: f64 = if wide { 34.0 } else { 28.0 }
+    let x = ret_x - step * 4.0 - 6.0
+    label(mut v, "mode", 12.0, 3.0, "Review  ·  $ply/$end", text_style(mut v, 13.0, ui.FACE_SEMIBOLD, LABEL))
+    let value = if b.review_pass is .Some(rp) {
+        let series = rp.win_series()
+        if ply < series.len() { "White win estimate: ${series[ply]}%" } else { "Analyzing…" }
+    } else { if end == 0 { "No moves played" } else { "Analyzing…" } }
+    let size: f32 = if wide { 11.5 } else { 10.5 }
+    label(mut v, "evaluation", 12.0, 21.0, value, text_style(mut v, size, ui.FACE_MEDIUM, 0xBCBFB9), true)
+    study_button(mut v, "first", x, 6.0, step, "«", .Seek { ply: 0 }, 0, false, "Start position", .Transport)
+    study_button(mut v, "previous", x + step, 6.0, step, "‹", .Seek { ply: ply.saturating_sub(1) }, 0, false, "Previous move", .Transport)
+    study_button(mut v, "next", x + step * 2.0, 6.0, step, "›", .Seek { ply: std.num.min(ply + 1, end) }, 0, false, "Next move", .Transport)
+    study_button(mut v, "end", x + step * 3.0, 6.0, step, "»", .Seek { ply: end }, 0, false, "End position", .Transport)
+    study_button(mut v, "return", ret_x, 6.0, ret_w, if wide { "Back to result" } else { "Result" },
+        .Return, 0, false, "Back to game result")
+    scrubber(mut v, b, ply, end, w)
+    let right = w - 64.0
+    let ribbon_end = right - 8.0
+    if b.postgame_moment() is .Some(a) {
+        let cap = "Retry move ${b.postgame_move_number(a.ply)}"
+        let retry_w = fit_study_w(mut v, cap, 104.0)
+        ribbon_end -= retry_w + 6.0
+        study_button(mut v, "retry", ribbon_end + 4.0, 60.0, retry_w, cap, .RetryGameMoment)
+    }
+    ribbon(mut v, p, ply, ribbon_end - 8.0)
+    study_button(mut v, "notation", right, 60.0, 56.0, "Moves", .Moves, 0, false, "Open scoresheet")
 }
 

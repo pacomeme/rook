@@ -34,8 +34,20 @@ fn Board.study_focus(b: Board, index: u64) -> u64 {
     if index == b.tool_cursor { b.game.panel_focus } else { 0 }
 }
 
-priv fn miniature_sized(mut v: ui.View<Msg>, images: Pieces, set: ChessSet, layout: Layout, x: f64, y: f64, sq: f64) {
-    let colors = set.palette()
+fn recent_metadata(entry: Recent, game_id: u64) -> (str, str) {
+    let p = entry.game.position
+    let title = if entry.game.mode == .Local { "Two players" } else { "Rook · ${entry.game.level.label()}" }
+    if entry.id == game_id { title.push(" · Current") }
+    let last = if p.ply == 0 { "Start" } else { p.notation() }
+    let date = if entry.timestamp <= 9223372036 {
+        std.time.format_date(std.time.utc(std.time.Timestamp { ns: entry.timestamp.to_i64() * 1000000000 }).date)
+    } else { "" }
+    (title, if date.is_empty() { last } else { "$date · $last" })
+}
+
+priv fn miniature_sized(mut v: ui.View<Msg>, images: Pieces, set: ChessSet, layout: Layout, x: f64, y: f64, sq: f64,
+    high_contrast: bool = false, flipped: bool = false) {
+    let colors = set.effective_palette(high_contrast)
     let light = solid(mut v, colors.light)
     let dark = solid(mut v, colors.dark)
     let side = sq * 8.0
@@ -44,7 +56,7 @@ priv fn miniature_sized(mut v: ui.View<Msg>, images: Pieces, set: ChessSet, layo
         let u = x + (i % 8).to_f64() * sq
         let t = y + (i / 8).to_f64() * sq
         if (i + i / 8) % 2 == 1 { block(mut v, "dark$i", u, t, sq, sq, dark) }
-        if layout.cells[i] is .Some(piece) {
+        if layout.cells[if flipped { 63 - i } else { i }] is .Some(piece) {
             image(mut v, "piece$i", u, t, sq, images.image(piece, sq, set))
         }
     }
@@ -67,13 +79,7 @@ fn history_rows(mut v: ui.View<Msg>, b: Board, images: Pieces, start: u64, count
     for i in start..std.num.min(b.recent.len(), start + count) {
         let entry = b.recent[i]
         let p = entry.game.position
-        let title = if entry.game.mode == .Local { "Two players" } else { "Rook · ${entry.game.level.label()}" }
-        let last = if p.ply == 0 { "Start" } else { p.notation() }
-        let date = if entry.timestamp <= 9223372036 {
-            std.time.format_date(std.time.utc(std.time.Timestamp { ns: entry.timestamp.to_i64() * 1000000000 }).date)
-        } else { "" }
-        let info = if date.is_empty() { last } else { "$date · $last" }
-        if entry.id == b.game_id { title.push(" · Current") }
+        let (title, info) = recent_metadata(entry, b.game_id)
         let title_size: f32 = if panel_w < 304.0 { 12.5 } else { 14.0 }
         let title_font = ui.Font.sized(title_size, ui.FACE_SEMIBOLD)
         let title_fit = if v.measure_text(title, title_font).to_f64() > text_w { 11.5f32 } else { title_size }
@@ -91,7 +97,7 @@ fn history_rows(mut v: ui.View<Msg>, b: Board, images: Pieces, start: u64, count
             v.button_box("open", "", .Fixed { pt: btn_w.to_f32() }, .Fixed { pt: 80.0 }, style, .Tool { tool: .Open { index: i } })
             v.describe_label("Open $title, $info, $state_txt")
             if selected > 0 { v.request_a11y_focus(selected) }
-            miniature(mut v, images, b.display.set, p.layout, 8.0, 8.0)
+            miniature_sized(mut v, images, b.display.set, p.layout, 8.0, 8.0, 8.0, b.display.high_contrast)
             label(mut v, "opponent", 84.0, 10.0, title, text_style(mut v, title_fit, ui.FACE_SEMIBOLD, LABEL))
             label(mut v, "state", 84.0, 32.0, state_txt, text_style(mut v, state_size, ui.FACE_MEDIUM, LABEL))
             label(mut v, "date", 84.0, 53.0, info, text_style(mut v, info_size, ui.FACE_MEDIUM, 0xB6BDC5))
@@ -115,7 +121,11 @@ priv fn move_rows(mut v: ui.View<Msg>, b: Board, start: u64, top: f64, panel_w: 
         study_button(mut v, "initial", 16.0, top, btn_w, if panel_w < 296.0 { "Start" } else { "Start position" },
             .Seek { ply: 0 }, b.study_focus(0))
     }
-    study_button(mut v, "analysis", right_x, top, btn_w, "Turning point", .Analyze)
+    if b.source().position.outcome == .Playing {
+        study_button(mut v, "analysis", right_x, top, btn_w, "Turning point", .Analyze)
+    } else if b.postgame_moment() is .Some(a) {
+        study_button(mut v, "analysis", right_x, top, btn_w, "Retry move ${b.postgame_move_number(a.ply)}", .RetryGameMoment)
+    }
     let indent = p.sheet_indent()
     let rule = study_rule(mut v)
     block(mut v, "divider", div_x, top + 8.0, 1.0, 16.0, rule)
@@ -153,6 +163,7 @@ priv fn drill_rows(mut v: ui.View<Msg>, b: Board, start: u64, count: u64, panel_
             v.text_box("msg", "Missed tactics and blunders from games against Rook collect here for spaced practice.",
                 .Fixed { pt: (panel_w - 32.0).to_f32() }, .Hug, text_style(mut v, 13.0, ui.FACE_MEDIUM, 0xB6BDC5))
         }
+        study_button(mut v, "browse-puzzles", 12.0, 112.0, panel_w - 24.0, "Try a puzzle", .Puzzles, b.study_focus(0))
         return
     }
     let summary = "$due due  ·  $total saved"
@@ -195,7 +206,7 @@ priv fn drill_rows(mut v: ui.View<Msg>, b: Board, start: u64, count: u64, panel_
             v.describe_label("Practice ${d.motif}, $sub")
             if selected > 0 { v.request_a11y_focus(selected) }
             if d.position() is .Some(pos) {
-                drill_miniature(mut v, b.images, b.display.set, pos.layout, 7.0, 7.0)
+                miniature_sized(mut v, b.images, b.display.set, pos.layout, 7.0, 7.0, 6.0, b.display.high_contrast)
             }
             label(mut v, "motif", 64.0, 11.0, d.motif, text_style(mut v, motif_size, ui.FACE_SEMIBOLD, LABEL))
             label(mut v, "meta", 64.0, 34.0, sub, text_style(mut v, sub_size, ui.FACE_MEDIUM, status_color))
@@ -217,7 +228,7 @@ priv fn shortcut_rows(mut v: ui.View<Msg>, panel_w: f64 = 320.0) {
         ("T  ·  D", "Show threat · Notebook"),
         ("F  ·  ${mod_key}Z", "Flip · Undo"),
         ("P  ·  M", "Play options · More"),
-        ("R  ·  G", "Moves · Games"),
+        ("R  ·  G  ·  L", "Moves · Games · Learn"),
         ("${mod_key},  ·  ${mod_key}N", "Settings · New game"),
         ("Esc  ·  ?", if compact { "Close · Shortcuts" } else { "Clear / Close · Shortcuts" }),
     ]
@@ -237,6 +248,7 @@ priv fn palette_badge(tool: Tool, active_theme: bool) -> str {
     let mod_key = if std.os.target() is .MacOs { "⌘" } else { "Ctrl+" }
     match tool {
         .PracticeDrills => "Enter"
+        .Learn => "L"
         .Drills => "D"
         .Threat => "T"
         .Hint => "H"
@@ -250,6 +262,140 @@ priv fn palette_badge(tool: Tool, active_theme: bool) -> str {
         .PasteFen => "${mod_key}V"
         .Shortcuts => "?"
         _ => ""
+    }
+}
+
+priv fn puzzle_preview(puzzle: OfflinePuzzle) -> Option<Layout> {
+    let .Some(start) = Position.from_fen(puzzle.fen) else { return .None }
+    start.layout.after(puzzle.setup)
+}
+
+priv fn learn_rows(mut v: ui.View<Msg>, b: Board, panel_w: f64) {
+    let (_, due, _) = drill_counts(b.drills, b.clock_sec)
+    let warmup = b.learn_warmup()
+    let preview: Option<Layout> = .None
+    let title = "Back-rank mate"
+    let sub = "White to move · Mate in one"
+    let action = "Solve puzzle →"
+    if warmup == .PracticeDrills {
+        title = if due == 1 { "1 position due" } else { "$due positions due" }
+        sub = "From your own games."
+        action = "Practice mistakes →"
+        let next_drill = drill_daily_breath(b.drills, b.clock_sec, DRILL_DAILY_CAP)
+        if !next_drill.is_empty() {
+            let drill = b.drills[next_drill[0]]
+            if drill.position() is .Some(pos) {
+                preview = transform_layout(pos.layout, drill_recommended_transform(drill))
+            }
+        }
+    } else if offline_puzzle(STARTER_PUZZLE) is .Some(puzzle) {
+        title = puzzle.motif.clone()
+        preview = puzzle_preview(puzzle)
+    }
+    label(mut v, "intro", 16.0, 40.0, "Find an idea. Try it on the board.", text_style(mut v, 13.0, ui.FACE_MEDIUM, 0xBCBFB9))
+    let focus = b.study_focus(0)
+    let row_w = panel_w - 24.0
+    v.stack("warmup", at(12.0, 64.0)) { mut v =>
+        let style = v.style(ui.Style {
+            bg: .Some(ui.Color.from_rgb(0x342B23, 1.0)),
+            hover_bg: .Some(ui.Color.from_rgb(0x49372A, 1.0)), radius: 6.0,
+            border: .Some(ui.Color.from_rgb(ACCENT, if focus > 0 { 1.0 } else { 0.40 })), border_w: 1.0
+        })
+        v.button_box("start", "", .Fixed { pt: row_w.to_f32() }, .Fixed { pt: 106.0 }, style, .Tool { tool: warmup })
+        v.describe_label("$action $title. $sub")
+        if focus > 0 { v.request_a11y_focus(focus) }
+        if preview is .Some(layout) {
+            miniature_sized(mut v, b.images, b.display.set, layout, 11.0, 13.0, 10.0, b.display.high_contrast, layout.turn == .Black)
+        }
+        let tx: f64 = if preview.is_some() { 104.0 } else { 14.0 }
+        label(mut v, "title", tx, 20.0, title, text_style(mut v, 16.0, ui.FACE_SEMIBOLD, LABEL))
+        v.decorative()
+        label(mut v, "detail", tx, 44.0, sub, text_style(mut v, 11.5, ui.FACE_MEDIUM, 0xBCBFB9))
+        v.decorative()
+        label(mut v, "action", tx, 72.0, action, text_style(mut v, 13.0, ui.FACE_SEMIBOLD, ACCENT))
+        v.decorative()
+    }
+    label(mut v, "topics", 16.0, 182.0, "Practice & study", text_style(mut v, 12.0, ui.FACE_SEMIBOLD, 0xBCBFB9))
+    let titles: [str; 6] = ["Puzzles", "Etudes", "Endgames", "Stories", "Openings", "Mistakes"]
+    let descriptions: [str; 6] = ["Find a tactic", "Train board vision", "Play out a position", "Replay master games",
+        "Play a familiar plan", if due > 0 { "$due due for practice" } else { "Revisit your moves" }]
+    let card_w = (row_w - 8.0) / 2.0
+    for i in 0..LEARN_TOPICS.len() {
+        let selected = b.study_focus(i + 1)
+        let x = 12.0 + (i % 2).to_f64() * (card_w + 8.0)
+        let y = 202.0 + (i / 2).to_f64() * 42.0
+        v.stack("topic$i", at(x, y)) { mut v =>
+            let style = practice_card_style(mut v, selected)
+            v.button_box("open", "", .Fixed { pt: card_w.to_f32() }, .Fixed { pt: 38.0 }, style, .Tool { tool: LEARN_TOPICS[i] })
+            v.describe_label("${titles[i]}: ${descriptions[i]}")
+            if selected > 0 { v.request_a11y_focus(selected) }
+            label(mut v, "title", 9.0, 3.0, titles[i], text_style(mut v, 13.0, ui.FACE_SEMIBOLD, LABEL))
+            v.decorative()
+            label(mut v, "detail", 9.0, 20.0, descriptions[i], text_style(mut v, 10.5, ui.FACE_MEDIUM, 0xBCBFB9))
+            v.decorative()
+        }
+    }
+}
+
+priv fn practice_card_style(mut v: ui.View<Msg>, focus: u64) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(if focus > 0 { 0x393D39 } else { 0x222522 }, 1.0)),
+        hover_bg: .Some(ui.Color.from_rgb(PANEL_HOVER, 1.0)), radius: 6.0,
+        border: .Some(ui.Color.from_rgb(if focus > 0 { ACCENT } else { LABEL }, if focus > 0 { 1.0 } else { 0.11 })),
+        border_w: 1.0
+    })
+}
+
+priv fn practice_row(mut v: ui.View<Msg>, b: Board, key: str, y: f64, panel_w: f64, tool: Tool,
+    focus: u64, title: str, sub: str, preview: Option<Layout>, sub_color: u32 = 0xBCBFB9) {
+    let row_w = panel_w - 24.0
+    v.stack(key, at(12.0, y)) { mut v =>
+        v.button_box("open", "", .Fixed { pt: row_w.to_f32() }, .Fixed { pt: 62.0 }, practice_card_style(mut v, focus), .Tool { tool })
+        v.describe_label("$title, $sub")
+        if focus > 0 { v.request_a11y_focus(focus) }
+        if preview is .Some(layout) {
+            miniature_sized(mut v, b.images, b.display.set, layout, 7.0, 7.0, 6.0, b.display.high_contrast, layout.turn == .Black)
+        }
+        let x: f64 = if preview.is_some() { 64.0 } else { 10.0 }
+        let fit_title = fit_text_line(mut v, title, ui.Font.sized(13.0, ui.FACE_SEMIBOLD), row_w - x - 10.0)
+        let fit_sub = fit_text_line(mut v, sub, ui.Font.sized(11.0, ui.FACE_MEDIUM), row_w - x - 10.0)
+        label(mut v, "title", x, 11.0, fit_title, text_style(mut v, 13.0, ui.FACE_SEMIBOLD, LABEL))
+        v.decorative()
+        label(mut v, "detail", x, 34.0, fit_sub, text_style(mut v, 11.0, ui.FACE_MEDIUM, sub_color))
+        v.decorative()
+    }
+}
+
+priv fn puzzle_rows(mut v: ui.View<Msg>, b: Board, start: u64, count: u64, panel_w: f64) {
+    study_button(mut v, "streak", 12.0, 48.0, panel_w - 24.0, "Start an accuracy streak", .AccuracyStreak, b.study_focus(0))
+    for i in start..std.num.min(offline_puzzle_count(), start + count) {
+        let .Some(puzzle) = offline_puzzle(i) else { continue }
+        let preview = puzzle_preview(puzzle)
+        let sub = if preview is .Some(layout) { "${layout.turn.name()} to move  ·  Rating ${puzzle.rating}" } else { "Rating ${puzzle.rating}" }
+        practice_row(mut v, b, "puzzle$i", 88.0 + (i - start).to_f64() * 68.0, panel_w, .StartPuzzle { index: i },
+            b.study_focus(i + 1), puzzle.motif, sub, preview)
+    }
+}
+
+priv fn tool_rows(mut v: ui.View<Msg>, b: Board, panel_w: f64) {
+    let groups: [str; 3] = ["On the board", "Game files", "More controls"]
+    let offsets: [u64; 4] = [0, 6, 10, 14]
+    let col_w = (panel_w - 32.0) / 2.0
+    for group in 0..groups.len() {
+        let first = offsets[group]
+        let top = 48.0 + group.to_f64() * 20.0 + (first / 2).to_f64() * 32.0
+        label(mut v, "group$group", 16.0, top, groups[group], text_style(mut v, 11.5, ui.FACE_SEMIBOLD, 0xBCBFB9))
+        block(mut v, "rule$group", 124.0, top + 7.0, panel_w - 140.0, 1.0, study_rule(mut v))
+        for i in first..offsets[group + 1] {
+            let slot = i - first
+            let tool = STUDY_TOOLS[i]
+            let caption = if tool == .Palette { "All commands" } else if tool == .Shortcuts { "Shortcuts" }
+                else if tool == .Variations { "Variants & setup" } else if tool == .InspectPiece { "Inspect piece" }
+                else if tool == .Profile { "Profile" }
+                else { tool.caption() }
+            study_button(mut v, "tool$i", 12.0 + (slot % 2).to_f64() * (col_w + 8.0),
+                top + 16.0 + (slot / 2).to_f64() * 32.0, col_w, caption, tool, b.study_focus(i), false, tool.caption())
+        }
     }
 }
 
@@ -292,25 +438,108 @@ priv fn palette_rows(mut v: ui.View<Msg>, b: Board, start: u64, page: u64, panel
     }
 }
 
+priv fn dojo_rows(mut v: ui.View<Msg>, b: Board, start: u64, count: u64, panel_w: f64 = 320.0) {
+    let order = dojo_ordered_indices()
+    let half_w = ((panel_w - 28.0) / 2.0).floor()
+    let lens_cap = if b.endgame_lens_on { "Lens: On" } else { "Lens: Off" }
+    study_button(mut v, "dojo-lens", 12.0, 48.0, half_w, lens_cap, .ToggleEndgameLens, 0, b.endgame_lens_on, "Toggle endgame geometry lens")
+    study_button(mut v, "dojo-mirror", 16.0 + half_w, 48.0, half_w, "Mirror", .MirrorEndgame, 0, false, "Mirror endgame files")
+    for i in start..std.num.min(order.len(), start + count) {
+        let idx = order[i]
+        let .Some(item) = endgame_dojo_item(idx) else { continue }
+        let sub = "${item.tier.label()}  ·  ${item.goal.label()}"
+        let sub_color: u32 = if item.goal == .Win { ACCENT } else { 0x8ECAE6 }
+        let preview: Option<Layout> = if Position.from_fen(item.fen) is .Some(pos) { .Some(pos.layout) } else { .None }
+        practice_row(mut v, b, "dojo$i", 88.0 + (i - start).to_f64() * 68.0, panel_w,
+            .StartEndgame { index: idx }, b.study_focus(i), item.title, sub, preview, sub_color)
+    }
+}
+
+priv fn story_rows(mut v: ui.View<Msg>, b: Board, start: u64, count: u64, panel_w: f64 = 320.0) {
+    let total = story_count()
+    let row_w = panel_w - 24.0
+    let text_w = row_w - 20.0
+    let title_font = ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+    let sub_font = ui.Font.sized(11.0, ui.FACE_MEDIUM)
+    for i in start..std.num.min(total, start + count) {
+        let .Some(meta) = story_meta(i) else { continue }
+        let selected = b.study_focus(i)
+        let title_fit = fit_text_line(mut v, meta.title, title_font, text_w)
+        let shown_title = if title_fit.is_empty() { meta.title.clone() } else { title_fit }
+        let journey_txt = "${meta.journey}  ·  ${meta.year}"
+        let players_fit = fit_text_line(mut v, meta.players, sub_font, text_w)
+        let shown_players = if players_fit.is_empty() { meta.players.clone() } else { players_fit }
+        v.stack("story$i", at(12.0, 52.0 + (i - start).to_f64() * 76.0)) { mut v =>
+            let style = v.style(ui.Style {
+                bg: .Some(ui.Color.from_rgb(if selected > 0 { 0x393E44 } else { 0x303438 }, 1.0)),
+                hover_bg: .Some(ui.Color.from_rgb(0x41464B, 1.0)), radius: 6.0,
+                border: if selected > 0 { .Some(ui.Color.from_rgb(ACCENT, 1.0)) } else { .None },
+                border_w: if selected > 0 { 1.0 } else { 0.0 }
+            })
+            v.button_box("open", "", .Fixed { pt: row_w.to_f32() }, .Fixed { pt: 70.0 }, style, .Tool { tool: .StartStory { index: i } })
+            v.describe_label("${meta.title}, $journey_txt, ${meta.players}")
+            if selected > 0 { v.request_a11y_focus(selected) }
+            label(mut v, "title", 10.0, 9.0, shown_title, text_style(mut v, 13.0, ui.FACE_SEMIBOLD, LABEL))
+            v.decorative()
+            label(mut v, "journey", 10.0, 29.0, journey_txt, text_style(mut v, 11.0, ui.FACE_MEDIUM, ACCENT))
+            v.decorative()
+            label(mut v, "players", 10.0, 47.0, shown_players, text_style(mut v, 11.0, ui.FACE_MEDIUM, 0xB6BDC5))
+            v.decorative()
+        }
+    }
+}
+
+priv fn plan_rows(mut v: ui.View<Msg>, b: Board, start: u64, count: u64, panel_w: f64 = 320.0) {
+    let total = opening_plan_count()
+    let half_w = ((panel_w - 28.0) / 2.0).floor()
+    let arr_cap = if b.plan_arrows_on { "Arrows: On" } else { "Arrows: Off" }
+    let dev_cap = if b.punish_deviations { "Deviations: On" } else { "Deviations: Off" }
+    study_button(mut v, "plan-arrows", 12.0, 48.0, half_w, arr_cap, .TogglePlanArrows, 0, b.plan_arrows_on, "Toggle opening plan arrows")
+    study_button(mut v, "plan-dev", 16.0 + half_w, 48.0, half_w, dev_cap, .ToggleDeviations, 0, b.punish_deviations, "Toggle club deviations sparring")
+    for i in start..std.num.min(total, start + count) {
+        let .Some(plan) = opening_plan(i) else { continue }
+        let heading = "${plan.eco_prefix} · ${plan.family}"
+        let preview: Option<Layout> = if tabiya_position(i) is .Some(pos) { .Some(pos.layout) } else { .None }
+        practice_row(mut v, b, "plan$i", 88.0 + (i - start).to_f64() * 68.0, panel_w,
+            .StartTabiya { index: i }, b.study_focus(i), heading, plan.structure, preview)
+    }
+}
+
 fn study_panel(mut v: ui.View<Msg>, b: Board, studio: StudioLayout) {
     let docked = studio.active
     let panel_w: f64 = if docked { studio.folio_w } else { 320.0 }
     let grid = studio.grid
     let title = match b.shelf {
+        .Learn => "Learn"
+        .Puzzles => "Puzzles"
         .Moves => "Scoresheet"
         .Tools => "Board tools"
         .History => if b.partial_history { "Some games unreadable" } else { "Recent games" }
-        .Drills => if b.partial_drills { if panel_w < 310.0 { "Notebook (partial)" } else { "Notebook (some unreadable)" } } else { "Mistake notebook" }
+        .Drills => if b.partial_drills { "Notebook (partial)" } else { "Mistake notebook" }
+        .Dojo => "Endgame dojo"
+        .Stories => "Master stories"
+        .Plans => "Opening plans"
         .Shortcuts => "Shortcuts"
         .Palette => "Commands"
+        .Etudes => "Vision etudes"
+        .Variations => "Variants & setup"
+        .Profile => "Profile & triumphs"
         .Closed => return
     }
     let eco: Option<OpeningInfo> = if b.shelf == .Moves { b.line().position.opening_info() } else { .None }
     let eco_h: f64 = if eco.is_some() { 18.0 } else { 0.0 }
     let height: f64 = match b.shelf {
-        .Tools => 307.0
+        .Learn => 334.0
+        .Puzzles => 298.0
+        .Tools => 338.0
         .History => if b.recent.is_empty() { 106.0 } else { 58.0 + std.num.min(3, b.recent.len()).to_f64() * 86.0 }
-        .Drills => if b.drills.is_empty() { 116.0 } else { 122.0 + std.num.min(3, b.drills.len()).to_f64() * 68.0 }
+        .Drills => if b.drills.is_empty() { 154.0 } else { 122.0 + std.num.min(3, b.drills.len()).to_f64() * 68.0 }
+        .Dojo => 300.0
+        .Stories => 288.0
+        .Plans => 300.0
+        .Etudes => 332.0
+        .Variations => 332.0
+        .Profile => 332.0
         .Moves => {
             let p = b.line().position
             let rows = std.num.min(6, (p.ply + p.sheet_indent() + 1) / 2)
@@ -325,7 +554,7 @@ fn study_panel(mut v: ui.View<Msg>, b: Board, studio: StudioLayout) {
     v.stack("study", at(x, y)) { mut v =>
         if !docked {
             block(mut v, "background", 0.0, 0.0, panel_w, height, panel_style(mut v))
-        } else {
+        } else if b.shelf != .Learn {
             let head_bg = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(LABEL, 0.028)), radius: 11.0 })
             block(mut v, "wing-head", 1.0, 1.0, panel_w - 2.0, 44.0 + eco_h, head_bg)
             if !(b.shelf == .Drills && !b.drills.is_empty()) {
@@ -333,7 +562,10 @@ fn study_panel(mut v: ui.View<Msg>, b: Board, studio: StudioLayout) {
                     v.style(ui.Style { bg: .Some(ui.Color.from_rgb(LABEL, 0.07)) }))
             }
         }
-        label(mut v, "heading", 16.0, if eco.is_some() { 11.0 } else { 14.0 }, title, text_style(mut v, 15.0, ui.FACE_SEMIBOLD, LABEL))
+        let head_x: f64 = if b.learn_browsing { 46.0 } else { 16.0 }
+        if b.learn_browsing { study_button(mut v, "back", 9.0, 9.0, 32.0, "‹", .Learn, 0, false, "Back to Learn", .Transport) }
+        label(mut v, "heading", head_x, if eco.is_some() || b.shelf == .Learn { 11.0 } else { 14.0 }, title,
+            text_style(mut v, if b.shelf == .Learn { 19.0 } else { 15.0 }, ui.FACE_SEMIBOLD, LABEL))
         if eco is .Some(info) {
             let eco_font = ui.Font.sized(11.0, ui.FACE_MEDIUM)
             let eco_text = fit_eco_line(mut v, info, eco_font, panel_w - 32.0)
@@ -341,12 +573,14 @@ fn study_panel(mut v: ui.View<Msg>, b: Board, studio: StudioLayout) {
         }
         study_button(mut v, "close", panel_w - 44.0, 9.0, 32.0, "×", .Dismiss, 0, false, "Close")
         let moves = b.shelf == .Moves
-        let page: u64 = if moves { 12 } else if b.shelf == .Palette { 8 } else { 3 }
-        let offset: u64 = if moves { 1 } else { 0 }
+        let page: u64 = if moves { 12 } else if b.shelf == .Palette { 8 } else if b.shelf == .Variations { 4 } else { 3 }
+        let offset: u64 = if moves || b.shelf == .Puzzles { 1 } else { 0 }
         let indent = if moves { b.line().position.sheet_indent() } else { 0u64 }
         let start = (b.tool_cursor + indent).saturating_sub(offset) / page * page
         let has_next = start + page + offset - indent < b.study_count()
-        if moves || b.shelf == .History || b.shelf == .Drills || b.shelf == .Palette {
+        if moves || b.shelf == .Puzzles || b.shelf == .History || b.shelf == .Drills || b.shelf == .Palette ||
+            b.shelf == .Dojo || b.shelf == .Stories || b.shelf == .Plans ||
+            b.shelf == .Variations || b.shelf == .Profile {
             if start > 0 {
                 study_button(mut v, "previous", panel_w - 122.0, 9.0, 32.0, "←",
                     .Focus { index: start + offset - indent - 1 }, 0, false, "Previous page")
@@ -367,31 +601,240 @@ fn study_panel(mut v: ui.View<Msg>, b: Board, studio: StudioLayout) {
             }
         }
         match b.shelf {
+            .Learn => learn_rows(mut v, b, panel_w)
+            .Puzzles => puzzle_rows(mut v, b, start, page, panel_w)
             .Moves => move_rows(mut v, b, start, 52.0 + eco_h, panel_w)
             .History => history_rows(mut v, b, b.images, start, 3, panel_w)
             .Drills => drill_rows(mut v, b, start, 3, panel_w)
             .Palette => palette_rows(mut v, b, start, page, panel_w)
-            .Tools => {
-                let col_w = (panel_w - 32.0) / 2.0
-                for i in 0..8 {
-                    let tool = STUDY_TOOLS[i]
-                    study_button(mut v, "tool$i", 12.0 + (i % 2).to_f64() * (col_w + 8.0), 54.0 + (i / 2).to_f64() * 41.0,
-                        col_w, tool.caption(), tool, b.study_focus(i))
-                }
-                let (_, due, _) = drill_counts(b.drills, b.clock_sec)
-                let drill_cap = if due > 0 { "Mistake notebook  ·  $due due" } else { "Mistake notebook  (D)" }
-                study_button(mut v, "tool8", 12.0, 218.0, panel_w - 24.0, drill_cap,
-                    .Drills, b.study_focus(8), due > 0, "Mistake notebook")
-                study_button(mut v, "tool9", 12.0, 259.0, panel_w - 24.0, "Keyboard shortcuts  (?)",
-                    .Shortcuts, b.study_focus(9), false, "Keyboard shortcuts")
-                let threat_w: f64 = if panel_w < 305.0 { 72.0 } else { 102.0 }
-                let threat_cap = if panel_w < 305.0 { "Threat" } else { "Show threat" }
-                study_button(mut v, "tool10", panel_w - 52.0 - threat_w, 9.0, threat_w, threat_cap,
-                    .Threat, b.study_focus(10), false, "Show threat")
-            }
+            .Dojo => dojo_rows(mut v, b, start, 3, panel_w)
+            .Stories => story_rows(mut v, b, start, 3, panel_w)
+            .Plans => plan_rows(mut v, b, start, 3, panel_w)
+            .Etudes => etude_rows(mut v, b, panel_w)
+            .Variations => variation_rows(mut v, b, start, 4, panel_w)
+            .Profile => profile_rows(mut v, b, start, panel_w)
+            .Tools => tool_rows(mut v, b, panel_w)
             .Shortcuts => shortcut_rows(mut v, panel_w)
             .Closed => {}
         }
+    }
+}
+
+priv fn etude_rows(mut v: ui.View<Msg>, b: Board, panel_w: f64 = 320.0) {
+    let peek_w: f64 = 66.0
+    let vis_w = panel_w - 28.0 - peek_w
+    let vis_cap = "Fade: ${b.piece_visibility.label()}"
+    study_button(mut v, "vis-cycle", 12.0, 48.0, vis_w, vis_cap, .CycleVisibility, 0, b.piece_visibility != .Full, "Cycle piece visibility")
+    study_button(mut v, "vis-peek", 16.0 + vis_w, 48.0, peek_w, "Peek", .TogglePeek, 0, b.peeking_pieces, "Peek at full pieces")
+    let row_w = panel_w - 24.0
+    let text_w = row_w - 20.0
+    let titles: [str; 5] = ["Blind tactic", "CCT radar", "Knight maze", "Touch coordinates", "De Groot snapshot"]
+    let subs: [str; 5] = [
+        "Visualize 2–4 hidden moves ahead",
+        "Spot all legal checks and hanging pieces",
+        "Find the shortest knight route",
+        "Tap target squares to build board sight",
+        "Memorize and reconstruct a position",
+    ]
+    let sub_font = ui.Font.sized(11.0, ui.FACE_MEDIUM)
+    for i in 0..ETUDE_CHOICES.len() {
+        let selected = b.study_focus(i)
+        let sub = fit_text_line(mut v, subs[i], sub_font, text_w)
+        let shown_sub = if sub.is_empty() { subs[i] } else { sub }
+        v.stack("etude$i", at(12.0, 88.0 + i.to_f64() * 47.0)) { mut v =>
+            let style = v.style(ui.Style {
+                bg: .Some(ui.Color.from_rgb(if selected > 0 { 0x393E44 } else { 0x303438 }, 1.0)),
+                hover_bg: .Some(ui.Color.from_rgb(0x41464B, 1.0)), radius: 6.0,
+                border: if selected > 0 { .Some(ui.Color.from_rgb(ACCENT, 1.0)) } else { .None },
+                border_w: if selected > 0 { 1.0 } else { 0.0 }
+            })
+            v.button_box("open", "", .Fixed { pt: row_w.to_f32() }, .Fixed { pt: 42.0 }, style, .Tool { tool: ETUDE_CHOICES[i] })
+            v.describe_label("${titles[i]}: ${subs[i]}")
+            if selected > 0 { v.request_a11y_focus(selected) }
+            label(mut v, "title", 10.0, 5.0, titles[i], text_style(mut v, 12.5, ui.FACE_SEMIBOLD, LABEL))
+            v.decorative()
+            label(mut v, "meta", 10.0, 23.0, shown_sub, text_style(mut v, 10.5, ui.FACE_MEDIUM, 0xB6BDC5))
+            v.decorative()
+        }
+    }
+}
+
+priv fn variation_rows(mut v: ui.View<Msg>, b: Board, start: u64, count: u64, panel_w: f64 = 320.0) {
+    let vn = VARIANT_CHOICES.len()
+    let sn = SHORT_GAME_CHOICES.len()
+    let total = vn + sn + 1 + HANDICAP_CHOICES.len()
+    let row_w = panel_w - 24.0
+    let text_w = row_w - 20.0
+    let gap = std.num.max(1200i64 - b.display.adaptive.to_i64(), 0i64)
+    let suggested = suggest_handicap_for_gap(gap)
+    let sub_font = ui.Font.sized(11.0, ui.FACE_MEDIUM)
+    for i in start..std.num.min(total, start + count) {
+        let selected = b.study_focus(i)
+        let (title, sub, tool, badge_color): (str, str, Tool, u32) = if i < vn {
+            let var = VARIANT_CHOICES[i]
+            let desc = match var {
+                .Standard => "Classic starting position"
+                .Chess960 => "960 shuffled back-rank setups"
+                .KingOfTheHill => "Win by reaching the four center squares"
+                .ThreeCheck => "Win by delivering three checks"
+                .FogOfWar => "See only squares your pieces reach"
+            }
+            (var.label(), desc, .StartVariant { variant: var }, ACCENT)
+        } else if i < vn + sn {
+            let kind = SHORT_GAME_CHOICES[i - vn]
+            let desc = match kind {
+                .PawnRace => "Eight pawns each — race to promote"
+                .RookVsFivePawns => "Break through five pawns with king and rook"
+            }
+            (kind.label(), desc, .StartShortGame { kind }, 0x8ECAE6)
+        } else if i == vn + sn {
+            ("Board setup sandbox", "Place pieces, check legality, and play", .BoardSandbox, 0x8CD8A0)
+        } else {
+            let preset = HANDICAP_CHOICES[i - vn - sn - 1]
+            let is_sug = preset == suggested
+            let desc = if is_sug { "Suggested handicap for your rating" } else { "Start with material odds against Rook" }
+            (preset.label(), desc, .StartHandicap { preset }, if is_sug { ACCENT } else { 0xB6BDC5 })
+        }
+        let sub_fit = fit_text_line(mut v, sub, sub_font, text_w)
+        let shown_sub = if sub_fit.is_empty() { sub } else { sub_fit }
+        v.stack("var$i", at(12.0, 52.0 + (i - start).to_f64() * 64.0)) { mut v =>
+            let style = v.style(ui.Style {
+                bg: .Some(ui.Color.from_rgb(if selected > 0 { 0x393E44 } else { 0x303438 }, 1.0)),
+                hover_bg: .Some(ui.Color.from_rgb(0x41464B, 1.0)), radius: 6.0,
+                border: if selected > 0 { .Some(ui.Color.from_rgb(ACCENT, 1.0)) } else { .None },
+                border_w: if selected > 0 { 1.0 } else { 0.0 }
+            })
+            v.button_box("open", "", .Fixed { pt: row_w.to_f32() }, .Fixed { pt: 58.0 }, style, .Tool { tool })
+            v.describe_label("$title, $shown_sub")
+            if selected > 0 { v.request_a11y_focus(selected) }
+            label(mut v, "title", 10.0, 9.0, title, text_style(mut v, 13.0, ui.FACE_SEMIBOLD, LABEL))
+            v.decorative()
+            label(mut v, "meta", 10.0, 32.0, shown_sub, text_style(mut v, 11.0, ui.FACE_MEDIUM, badge_color))
+            v.decorative()
+        }
+    }
+}
+
+priv fn profile_rows(mut v: ui.View<Msg>, b: Board, start: u64, panel_w: f64 = 320.0) {
+    let row_w = panel_w - 24.0
+    let text_w = row_w - 20.0
+    if start >= 3 {
+        let t_start = start - 3
+        if b.triumphs.is_empty() {
+            v.stack("empty-triumphs", at(16.0, 56.0)) { mut v =>
+                v.text_box("msg", "Triumphs from strong wins and resourceful saves collect here.",
+                    .Fixed { pt: (panel_w - 32.0).to_f32() }, .Hug, text_style(mut v, 13.0, ui.FACE_MEDIUM, 0xB6BDC5))
+            }
+            return
+        }
+        for k in 0..3u64 {
+            let idx = t_start + k
+            if idx >= b.triumphs.len() { break }
+            let t = b.triumphs[idx]
+            let selected = b.study_focus(idx + 3)
+            let det = fit_text_line(mut v, t.detail, ui.Font.sized(11.0, ui.FACE_MEDIUM), text_w - 64.0)
+            v.stack("tri$idx", at(12.0, 52.0 + k.to_f64() * 86.0)) { mut v =>
+                let style = v.style(ui.Style {
+                    bg: .Some(ui.Color.from_rgb(if selected > 0 { 0x393E44 } else { 0x303438 }, 1.0)),
+                    hover_bg: .Some(ui.Color.from_rgb(0x41464B, 1.0)), radius: 6.0,
+                    border: if selected > 0 { .Some(ui.Color.from_rgb(ACCENT, 1.0)) } else { .None },
+                    border_w: if selected > 0 { 1.0 } else { 0.0 }
+                })
+                v.button_box("open", "", .Fixed { pt: row_w.to_f32() }, .Fixed { pt: 78.0 }, style, .Tool { tool: .ReplayTriumph { index: idx } })
+                v.describe_label("Replay triumph ${t.title}, ${t.san}")
+                if selected > 0 { v.request_a11y_focus(selected) }
+                if Position.from_fen(t.fen) is .Some(pos) {
+                    miniature_sized(mut v, b.images, b.display.set, pos.layout, 7.0, 7.0, 8.0, b.display.high_contrast)
+                }
+                label(mut v, "title", 78.0, 10.0, "${t.title} · ${t.san}", text_style(mut v, 13.0, ui.FACE_SEMIBOLD, ACCENT))
+                v.decorative()
+                v.stack("det", at(78.0, 32.0)) { mut v =>
+                    v.text_box("txt", if det.is_empty() { t.detail } else { det }, .Fixed { pt: (row_w - 88.0).to_f32() }, .Hug,
+                        text_style(mut v, 11.0, ui.FACE_MEDIUM, LABEL))
+                }
+            }
+        }
+        return
+    }
+    let summary_opt = profile_six_pillars(b.profile_games)
+    let cy: f64 = 48.0
+    if summary_opt is .Some(summary) {
+        let card_style = v.style(ui.Style {
+            bg: .Some(ui.Color.from_rgb(0x303438, 1.0)),
+            border: .Some(ui.Color.from_rgb(ACCENT, 0.32)),
+            border_w: 1.0,
+            radius: 6.0
+        })
+        v.stack("focus-card", at(12.0, cy)) { mut v =>
+            block(mut v, "bg", 0.0, 0.0, row_w, 50.0, card_style)
+            label(mut v, "ftitle", 10.0, 7.0, summary.focus_title, text_style(mut v, 12.5, ui.FACE_SEMIBOLD, ACCENT))
+            let fdet = fit_text_line(mut v, summary.focus_detail, ui.Font.sized(10.5, ui.FACE_MEDIUM), row_w - 94.0)
+            label(mut v, "fdet", 10.0, 27.0, if fdet.is_empty() { summary.focus_detail } else { fdet },
+                text_style(mut v, 10.5, ui.FACE_MEDIUM, 0xBCBFB9))
+            study_button(mut v, "prac", row_w - 76.0, 9.0, 68.0, "Practice", .SimilarPuzzles, 0, true, "Practice similar puzzles")
+        }
+        cy = 104.0
+        let notes: [str; 6] = [
+            summary.opening_note,
+            summary.tactics_note,
+            summary.conversion_note,
+            summary.resourcefulness_note,
+            summary.endgame_note,
+            summary.opening_weather,
+        ]
+        let nf = ui.Font.sized(10.5, ui.FACE_MEDIUM)
+        for k in 0..6 {
+            let line = fit_text_line(mut v, notes[k], nf, panel_w - 28.0)
+            label(mut v, "pil$k", 14.0, cy + k.to_f64() * 18.0, if line.is_empty() { notes[k] } else { line },
+                text_style(mut v, 10.5, ui.FACE_MEDIUM, if k == 5 { ACCENT } else { LABEL }))
+        }
+        cy = 216.0
+    } else {
+        let card_style = v.style(ui.Style {
+            bg: .Some(ui.Color.from_rgb(0x303438, 1.0)),
+            border: .Some(ui.Color.from_rgb(LABEL, 0.10)),
+            border_w: 1.0,
+            radius: 6.0
+        })
+        v.stack("gate-card", at(12.0, cy)) { mut v =>
+            block(mut v, "bg", 0.0, 0.0, row_w, 66.0, card_style)
+            let count = b.profile_games.len()
+            label(mut v, "gtitle", 10.0, 8.0, "$count of 12 games recorded", text_style(mut v, 13.0, ui.FACE_SEMIBOLD, LABEL))
+            v.stack("gbox", at(10.0, 28.0)) { mut v =>
+                v.text_box("gdet", "Six-pillar pattern notes unlock calmly after 12 finished games against Rook.",
+                    .Fixed { pt: (row_w - 20.0).to_f32() }, .Hug, text_style(mut v, 11.0, ui.FACE_MEDIUM, 0xB6BDC5))
+            }
+        }
+        cy = 122.0
+    }
+    let weather = opening_weather_summary(b.profile_games, 1)
+    if !weather.is_empty() && cy <= 220.0 {
+        let wrow = weather[0]
+        let wname = if wrow.opening.is_empty() { wrow.eco } else { wrow.opening }
+        let wtxt = "$wname · ${wrow.wins}W ${wrow.draws}D ${wrow.losses}L"
+        let wfit = fit_text_line(mut v, wtxt, ui.Font.sized(11.0, ui.FACE_MEDIUM), panel_w - 28.0)
+        label(mut v, "weather", 14.0, cy, if wfit.is_empty() { wtxt } else { wfit },
+            text_style(mut v, 11.0, ui.FACE_MEDIUM, 0x8ECAE6))
+        cy += 20.0
+    }
+    let all_tags: [ReflectionTag; 4] = [.MissedReply, .RushedAhead, .MissedMotif, .Impatience]
+    let half_w = ((row_w - 6.0) / 2.0).floor()
+    for ti in 0..4u64 {
+        let tag = all_tags[ti]
+        let active = b.current_tags.contains(tag)
+        let tx = 12.0 + (ti % 2).to_f64() * (half_w + 6.0)
+        let ty = cy + (ti / 2).to_f64() * 34.0
+        if ty + 32.0 <= 292.0 {
+            study_button(mut v, "tag$ti", tx, ty, half_w, tag.label(), .TagReflection { tag }, 0, active, tag.label())
+        }
+    }
+    if !b.triumphs.is_empty() {
+        let top_t = b.triumphs[0]
+        study_button(mut v, "top-triumph", 12.0, 292.0, row_w, "Triumph: ${top_t.title} · ${top_t.san}",
+            .ReplayTriumph { index: 0 }, 0, false, "Replay latest triumph")
+    } else {
+        label(mut v, "no-triumphs", 14.0, 298.0, "Triumphs from strong wins and saves appear here.",
+            text_style(mut v, 11.0, ui.FACE_MEDIUM, 0xB6BDC5))
     }
 }
 
@@ -450,8 +893,8 @@ priv fn folio_story_card(mut v: ui.View<Msg>, b: Board, x: f64, y: f64, w: f64) 
         radius: 5.0
     })
     let card_inner = w - 20.0
-    let has_explore = b.story_count() > 0 || b.insight.is_some()
-    let btn_font_sz: f32 = if has_explore && card_inner < 252.0 { 12.0 } else { 13.0 }
+    let moment = b.postgame_moment()
+    let btn_font_sz: f32 = if card_inner < 252.0 { 12.0 } else { 13.0 }
     let sec_style = v.style(ui.Style {
         bg: .Some(ui.Color.from_rgb(LABEL, 0.06)),
         hover_bg: .Some(ui.Color.from_rgb(LABEL, 0.12)),
@@ -477,19 +920,26 @@ priv fn folio_story_card(mut v: ui.View<Msg>, b: Board, x: f64, y: f64, w: f64) 
             label(mut v, "txt", 7.0, 3.5, shown_status, text_style(mut v, badge_size, ui.FACE_SEMIBOLD, badge_color), true)
         }
         label(mut v, "moves", w - 10.0 - count_w, 12.0, count_txt, text_style(mut v, 11.0, ui.FACE_MONO, 0xBCBFB9))
-        if has_explore {
-            let bw = ((card_inner - 12.0) / 3.0).floor()
-            let rem_w = card_inner - 2.0 * (bw + 6.0)
-            v.stack("explore", at(10.0, 38.0)) { mut v =>
-                v.button_box("action", "Explore", .Fixed { pt: bw.to_f32() }, .Fixed { pt: 32.0 }, sec_style, .Tool { tool: .Analyze })
-                v.describe_label("Explore key moments")
+        if moment is .Some(a) {
+            let caption = "Retry move ${b.postgame_move_number(a.ply)}"
+            let font = ui.Font.sized(btn_font_sz, ui.FACE_MEDIUM)
+            let new_w = v.measure_text("New game", font).to_f64().ceil() + 12.0
+            let rematch_w = v.measure_text("Rematch", font).to_f64().ceil() + 12.0
+            let available = card_inner - new_w - rematch_w - 12.0
+            let full_w = v.measure_text(caption, font).to_f64().ceil() + 12.0
+            let retry_w = full_w.max(96.0).min(available)
+            let bw = new_w + ((available - retry_w) / 2.0).floor()
+            let rem_w = card_inner - retry_w - bw - 12.0
+            v.stack("retry", at(10.0, 38.0)) { mut v =>
+                v.button_box("action", if full_w <= retry_w { caption } else { "Retry" }, .Fixed { pt: retry_w.to_f32() }, .Fixed { pt: 32.0 }, pri_style, .Tool { tool: .RetryGameMoment })
+                v.describe_label(caption)
             }
-            v.stack("new-game", at(10.0 + bw + 6.0, 38.0)) { mut v =>
+            v.stack("new-game", at(16.0 + retry_w, 38.0)) { mut v =>
                 v.button_box("action", "New game", .Fixed { pt: bw.to_f32() }, .Fixed { pt: 32.0 }, sec_style, .Choose { command: .New })
                 v.describe_label("New game")
             }
-            v.stack("rematch", at(10.0 + 2.0 * (bw + 6.0), 38.0)) { mut v =>
-                v.button_box("action", "Rematch", .Fixed { pt: rem_w.to_f32() }, .Fixed { pt: 32.0 }, pri_style, .Tool { tool: .Rematch })
+            v.stack("rematch", at(22.0 + retry_w + bw, 38.0)) { mut v =>
+                v.button_box("action", "Rematch", .Fixed { pt: rem_w.to_f32() }, .Fixed { pt: 32.0 }, sec_style, .Tool { tool: .Rematch })
                 v.describe_label("Rematch")
             }
         } else {
@@ -516,18 +966,30 @@ priv fn folio_terrain_card(mut v: ui.View<Msg>, b: Board, x: f64, y: f64, w: f64
     let has_series = main_line && b.review_pass is .Some(rp) && rp.win_series().len() >= 2 && end > 0
     let moments = if main_line { b.story_moments() } else { [] }
     let has_moments = main_line && !moments.is_empty() && end > 0
-    let arc = if main_line { b.review_arc() } else { "" }
+    let arc = if main_line {
+        if b.story_arc is .Some(sa) && !sa.phase_summary.is_empty() { sa.phase_summary.clone() }
+        else { b.review_arc() }
+    } else { "" }
     let inner = w - 20.0
     let arc_font = ui.Font.sized(11.0, ui.FACE_MEDIUM)
     let arc_lines_h: f64 = if arc.is_empty() { 0.0 } else {
         let lines = (v.measure_text(arc, arc_font).to_f64() / (inner * 0.86)).ceil().clamp(1.0, 5.0)
         lines * 15.0 + 4.0
     }
+    let checkup_line = ""
+    if main_line && end >= 8 {
+        let side: Side = if b.source().mode == .Computer { b.source().human } else { .White }
+        let checkup = opening_checkup(b.source().position, side)
+        if !checkup.observations.is_empty() {
+            checkup_line = fit_text_line(mut v, checkup.observations[0], arc_font, inner)
+        }
+    }
     let scanning = main_line && b.review_pass is .Some(rp) && !rp.is_finished()
     let top_h: f64 = if main_line { 36.0 } else { 40.0 }
     let h: f64 = top_h + (if has_series { 44.0 } else { 0.0 }) +
         (if has_moments { 22.0 } else { 0.0 }) +
-        (if !arc.is_empty() { arc_lines_h + 6.0 } else if scanning { 20.0 } else { 0.0 })
+        (if !arc.is_empty() { arc_lines_h + 6.0 } else if scanning { 20.0 } else { 0.0 }) +
+        (if !checkup_line.is_empty() { 18.0 } else { 0.0 })
     let card_style = v.style(ui.Style {
         bg: .Some(ui.Color.from_rgb(LABEL, 0.035)),
         border: .Some(ui.Color.from_rgb(LABEL, 0.07)),
@@ -549,7 +1011,7 @@ priv fn folio_terrain_card(mut v: ui.View<Msg>, b: Board, x: f64, y: f64, w: f64
             study_button(mut v, "main-line", w - 92.0, 3.0, 82.0, "Main line", .MainLine, 0, true, "Return to main line")
         } else {
             label(mut v, "heading", 10.0, 8.0, "Advantage terrain", text_style(mut v, 12.0, ui.FACE_SEMIBOLD, LABEL))
-            if has_moments {
+            if has_moments && b.source().position.outcome == .Playing {
                 study_button(mut v, "explore", w - 78.0, 3.0, 68.0, "Explore", .Analyze, 0, false, "Explore key moments")
             }
         }
@@ -561,7 +1023,6 @@ priv fn folio_terrain_card(mut v: ui.View<Msg>, b: Board, x: f64, y: f64, w: f64
                 let th: f32 = 38.0
                 let mid: f32 = 19.0
                 let ef = end.to_f32()
-                let samples = std.num.min(series.len(), 56)
                 let cur_x = ((cur_ply.to_f32() / ef) * tw).clamp(2.5, tw - 2.5)
                 let cur_idx = std.num.min(cur_ply, series.len() - 1)
                 let cur_y = ((100.0 - series[cur_idx].to_f32()) / 100.0 * th).clamp(3.0, th - 3.0)
@@ -590,31 +1051,7 @@ priv fn folio_terrain_card(mut v: ui.View<Msg>, b: Board, x: f64, y: f64, w: f64
                         let white_ink = ui.Color.from_rgb(0xE3DFD2, 0.30)
                         let black_ink = ui.Color.from_rgb(0xFFB577, 0.25)
                         let line_style = ui.canvas.StrokeStyle { width: 1.75, ink: ui.Color.from_rgb(LABEL, 0.85), caps: ui.CAP_ROUND }
-                        let prev = ui.canvas.Pt.new(0.0, ((100.0 - series[0].to_f32()) / 100.0 * th).clamp(2.0, th - 2.0))
-                        for s_i in 1..samples {
-                            let idx = if samples == series.len() { s_i } else { s_i * (series.len() - 1) / (samples - 1) }
-                            let ix = std.num.min(idx, end).to_f32()
-                            let x_i = (ix / ef) * tw
-                            let y_i = ((100.0 - series[idx].to_f32()) / 100.0 * th).clamp(2.0, th - 2.0)
-                            let cur = ui.canvas.Pt.new(x_i, y_i)
-                            let y0 = prev.y
-                            let y1 = cur.y
-                            if (y0 < mid && y1 > mid) || (y0 > mid && y1 < mid) {
-                                let frac = (mid - y0) / (y1 - y0)
-                                let xc = prev.x + (cur.x - prev.x) * frac
-                                let cross = ui.canvas.Pt.new(xc, mid)
-                                ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), prev, cross, if y0 < mid { white_ink } else { black_ink }, 0)
-                                ctx.tri_solid(cross, cur, ui.canvas.Pt.new(cur.x, mid), if y1 < mid { white_ink } else { black_ink }, 0)
-                            } else if y0 < mid || y1 < mid {
-                                ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), prev, cur, white_ink, 0)
-                                ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), cur, ui.canvas.Pt.new(cur.x, mid), white_ink, 0)
-                            } else if y0 > mid || y1 > mid {
-                                ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), prev, cur, black_ink, 0)
-                                ctx.tri_solid(ui.canvas.Pt.new(prev.x, mid), cur, ui.canvas.Pt.new(cur.x, mid), black_ink, 0)
-                            }
-                            ctx.line(prev, cur, line_style)
-                            prev = cur
-                        }
+                        advantage_contour(mut ctx, series, end, tw, th, 2.0, 56, white_ink, black_ink, line_style)
                         let cur_style = ui.canvas.StrokeStyle { width: 1.25, ink: ui.Color.from_rgb(ACCENT, 0.78), caps: ui.CAP_ROUND }
                         ctx.line(ui.canvas.Pt.new(cur_x, 2.0), ui.canvas.Pt.new(cur_x, th - 2.0), cur_style)
                     }
@@ -645,9 +1082,10 @@ priv fn folio_terrain_card(mut v: ui.View<Msg>, b: Board, x: f64, y: f64, w: f64
             v.stack("pin-rail", at(10.0, cy)) { mut v =>
                 block(mut v, "line", 9.0, 9.0, rail_w, 1.0, v.style(ui.Style { bg: .Some(ui.Color.from_rgb(LABEL, 0.16)) }))
                 for idx in 0..moments.len() {
-                    let px = (std.num.min(moments[idx].ply, end).to_f64() / end.to_f64()) * rail_w
+                    let anchor = if b.source().position.outcome != .Playing { moments[idx].ply + 1 } else { moments[idx].ply }
+                    let px = (std.num.min(anchor, end).to_f64() / end.to_f64()) * rail_w
                     let solved = idx < 4 && b.story_solved[idx]
-                    let active = moments[idx].ply == cur_ply
+                    let active = anchor == cur_ply
                     let kind = moments[idx].kind
                     let clear_hit = v.style(ui.Style {
                         bg: .Some(ui.Color.clear()),
@@ -656,7 +1094,7 @@ priv fn folio_terrain_card(mut v: ui.View<Msg>, b: Board, x: f64, y: f64, w: f64
                     })
                     v.stack("fpin$idx", at(px, 0.0)) { mut v =>
                         v.button_box("jump", "", .Fixed { pt: 18.0 }, .Fixed { pt: 18.0 }, clear_hit,
-                            .Tool { tool: .JumpMoment { index: idx } })
+                            .Tool { tool: if b.source().position.outcome != .Playing { .Seek { ply: anchor } } else { .JumpMoment { index: idx } } })
                         v.describe_label("Key moment ${idx + 1}: ${moments[idx].title}")
                         let pip_c: u32 = if solved { LABEL } else if kind == .ResourcefulSave { 0x8ECAE6 } else { ACCENT }
                         let pip_s: f64 = if active { 10.0 } else { 8.0 }
@@ -679,11 +1117,21 @@ priv fn folio_terrain_card(mut v: ui.View<Msg>, b: Board, x: f64, y: f64, w: f64
                 v.text_box("summary", arc, .Fixed { pt: inner.to_f32() }, .Hug,
                     text_style(mut v, 11.0, ui.FACE_MEDIUM, 0xBCBFB9))
             }
+            cy += arc_lines_h + 4.0
         } else if scanning {
             label(mut v, "scanning", 10.0, cy, "Analyzing key moments…", text_style(mut v, 11.0, ui.FACE_MEDIUM, 0xBCBFB9))
+            cy += 18.0
+        }
+        if !checkup_line.is_empty() {
+            label(mut v, "checkup", 10.0, cy, checkup_line, text_style(mut v, 10.5, ui.FACE_MEDIUM, ACCENT))
         }
     }
     h
+}
+
+priv fn Board.folio_game(b: Board) -> view Game {
+    if b.finished_review() { return b.source() }
+    b.game
 }
 
 fn editorial_folio(mut v: ui.View<Msg>, b: Board, studio: StudioLayout) {
@@ -701,6 +1149,14 @@ fn editorial_folio(mut v: ui.View<Msg>, b: Board, studio: StudioLayout) {
     block(mut v, "folio-frame", studio.folio_x, studio.folio_y, studio.folio_w, studio.folio_h, folio_style)
     block(mut v, "folio-sheen", studio.folio_x + 12.0, studio.folio_y + 1.0, studio.folio_w - 24.0, 1.0,
         v.style(ui.Style { bg: .Some(ui.Color.from_rgb(LABEL, 0.06)) }))
+    if b.postgame_retry {
+        let x = studio.folio_x + 16.0
+        let y = studio.folio_y + 16.0
+        label(mut v, "retry-heading", x, y, "Position practice", text_style(mut v, 14.5, ui.FACE_SEMIBOLD, LABEL))
+        label(mut v, "retry-note", x, y + 24.0, "Return anytime to your original result.",
+            text_style(mut v, 12.0, ui.FACE_MEDIUM, 0xBCBFB9))
+        return
+    }
     let detached_overlay = (b.editor is .Some(ed) && ed.detached) || (b.shelf == .History && b.history_window)
     let occupied_by_editor = b.editor is .Some(ed) && !ed.detached
     let occupied_by_shelf = b.shelf != .Closed && !(b.shelf == .History && b.history_window)
@@ -711,25 +1167,59 @@ fn editorial_folio(mut v: ui.View<Msg>, b: Board, studio: StudioLayout) {
     let w = studio.folio_w
     let h = studio.folio_h
     let inner_w = w - 2.0 * pad
+    // The exercise board is independent of the saved scoresheet. Keep the
+    // original position visible without offering seeks into the other game.
+    if b.guided_exercise() {
+        let live = b.source()
+        let flipped = b.review_overlays.rotated != (live.mode == .Computer && live.human == .Black)
+        v.stack("lesson", at(studio.folio_x, studio.folio_y)) { mut v =>
+            label(mut v, "heading", pad, 16.0, "Learn", text_style(mut v, 19.0, ui.FACE_SEMIBOLD, LABEL))
+            study_button(mut v, "learn", w - 132.0, 12.0, 118.0, "Back to Learn", .Learn)
+            block(mut v, "line", pad, 54.0, inner_w, 1.0, study_rule(mut v))
+            label(mut v, "game", pad, 72.0, "Your game", text_style(mut v, 14.0, ui.FACE_SEMIBOLD, LABEL))
+            let state = if live.position.outcome == .Playing { "Paused · ${live.position.layout.turn.name()} to move" }
+                else { live.position.status() }
+            label(mut v, "state", pad, 95.0, state, text_style(mut v, 12.0, ui.FACE_MEDIUM, 0xBCBFB9))
+            let preview = live.position.layout.clone()
+            if b.variant_game is .Some(vg) && vg.variant == .FogOfWar && live.position.outcome == .Playing {
+                let visible = fog_visible_mask(preview, preview.turn)
+                for i in 0..64 {
+                    if (visible & (1u64 << i)) == 0 { preview.cells[i] = .None }
+                }
+            }
+            miniature_sized(mut v, b.images, b.display.set, preview, (w - 192.0) / 2.0, 132.0,
+                24.0, b.display.high_contrast, flipped)
+            study_button(mut v, "return", pad, 344.0, inner_w, "Return to game", .Return)
+        }
+        return
+    }
     let line_pos = b.line().position
     let eco = line_pos.opening_info()
+    let opponent = b.folio_game()
     let head_font = ui.Font.sized(14.5, ui.FACE_SEMIBOLD)
     let sub_font = ui.Font.sized(11.5, ui.FACE_MEDIUM)
-    let title = if eco is .Some(info) {
+    let pack_open = b.lookup_attached_opening(line_pos)
+    let title = if pack_open is .Some(pe) {
+        let raw = "${pe.eco} · ${pe.name}"
+        let fitted = fit_text_line(mut v, raw, head_font, inner_w)
+        if fitted.is_empty() { pe.eco.clone() } else { fitted }
+    } else if eco is .Some(info) {
         fit_eco_line(mut v, info, head_font, inner_w)
-    } else if b.game.mode == .Computer {
-        "Rook · ${b.game.level.label()} · ${b.game.style.label()}"
+    } else if opponent.mode == .Computer {
+        "Rook · ${opponent.level.label()} · ${opponent.style.label()}"
     } else {
         "Two players"
     }
-    let subtitle = if eco.is_some() {
-        if b.game.mode == .Computer {
-            "Rook · ${b.game.level.label()} · ${b.game.style.label()}"
+    let subtitle = if pack_open is .Some(pe) {
+        "${pe.master_games} master · ${pe.club_games} club games"
+    } else if eco.is_some() {
+        if opponent.mode == .Computer {
+            "Rook · ${opponent.level.label()} · ${opponent.style.label()}"
         } else {
             "Two players"
         }
-    } else if b.game.mode == .Computer {
-        b.game.style.summary()
+    } else if opponent.mode == .Computer {
+        opponent.style.summary()
     } else {
         "Pass and play on one board."
     }
@@ -742,7 +1232,7 @@ fn editorial_folio(mut v: ui.View<Msg>, b: Board, studio: StudioLayout) {
                 text_style(mut v, 11.5, ui.FACE_MEDIUM, 0xBCBFB9))
         }
         cy += 20.0 + (if sub_wraps { 32.0 } else { 18.0 }) + 8.0
-        if b.game.mode == .Computer && b.game.level == .Adaptive {
+        if opponent.mode == .Computer && opponent.level == .Adaptive {
             adaptive_calibration_band(mut v, "folio-adaptive", pad, cy, inner_w, b.display.adaptive, 4.0, true)
             cy += 28.0
         }

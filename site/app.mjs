@@ -2,7 +2,11 @@ import wasm from './rook.wasm.gz';
 import { createEngine, threatPreviewFen, unpackEngine } from './engine.mjs';
 import { createBoard } from './board.mjs';
 import { createStrip, scoreMoves, setPicker } from './strip.mjs';
-import { createHistory, createStudy, createDrills, recordDrillAttempt } from './study.mjs';
+import {
+  autoGradeDrill, createDrills, createHarvestQueue, createHistory, createStudy, createWoodpecker,
+  drillRecommendedTransform, formatMoveEntry, isReviewMistake, moveNumber, postgameMoments,
+  recordDrillAttempt, selectPostgameMoment, transformMove,
+} from './study.mjs';
 import { sets } from './pieces.mjs';
 import { downloads } from './downloads.mjs';
 import { desktopPlatform, storedAdaptiveRating } from './platform.mjs';
@@ -25,15 +29,33 @@ const paletteDialog = $('#palette');
 const paletteBtn = $('#palette-btn');
 const paletteInput = $('#palette-input');
 const paletteList = $('#palette-list');
+const paletteEmpty = $('#palette-empty');
 const studioToggle = $('#studio-toggle');
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 const download = $('#download');
 const downloadDialog = $('#downloads');
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-const preferences = { set: 'Graphite', hints: true, coordinates: true, animate: true, sounds: true, blunderGuard: false };
+const preferences = {
+  set: 'Graphite',
+  hints: true,
+  coordinates: true,
+  animate: true,
+  sounds: true,
+  blunderGuard: false,
+  highContrast: false,
+  notation: 'San',
+  pieceVisibility: 'Full',
+};
+const VALID_NOTATIONS = ['San', 'Fan', 'Plain'];
+const VALID_VISIBILITIES = ['Full', 'HidePawns', 'Disks', 'Ghost', 'Blank'];
+function applyContrast(enabled) {
+  if (enabled) document.body.dataset.contrast = 'okabe-ito';
+  else delete document.body.dataset.contrast;
+}
 let adaptiveRating = 500;
 let blunderPrompted = false;
 const announcement = $('#announce');
+const playNav = $('#play-nav');
 const restart = $('#new');
 const instructions = $('#help');
 const gameDialog = $('#open-game');
@@ -120,6 +142,10 @@ function loadPreferences() {
     for (const key of Object.keys(preferences)) {
       if (key === 'set') {
         if (typeof saved?.set === 'string' && Object.hasOwn(sets, saved.set)) preferences.set = saved.set;
+      } else if (key === 'notation') {
+        if (VALID_NOTATIONS.includes(saved?.notation)) preferences.notation = saved.notation;
+      } else if (key === 'pieceVisibility') {
+        if (VALID_VISIBILITIES.includes(saved?.pieceVisibility)) preferences.pieceVisibility = saved.pieceVisibility;
       } else if (typeof saved?.[key] === 'boolean') preferences[key] = saved[key];
     }
     adaptiveRating = storedAdaptiveRating(localStorage.getItem('rook.adaptive'), adaptiveRating);
@@ -142,12 +168,13 @@ function saveAdaptive(next) {
   storeSet('rook.adaptive', String(adaptiveRating));
 }
 
-function miniature(board) {
+function miniature(board, flipped = false) {
   const grid = el('span', 'miniature');
   grid.dataset.set = preferences.set;
   attr(grid, 'aria-hidden', 'true');
+  if (flipped) board = [...board].reverse();
   for (const [index, piece] of [...board].entries()) {
-    if (piece === '.') continue;
+    if (!piece || piece === '.') continue;
     const image = new Image();
     image.alt = '';
     image.src = sets[preferences.set][piece];
@@ -155,6 +182,14 @@ function miniature(board) {
     grid.append(image);
   }
   return grid;
+}
+
+function positionPreview(fen, side) {
+  const [layout, turn] = fen.split(' ');
+  return {
+    cells: layout.replaceAll('/', '').replace(/[1-8]/g, count => '.'.repeat(Number(count))),
+    side: side ?? (turn === 'b' ? 'black' : 'white'),
+  };
 }
 
 function start(engine) {
@@ -167,7 +202,30 @@ function start(engine) {
   const openingBanner = review.querySelector('#opening-banner');
   const reviewOpening = review.querySelector('#review-opening');
   const reviewArc = review.querySelector('#review-arc');
+  const reviewCheckup = review.querySelector('#review-checkup');
+  const studyDetours = review.querySelector('#study-detours');
   const gameArc = finish.querySelector('#game-arc');
+  const finishDetail = finish.querySelector('#insight');
+  const finishReview = finish.querySelector('[data-action="review"]');
+  const finishRetry = finish.querySelector('[data-action="turning"]');
+  const finishNew = finish.querySelector('[data-action="new"]');
+  const finishRematch = finish.querySelector('[data-action="rematch"]');
+  const resultHeading = el('h2', 'result-heading');
+  resultHeading.id = 'result-title';
+  resultHeading.tabIndex = -1;
+  finish.prepend(resultHeading);
+  attr(finish, 'role', 'region');
+  attr(finish, 'aria-labelledby', resultHeading.id);
+  const resultActions = el('div', 'result-actions');
+  resultActions.append(finishRetry, finishReview, finishRematch, finishNew);
+  finish.append(resultActions);
+  finishReview.textContent = 'Review game';
+  const reviewReturn = review.querySelector('[data-action="return"]');
+  const reviewEvaluation = el('span', 'review-evaluation');
+  reviewEvaluation.id = 'review-evaluation';
+  const reviewSummary = el('div', 'review-summary');
+  reviewSummary.append(review.querySelector('#line-name'), review.querySelector('#progress'), reviewEvaluation);
+  review.prepend(reviewSummary);
   const sparkLine = review.querySelector('#spark-line');
   const sparkFill = review.querySelector('#spark-fill');
   const sparkBlack = review.querySelector('#spark-black');
@@ -179,6 +237,7 @@ function start(engine) {
   const nextMomentBtn = advice.querySelector('#next-moment');
   const nextDrillBtn = advice.querySelector('#next-drill');
   const practiceDrillBtn = advice.querySelector('#practice-drill');
+  const mirrorDrillBtn = advice.querySelector('#mirror-drill');
   const previewLineBtn = advice.querySelector('#preview-line');
   const showThreatBtn = advice.querySelector('#show-threat');
   const showMoveBtn = advice.querySelector('#show-move');
@@ -224,6 +283,8 @@ function start(engine) {
   const history = createHistory(engine);
   const study = createStudy(engine);
   const drills = createDrills(engine);
+  const queueHarvest = createHarvestQueue(drills, () => unpackEngine(wasm).then(createEngine),
+    () => new Promise(resolve => requestAnimationFrame(() => resolve(!lifetime.signal.aborted))));
   const initial = engine.fen();
   let fileRequest = 0;
   let tip = null;
@@ -231,7 +292,6 @@ function start(engine) {
   let threatKeyDown = 0;
   let adviceContent;
   let adviceBeforeThreat = null;
-  let insight = null;
   let originalFlip = false;
   let reviewRecord = null;
   let reviewMovesSnapshot = null;
@@ -243,6 +303,8 @@ function start(engine) {
   let renderedMomentsKey = '';
   let renderedFolioPipsKey = '';
   let retryMoment = null;
+  let postgameRetry = null;
+  let resultMoment = null;
   let retryRefutationLine = null;
   let storyIndex = null;
   const storySolved = new Set();
@@ -254,7 +316,156 @@ function start(engine) {
   let pendingPromotion = null;
   let pendingBlunder = null;
   let guardPromptVisible = false;
+  let activeLearnTab = 'overview';
+  let activePuzzleMotif = '';
+  let activeEndgameTier = 'All';
+  let lensEnabled = false;
+  let planOverlayEnabled = false;
+  let punishDeviations = false;
+  let woodpecker = null;
+  let streakSession = null;
+  let endgameSession = null;
+  let openingPractice = false;
+  let masterSession = null;
+  let resistanceSession = null;
+  let activePgnStudy = null;
+  let cachedStories = null;
+  let cachedDojo = null;
+  let cachedPlans = null;
+  let cachedPuzzles = null;
+  const puzzlePreviews = new Map();
+  const storyPreviews = new Map();
+  let streakBest = 0;
+  try { streakBest = Math.max(0, Number(localStorage.getItem('rook.streakBest')) || 0); } catch {}
+  let inspectMode = false;
+  let activePieceRole = null;
   engine.setAdaptive(adaptiveRating);
+
+  const whyNotBtn = el('button', 'tool', 'Why not?');
+  whyNotBtn.id = 'why-not-btn';
+  whyNotBtn.title = 'Explain the last move in this variation';
+  const inspectBtn = el('button', 'tool', 'Inspect');
+  inspectBtn.id = 'inspect-btn';
+  inspectBtn.setAttribute('aria-pressed', 'false');
+  inspectBtn.title = 'Tap any piece to inspect its tactical role';
+  review.insertBefore(whyNotBtn, review.querySelector('[data-action="return"]'));
+  review.insertBefore(inspectBtn, review.querySelector('[data-action="return"]'));
+
+  on(whyNotBtn, 'click', () => {
+    clearAdviceState();
+    const result = engine.explainLastMove();
+    if (!result) return showAdviceBox({ title: 'Analysis unavailable', detail: 'Try another move in review.' });
+    retryRefutationLine = result.refutationPv;
+    showAdviceBox({ title: result.title, detail: result.detail, canPreview: retryRefutationLine.length >= 2 });
+  });
+
+  on(inspectBtn, 'click', () => {
+    const enable = !inspectMode;
+    clearAdviceState();
+    if (enable) {
+      inspectMode = true;
+      attr(inspectBtn, 'aria-pressed', 'true');
+      board.setTapHandler(sq => {
+        activePieceRole = engine.inspectPiece(sq);
+        showAdviceBox(activePieceRole ?? { title: 'Empty square', detail: 'Select a piece to inspect it.' });
+        render();
+      });
+      showAdviceBox({ title: 'Inspect', detail: 'Select a piece to see its role.' });
+    }
+    render();
+    board.focus();
+  });
+
+  function displayMoves(moves) {
+    if (!Array.isArray(moves) || preferences.notation === 'San') return moves;
+    return moves.map(m => formatMoveEntry(m, preferences.notation));
+  }
+
+  function currentOverlays() {
+    if (postgameRetry) return {};
+    let lens = null;
+    if (lensEnabled && state && !previewState) {
+      try { lens = engine.endgameLens(); } catch {}
+    }
+    let planArrows = null;
+    if (planOverlayEnabled && state && !previewState && !drillSession && !streakSession && !masterSession && !endgameSession) {
+      try { planArrows = engine.openingPlan()?.arrows ?? null; } catch {}
+    }
+    let studyMarks = null;
+    if (!previewState) {
+      if (activePieceRole) {
+        const sqs = [
+          ...(activePieceRole.attackers ?? []).map(sq => ({ square: sq, color: 'R' })),
+          ...(activePieceRole.targets ?? []).map(sq => ({ square: sq, color: 'Y' })),
+          ...(activePieceRole.defended ?? []).map(sq => ({ square: sq, color: 'B' })),
+        ];
+        studyMarks = { arrows: [], squares: sqs };
+      } else if (masterSession?.revealed && masterSession.currentNode) {
+        studyMarks = {
+          arrows: masterSession.currentNode.arrows ?? [],
+          squares: masterSession.currentNode.squares ?? [],
+        };
+      } else if (activePgnStudy && study.active && !study.variation && !study.practice) {
+        const ply = state?.moves?.length ?? 0;
+        if (ply === 0) {
+          studyMarks = {
+            arrows: activePgnStudy.rootAnnotation?.arrows ?? [],
+            squares: activePgnStudy.rootAnnotation?.squares ?? [],
+          };
+        } else {
+          const nid = activePgnStudy.mainLine?.[ply - 1];
+          const node = nid != null ? activePgnStudy.nodes?.[nid] : null;
+          if (node) studyMarks = { arrows: node.arrows ?? [], squares: node.squares ?? [] };
+        }
+      }
+    }
+    return { lens, planArrows, studyMarks };
+  }
+
+  function clearTrainingSessions() {
+    postgameRetry = null;
+    if (openingPractice) planOverlayEnabled = false;
+    if (endgameSession) lensEnabled = false;
+    openingPractice = false;
+    drillSession = null;
+    delete advice.dataset.notebook;
+    woodpecker = null;
+    streakSession = null;
+    endgameSession = null;
+    masterSession = null;
+    resistanceSession = null;
+  }
+
+  function toggleResistance() {
+    if (resistanceSession) {
+      resistanceSession = null;
+      announcement.textContent = 'Resistance mode off.';
+    } else {
+      const side = state?.level !== 'Local' ? state.human : state?.turn || 'white';
+      const startWin = engine.evalWinPct(side === 'white');
+      resistanceSession = { active: true, startWin, survived: 0, best: 0, side };
+      lensEnabled = true;
+      announcement.textContent = 'Resistance mode on · Hold the position.';
+    }
+    if (drillsDialog.open && activeLearnTab === 'endgames') renderEndgamesTab();
+    render();
+  }
+
+  function stepResistance() {
+    if (!resistanceSession?.active || !state) return;
+    const winNow = engine.evalWinPct(resistanceSession.side === 'white');
+    const drop = Math.max(0, resistanceSession.startWin - winNow);
+    if (drop > 15) {
+      resistanceSession.active = false;
+      const msg = `Position slipped · Best streak: ${resistanceSession.best} plies`;
+      announcement.textContent = msg;
+      showAdviceBox({ title: 'Resistance ended', detail: msg });
+    } else {
+      resistanceSession.survived++;
+      if (resistanceSession.survived > resistanceSession.best) resistanceSession.best = resistanceSession.survived;
+      announcement.textContent = `Resistance held · ${resistanceSession.survived} ply streak`;
+    }
+  }
 
   function cancelHint() {
     cancelAnimationFrame(hintFrame);
@@ -324,15 +535,16 @@ function start(engine) {
     }
     if (!previewState) return;
     previewState = null;
-    previewLineBtn.textContent = 'Preview';
+    previewLineBtn.textContent = postgameRetry && retryRefutationLine ? 'Preview reply' : 'Preview';
     previewLineBtn.classList.toggle('primary', threatActive);
-    attr(previewLineBtn, 'aria-label', threatActive ? 'Preview threat line' : 'Preview tactical line');
+    attr(previewLineBtn, 'aria-label', threatActive ? 'Preview threat line'
+      : postgameRetry && retryRefutationLine ? 'Preview opponent’s reply' : 'Preview tactical line');
     if (savedAdviceDetail) {
       advice.querySelector('span').textContent = savedAdviceDetail;
       savedAdviceDetail = '';
     }
     if (restore && state) {
-      board.render(state, { ...preferences, flipped, animate: false, moved: false, tip });
+      board.render(boardPosition(), { ...preferences, flipped, animate: false, moved: false, tip });
     }
     positionBlunderPill();
   }
@@ -414,21 +626,31 @@ function start(engine) {
   }
 
   function updateDrillsBadge() {
-    const { total, due } = drills.counts();
+    const { due } = drills.counts();
+    const label = due ? `Learn (${due} due)` : 'Learn';
     drillsBadge.textContent = String(due);
     drillsBadge.hidden = due === 0;
-    drillsBtn.title = due > 0 ? `Mistake notebook (${due} due) (D)` : 'Mistake notebook (D)';
-    attr(drillsBtn, 'aria-label', due > 0 ? `Mistake notebook, ${due} due` : `Mistake notebook, ${total} saved`);
+    drillsBtn.title = label;
+    attr(drillsBtn, 'aria-label', label);
     renderFolioWarmup();
   }
 
   function resetReview() {
     cancelReview();
     stopPreview(false);
+    if (harvestPending && reviewRecord && reviewFocusSide) {
+      queueHarvest(reviewRecord, reviewMovesSnapshot, reviewFocusSide).then(added => {
+        if (added && !lifetime.signal.aborted) updateDrillsBadge();
+      }).catch(error => {
+        console.error(error);
+        announcement.textContent = 'Could not save mistakes from the last game. You can reopen it in Games.';
+      });
+    }
     reviewRecord = null;
     reviewMovesSnapshot = null;
     reviewFocusSide = null;
     reviewData = null;
+    resultMoment = null;
     harvestPending = false;
     harvestedNotice = '';
     storyIndex = null;
@@ -449,12 +671,12 @@ function start(engine) {
 
   function scheduleReview() {
     cancelReview();
-    if (!reviewRecord || reviewData?.finished || state?.bot ||
-        $('dialog[open]') || document.hidden) return;
+    const canAnalyze = () => reviewRecord && !reviewData?.finished && !state?.bot &&
+      !inLesson() && !$('dialog[open]') && !document.hidden;
+    if (!canAnalyze()) return;
     function step() {
       reviewFrame = null;
-      if (!reviewRecord || reviewData?.finished || state?.bot ||
-          $('dialog[open]') || document.hidden) return;
+      if (!canAnalyze()) return;
       const status = engine.reviewStep(1, 8000);
       reviewData = engine.reviewData();
       if (reviewData?.finished && harvestPending) {
@@ -469,7 +691,13 @@ function start(engine) {
       }
       if (study.active) renderTimeline(study.moves ?? state.moves);
       renderFolio(study.moves ?? state.moves);
-      if (!finish.hidden) renderResult();
+      if (!finish.hidden) {
+        // Analysis can add a line of text and push the actions below the fold.
+        // Keep them visible only if the player is still looking at the result.
+        const reveal = reviewData.finished && finish.getBoundingClientRect().top < innerHeight;
+        renderResult();
+        if (reveal) finish.scrollIntoView({ block: 'nearest' });
+      }
       if (status === 1) reviewFrame = requestAnimationFrame(step);
     }
     reviewFrame = requestAnimationFrame(step);
@@ -477,13 +705,16 @@ function start(engine) {
 
   function ensureReviewStarted() {
     const rec = engine.record();
-    if (!rec || reviewRecord === rec) return;
+    // Importing a training position discards Wasm's in-flight analysis.
+    // Returning restores the exact record, so equality alone misses this case.
+    if (!rec || (reviewRecord === rec && (reviewData?.finished || engine.reviewData().total))) return;
     if (engine.reviewStart()) {
       reviewRecord = rec;
       reviewMovesSnapshot = state?.moves ? state.moves.slice() : [];
       reviewFocusSide = state && state.level !== 'Local' ? state.human : null;
       reviewData = engine.reviewData();
       renderedMomentsKey = '';
+      momentPips.replaceChildren();
       scheduleReview();
     }
   }
@@ -492,11 +723,19 @@ function start(engine) {
     return reviewData?.finished ? (reviewData.moments ?? []) : [];
   }
 
+  function inLesson() {
+    return Boolean(drillSession || streakSession || masterSession || endgameSession || openingPractice);
+  }
+
+  function reviewingResult() {
+    return study.originalOver && !!reviewRecord && !inLesson();
+  }
+
   function showAdviceBox(content) {
     adviceContent = content;
     const {
       title, detail, reveal, blunder, threat, nudge, playHint, canPreview, canSaveDrill,
-      canPracticeDrill, hasPrev, hasNext, hasNextDrill, nextPrimary, donePrimary,
+      canPracticeDrill, canMirrorDrill, hasPrev, hasNext, hasNextDrill, nextPrimary, donePrimary, tryAgain,
     } = content;
     stopPreview(false);
     advice.classList.toggle('blunder', !!blunder);
@@ -504,25 +743,31 @@ function start(engine) {
     advice.querySelector('strong').textContent = title;
     advice.querySelector('span').textContent = detail;
     showIdea.hidden = !reveal;
+    showIdea.classList.toggle('primary', !postgameRetry);
     showThreatBtn.hidden = !nudge;
     showMoveBtn.hidden = !nudge;
     playHintBtn.hidden = !playHint;
     saveDrillBtn.hidden = !canSaveDrill;
+    saveDrillBtn.textContent = postgameRetry ? 'Save mistake' : 'Save';
     previewLineBtn.hidden = !canPreview;
     previewLineBtn.textContent = 'Preview';
     attr(previewLineBtn, 'aria-label', threat ? 'Preview threat line' : 'Preview tactical line');
     previewLineBtn.classList.toggle('primary', !!threat);
     practiceDrillBtn.hidden = !canPracticeDrill;
+    if (mirrorDrillBtn) mirrorDrillBtn.hidden = !canMirrorDrill;
     prevMomentBtn.hidden = !hasPrev;
     nextMomentBtn.hidden = !hasNext;
     nextMomentBtn.classList.toggle('primary', !!nextPrimary);
     nextDrillBtn.hidden = !hasNextDrill;
-    takeBackBtn.hidden = !blunder;
+    takeBackBtn.hidden = !blunder && !tryAgain;
+    takeBackBtn.dataset.action = tryAgain ? 'retry-again' : 'dismiss';
     playAnywayBtn.hidden = !blunder;
     adviceReturn.classList.toggle('primary', !!donePrimary);
-    adviceReturn.textContent = donePrimary ? 'Done' : 'Return';
+    const returnLabel = reviewingResult() ? 'Return to result' : 'Return to game';
+    adviceReturn.textContent = postgameRetry || reviewingResult() ? returnLabel : donePrimary ? 'Done' : 'Return';
+    attr(adviceReturn, 'aria-label', donePrimary && !reviewingResult() ? 'Done' : returnLabel);
     adviceReturn.hidden = !!threat;
-    adviceDismiss.hidden = !!blunder;
+    adviceDismiss.hidden = !!blunder || !!postgameRetry;
     attr(adviceDismiss, 'aria-label', threat ? 'Dismiss threat' : 'Dismiss tip');
     advice.hidden = false;
     advice.scrollIntoView({ block: 'nearest' });
@@ -534,64 +779,393 @@ function start(engine) {
     stopPreview(false);
     if (state.panel !== 'Closed') engine.command('Cancel');
     if (!study.active) originalFlip = flipped;
-    if (!study.enterDrill(drill.fen)) return false;
+    let appliedMode = drillRecommendedTransform(drill);
+    let targetFen = drill.fen;
+    if (appliedMode !== 0) {
+      const transformed = engine.transformFen(drill.fen, appliedMode);
+      if (transformed) targetFen = transformed;
+      else appliedMode = 0;
+    }
+    let entered = false;
+    // Move-Before-Blunder: replay opponent's setup move when available so its highlight shows context.
+    if (drill.setupFen && drill.setupMove) {
+      const setupFen = appliedMode !== 0 ? engine.transformFen(drill.setupFen, appliedMode) : drill.setupFen;
+      if (setupFen && study.enterDrill(setupFen)) {
+        const sm = transformMove(drill.setupMove, appliedMode);
+        if (engine.move(sm.from, sm.to, sm.promotion || '') &&
+            engine.fen().split(' ').slice(0, 4).join(' ') === targetFen.split(' ').slice(0, 4).join(' ')) {
+          study.advance();
+          entered = true;
+        }
+      }
+    }
+    if (!entered && !study.enterDrill(targetFen)) return false;
+    const best = transformMove({ from: drill.from, to: drill.to, promotion: drill.promotion || null }, appliedMode);
+    const line = Array.isArray(drill.line) ? drill.line.map(m => transformMove(m, appliedMode)) : [best];
     drillSession.hadMiss = false;
     drillSession.completed = false;
     drillSession.lastInterval = '';
-    retryMoment = drill;
+    drillSession.startedAt = Date.now();
+    retryMoment = {
+      ...drill,
+      fen: targetFen,
+      from: best.from,
+      to: best.to,
+      promotion: best.promotion || null,
+      line,
+      transformMode: appliedMode,
+    };
     retryRefutationLine = null;
     storyIndex = null;
     solvedBaseFen = null;
     solvedLine = null;
     pendingPromotion = null;
     tip = null;
-    flipped = drill.side === 'black';
+    flipped = engine.state().turn === 'black';
     board.cancel();
     render({ replaced: true });
-    const statusText = drill.box === 0 ? 'Due now' : `Box ${drill.box}`;
+    const statusText = drills.statusLabel(drill);
+    const detailText = appliedMode === 1
+      ? `Flipped colors · ${drill.nudge || 'Find the stronger move here.'}`
+      : appliedMode === 2
+      ? `Mirrored board · ${drill.nudge || 'Find the stronger move here.'}`
+      : drills.promptDetail(drill);
     showAdviceBox({
       title: `Drill ${drillSession.index + 1}/${drillSession.queue.length} · ${statusText}`,
-      detail: drills.promptDetail(drill),
+      detail: detailText,
       reveal: true,
     });
     board.focus();
     return true;
   }
 
-  function startDrills(startId = null) {
+  function startDrills(startId = null, useWoodpecker = false) {
     const queue = [];
     if (startId) {
       const all = drills.entries();
       const first = all.find(d => d.id === startId);
       if (first) queue.push(first);
-      for (const item of drills.practiceQueue(undefined, false)) {
+      for (const item of drills.dailyBreath()) {
         if (item.id !== startId) queue.push(item);
       }
+    } else if (useWoodpecker) {
+      queue.push(...drills.entries().slice(0, 24));
     } else {
-      queue.push(...drills.practiceQueue(undefined, true));
+      const breath = drills.dailyBreath();
+      queue.push(...(breath.length ? breath : drills.practiceQueue(undefined, true)));
     }
     if (!queue.length) return;
     if (drillsDialog.open) drillsDialog.close();
     if (library.open) library.close();
-    drillSession = { queue, index: 0, hadMiss: false, completed: false, cleanCount: 0, lastInterval: '' };
+    clearTrainingSessions();
+    if (useWoodpecker) woodpecker = createWoodpecker(queue.map(d => d.id));
+    drillSession = {
+      queue, index: 0, hadMiss: false, completed: false, cleanCount: 0, lastInterval: '',
+      startedAt: Date.now(), woodpecker: useWoodpecker,
+    };
+    advice.dataset.notebook = '';
     if (!loadActiveDrill()) {
-      drillSession = null;
+      clearTrainingSessions();
       announcement.textContent = 'Could not open this drill.';
     }
   }
 
-  function showDrills() {
-    pauseForDialog();
+  function loadPuzzleIntoBoard(puzzle, isStreak) {
+    if (!puzzle || !puzzle.line?.length) return false;
+    stopPreview(false);
+    if (state.panel !== 'Closed') engine.command('Cancel');
+    if (!study.active) originalFlip = flipped;
+    if (!study.enterDrill(puzzle.fen)) return false;
+    if (puzzle.setup) engine.move(puzzle.setup.from, puzzle.setup.to, puzzle.setup.promotion || '');
+    const afterSetupFen = engine.fen();
+    study.advance();
+    const firstMove = puzzle.line[0];
+    retryMoment = {
+      id: `puzzle-${puzzle.id}`,
+      fen: afterSetupFen,
+      from: firstMove.from,
+      to: firstMove.to,
+      promotion: firstMove.promotion || null,
+      motif: puzzle.motif,
+      detail: puzzle.detail,
+      nudge: puzzle.nudge,
+      line: puzzle.line,
+      isPuzzle: true,
+    };
+    streakSession = {
+      isStreak,
+      solved: streakSession?.isStreak && isStreak ? streakSession.solved : 0,
+      seed: streakSession?.seed ?? (Math.floor(Math.random() * 10000) + 1),
+      puzzle,
+      stepIndex: 0,
+      completed: false,
+      failed: false,
+    };
+    retryRefutationLine = null;
+    storyIndex = null;
+    solvedBaseFen = null;
+    solvedLine = null;
+    pendingPromotion = null;
+    tip = null;
+    flipped = engine.state().turn === 'black';
+    board.cancel();
+    render({ replaced: true });
+    showAdviceBox({
+      title: isStreak
+        ? `Accuracy streak · ${streakSession.solved} solved (${puzzle.rating})`
+        : `${puzzle.motif} · ${puzzle.rating}`,
+      detail: puzzle.nudge || 'Find the tactical move.',
+      reveal: true,
+    });
+    board.focus();
+    return true;
+  }
+
+  function startPuzzle(puzzle) {
+    clearTrainingSessions();
+    if (drillsDialog.open) drillsDialog.close();
+    if (!loadPuzzleIntoBoard(puzzle, false)) announcement.textContent = 'Could not open this puzzle.';
+  }
+
+  function startAccuracyStreak(continueStreak = false) {
+    const solved = continueStreak && streakSession ? streakSession.solved : 0;
+    const seed = continueStreak && streakSession ? streakSession.seed : (Math.floor(Math.random() * 10000) + 1);
+    const puzzle = engine.streakPuzzle(solved, seed);
+    if (!puzzle) return;
+    if (drillsDialog.open) drillsDialog.close();
+    if (!continueStreak) clearTrainingSessions();
+    streakSession = { isStreak: true, solved, seed, puzzle, stepIndex: 0, completed: false, failed: false };
+    loadPuzzleIntoBoard(puzzle, true);
+  }
+
+  function startEndgameDrill(item, mirrored = false) {
+    const targetFen = mirrored ? engine.endgameMirror(item.fen) : item.fen;
+    if (!targetFen) return;
+    if (drillsDialog.open) drillsDialog.close();
+    clearTrainingSessions();
+    stopPreview(false);
+    if (state.panel !== 'Closed') engine.command('Cancel');
+    if (!study.active) originalFlip = flipped;
+    if (!study.enterDrill(targetFen)) return;
+    if (!study.play()) return;
+    endgameSession = { item, mirrored, fen: targetFen };
+    lensEnabled = true;
+    planOverlayEnabled = false;
+    retryMoment = null;
+    tip = null;
+    flipped = engine.state().human === 'black';
+    board.cancel();
+    render({ replaced: true });
+    const lens = engine.endgameLens();
+    const kpkNote = lens?.kpkVerdict ? ` · Exact KPK: ${lens.kpkVerdict}` : '';
+    showAdviceBox({
+      title: `${item.title}${mirrored ? ' (Mirrored)' : ''} · ${item.goal}${kpkNote}`,
+      detail: lens?.summary ? `${item.clue} ${lens.summary}` : item.clue,
+      canMirrorDrill: Boolean(engine.endgameMirror(item.fen)),
+    });
+    board.focus();
+  }
+
+  function loadMasterKeyMoment(idx) {
+    if (!masterSession) return false;
+    const { meta, study: st } = masterSession;
+    const keys = st.keyPlies ?? [];
+    if (!keys.length || idx < 0 || idx >= keys.length) return false;
+    const targetPly = keys[idx];
+    const nid = st.mainLine?.[targetPly];
+    const node = nid != null ? st.nodes?.[nid] : null;
+    if (!node) return false;
+    stopPreview(false);
+    if (state.panel !== 'Closed') engine.command('Cancel');
+    if (!study.active) originalFlip = flipped;
+    if (!study.enterPgn(st.pgn, targetPly)) return false;
+    masterSession.keyIdx = idx;
+    masterSession.currentNode = node;
+    masterSession.revealed = false;
+    masterSession.solved = false;
+    retryMoment = {
+      ply: targetPly,
+      from: node.from,
+      to: node.to,
+      promotion: node.promotion || null,
+      title: `${meta.title} · Moment ${idx + 1}/${keys.length}`,
+      detail: node.comment || `The master played ${node.san}.`,
+      nudge: node.hint || `What did ${meta.focusSide === 'white' ? st.white : st.black} play here?`,
+      isMaster: true,
+    };
+    tip = null;
+    flipped = meta.focusSide === 'black';
+    board.cancel();
+    render({ replaced: true });
+    showAdviceBox({
+      title: `${meta.title} · Moment ${idx + 1}/${keys.length}`,
+      detail: retryMoment.nudge,
+      reveal: true,
+      canPracticeDrill: !state.over,
+      hasPrev: idx > 0,
+      hasNext: idx + 1 < keys.length,
+    });
+    board.focus();
+    return true;
+  }
+
+  function startMasterStory(meta) {
+    const st = engine.storyStudy(meta.index);
+    if (!st) return;
+    if (drillsDialog.open) drillsDialog.close();
+    clearTrainingSessions();
+    masterSession = { meta, study: st, keyIdx: 0, currentNode: null, revealed: false, solved: false };
+    loadMasterKeyMoment(0);
+  }
+
+  function startTabiyaPlan(plan) {
+    if (!study.active) originalFlip = flipped;
+    if (!study.enterOpening(plan.index, punishDeviations)) return;
+    if (drillsDialog.open) drillsDialog.close();
+    clearTrainingSessions();
+    openingPractice = true;
+    lensEnabled = false;
+    planOverlayEnabled = true;
+    retryMoment = pendingPromotion = null;
+    flipped = engine.state().human === 'black';
+    board.cancel();
+    render({ replaced: true });
+    board.focus();
+    showAdviceBox({
+      title: `${plan.family} · ${plan.ecoPrefix}`,
+      detail: `${plan.planSummary} (${plan.tacticalMotif})`,
+    });
+  }
+
+  function startChess960(spId) {
+    if (!engine.chess960(spId)) return;
+    clearTrainingSessions();
+    lensEnabled = false;
+    planOverlayEnabled = false;
+    activePgnStudy = null;
+    replaceGame(true);
+    announcement.textContent = `Freestyle Chess960 position #${spId} ready.`;
+  }
+
+  function selectLearnTab(tab, focus = false) {
+    activeLearnTab = tab;
+    for (const btn of learnTabs) {
+      attr(btn, 'aria-selected', String(btn.dataset.tab === tab));
+      btn.tabIndex = btn.dataset.tab === tab ? 0 : -1;
+    }
+    for (const panel of drillsDialog.querySelectorAll('.learn-panel')) {
+      panel.hidden = panel.id !== `tab-${tab}`;
+    }
+    if (tab === 'overview') renderLearnOverview();
+    else if (tab === 'mistakes') renderMistakesTab();
+    else if (tab === 'puzzles') renderPuzzlesTab();
+    else if (tab === 'endgames') renderEndgamesTab();
+    else if (tab === 'stories') renderStoriesTab();
+    else if (tab === 'openings') renderOpeningsTab();
+    drillsDialog.scrollTop = 0;
+    if (focus) $(`#drills-${tab}`).focus();
+  }
+
+  function puzzlePreview(puzzle) {
+    if (!puzzlePreviews.has(puzzle.id)) {
+      // Replay only the opponent's setup, so the thumbnail matches the exercise.
+      const [frame] = puzzle.setup ? engine.previewLine([puzzle.setup], puzzle.fen) : [];
+      puzzlePreviews.set(puzzle.id, frame ? { cells: frame.cells, side: frame.turn } : positionPreview(puzzle.fen));
+    }
+    return puzzlePreviews.get(puzzle.id);
+  }
+
+  function storyPreview(meta) {
+    if (!storyPreviews.has(meta.index)) {
+      const story = engine.storyStudy(meta.index);
+      if (!story) return null;
+      const moves = story.mainLine.slice(0, story.keyPlies[0]).map(id => story.nodes[id]);
+      const frame = moves.length ? engine.previewLine(moves, story.rootFen).at(-1) : null;
+      storyPreviews.set(meta.index, frame
+        ? { cells: frame.cells, side: meta.focusSide }
+        : positionPreview(story.rootFen, meta.focusSide));
+    }
+    return storyPreviews.get(meta.index);
+  }
+
+  function mistakePreview(drill) {
+    const mode = drillRecommendedTransform(drill);
+    const transformed = mode ? engine.transformFen(drill.fen, mode) : null;
+    return transformed ? positionPreview(transformed) : { cells: drill.board, side: drill.side };
+  }
+
+  function learnCard({ title, detail, tag, preview, action }) {
+    const button = el('button', `tool learn-card${preview ? '' : ' no-board'}`);
+    const copy = el('span', 'learn-card-copy');
+    copy.append(el('strong', '', title), el('span', 'learn-card-detail', detail));
+    if (tag) copy.append(el('span', 'learn-tag', tag));
+    if (preview) button.append(miniature(preview.cells, preview.side === 'black'));
+    const arrow = el('span', 'learn-arrow', '›');
+    attr(arrow, 'aria-hidden', 'true');
+    button.append(copy, arrow);
+    on(button, 'click', action);
+    return button;
+  }
+
+  function renderLearnOverview() {
+    cachedPuzzles ??= engine.puzzlesForMotif('', 40);
+    cachedDojo ??= engine.endgameDojo();
+    cachedStories ??= engine.storiesMeta();
+    cachedPlans ??= engine.openingPlans();
+    // The back-rank mate is a sparse, one-move position playable on the first visit.
+    const starter = cachedPuzzles.find(puzzle => puzzle.id === 6) ?? cachedPuzzles[0];
+    const [mistake] = drills.dailyBreath();
+    const { due, total } = drills.counts();
+    const preview = mistake ? mistakePreview(mistake) : puzzlePreview(starter);
+    const side = preview.side === 'black' ? 'Black' : 'White';
+    const copy = el('div', 'learn-feature-copy');
+    const start = el('button', 'tool primary', mistake ? 'Practice now' : 'Play puzzle');
+    start.id = 'learn-start';
+    on(start, 'click', () => mistake ? startDrills() : startPuzzle(starter));
+    copy.append(
+      el('p', 'learn-kicker', mistake ? `${due} due` : 'Quick start'),
+      el('h3', '', mistake ? 'Revisit your mistakes' : starter.motif),
+      el('p', 'learn-feature-detail', mistake
+        ? 'Find a stronger move in one of your games.'
+        : 'Find checkmate in one move.'),
+      start,
+    );
+    const figure = el('figure', 'learn-feature-board');
+    figure.append(miniature(preview.cells, preview.side === 'black'), el('figcaption', '', `${side} to move`));
+    $('#learn-hero').replaceChildren(copy, figure);
+
+    const sections = [
+      ['puzzles', 'Puzzles', `${cachedPuzzles.length} tactical challenges`, puzzlePreview(cachedPuzzles[0])],
+      ['endgames', 'Endgames', 'Convert a win or hold a draw', positionPreview(cachedDojo[0].fen)],
+      ['stories', 'Stories', 'Play key moves from classic games', storyPreview(cachedStories[0])],
+      ['openings', 'Openings', 'Try a plan from a real opening', positionPreview(cachedPlans[0].tabiyaFen)],
+      ['mistakes', 'Your mistakes', total ? `${total} saved · ${due} due` : 'Practise positions from your own games',
+        mistake ? preview : total ? mistakePreview(drills.entries()[0]) : null],
+    ];
+    $('#learn-catalog').replaceChildren(...sections.map(([tab, title, detail, preview]) => {
+      const card = learnCard({ title, detail, preview, action: () => {
+        if (tab === 'puzzles') activePuzzleMotif = '';
+        if (tab === 'endgames') activeEndgameTier = 'All';
+        selectLearnTab(tab, true);
+      } });
+      card.dataset.section = tab;
+      return card;
+    }));
+  }
+
+  function renderMistakesTab() {
     const listEl = $('#drill-list');
     const summaryEl = $('#drills-summary');
     const motifsEl = $('#drills-motifs');
     const practiceBtn = $('#practice-drills');
+    const woodpeckerBtn = $('#woodpecker-btn');
     const noteEl = $('#drills-note');
     const items = drills.entries();
     const { total, due, mastered } = drills.counts();
-    summaryEl.textContent = total
-      ? `${due} due · ${total} saved${mastered ? ` · ${mastered} mastered` : ''}`
-      : 'On this device · Spaced practice from your games';
+    const breathCount = drills.dailyBreath().length;
+    summaryEl.textContent = `${due} due · ${total} saved${mastered ? ` · ${mastered} mastered` : ''} · On this device`;
+    summaryEl.hidden = !total;
+    $('#drills-empty').hidden = Boolean(total);
     const meterEl = $('#drills-meter');
     meterEl.hidden = !total;
     if (total) {
@@ -601,34 +1175,168 @@ function start(engine) {
       $('#drills-due').style.width = `${duePct}%`;
     }
     const motifs = drills.topMotifs(3);
-    motifsEl.replaceChildren(...motifs.map(({ name, count }) => el('span', 'motif-chip', `${name} · ${count}`)));
+    motifsEl.replaceChildren(...motifs.map(({ name, count }) => {
+      const chip = el('button', 'tool motif-chip', `${name} · ${count} → Puzzles`);
+      on(chip, 'click', () => {
+        activePuzzleMotif = name;
+        selectLearnTab('puzzles', true);
+      });
+      return chip;
+    }));
     motifsEl.hidden = !motifs.length;
     practiceBtn.hidden = !total;
-    practiceBtn.textContent = due > 0 ? `Warm up (${due} due)` : `Practice all (${total})`;
-    noteEl.textContent = drills.message || (total ? '' : 'Missed tactics and blunders from games against Rook collect here for spaced practice.');
-    listEl.replaceChildren(...items.map(drill => {
+    practiceBtn.textContent = breathCount > 0 ? `Practice due (${breathCount})` : `Practice all (${total})`;
+    if (woodpeckerBtn) woodpeckerBtn.hidden = total < 2;
+    noteEl.textContent = drills.message || '';
+    listEl.replaceChildren(...items.map((drill, index) => {
       const row = el('div', 'drill-row');
-      const btn = el('button', 'tool record');
-      const status = el('span', 'drill-status', drills.statusLabel(drill));
-      status.dataset.state = status.textContent === 'Due now' ? 'due' : status.textContent === 'Mastered' ? 'mastered' : 'scheduled';
-      btn.append(miniature(drill.board), el('strong', '', drill.motif),
-        el('span', '', drill.playedSan ? `Played ${drill.playedSan}` : `${drill.side === 'white' ? 'White' : 'Black'} to move`), status);
-      on(btn, 'click', () => startDrills(drill.id));
+      const preview = mistakePreview(drill);
+      const btn = learnCard({
+        title: drill.motif,
+        detail: `${preview.side === 'white' ? 'White' : 'Black'} to move`,
+        tag: drills.statusLabel(drill),
+        preview,
+        action: () => startDrills(drill.id),
+      });
       const del = el('button', 'tool drill-remove', '×');
       attr(del, 'aria-label', `Remove ${drill.motif} drill`);
       on(del, 'click', () => {
         drills.remove(drill.id);
         updateDrillsBadge();
-        showDrills();
+        renderMistakesTab();
+        const remaining = listEl.querySelectorAll('.drill-remove');
+        (remaining[Math.min(index, remaining.length - 1)] ?? $('#mistakes-browse-puzzles')).focus();
       });
       row.append(btn, del);
       return row;
     }));
+  }
+
+  function renderPuzzlesTab() {
+    const bestEl = $('#streak-best');
+    if (bestEl) {
+      bestEl.hidden = streakBest === 0;
+      bestEl.textContent = `Best streak: ${streakBest}`;
+    }
+    const motifs = ['', 'Mate in one', 'Back-rank mate', 'Fork', 'Pin', 'Skewer', 'Hanging piece', 'Deflection', 'Endgame'];
+    const motifsEl = $('#puzzle-motifs');
+    if (!motifs.some(motif => motif.toLowerCase() === activePuzzleMotif.toLowerCase())) motifs.push(activePuzzleMotif);
+    motifsEl.replaceChildren(...motifs.map((motif, index) => {
+      const active = activePuzzleMotif.toLowerCase() === motif.toLowerCase();
+      const btn = el('button', 'tool motif-chip', motif || 'All');
+      attr(btn, 'aria-pressed', String(active));
+      on(btn, 'click', () => {
+        activePuzzleMotif = motif;
+        renderPuzzlesTab();
+        motifsEl.children[index].focus();
+      });
+      return btn;
+    }));
+    const listEl = $('#puzzle-list');
+    cachedPuzzles ??= engine.puzzlesForMotif('', 40);
+    const puzzles = activePuzzleMotif ? engine.puzzlesForMotif(activePuzzleMotif, 40) : cachedPuzzles;
+    if (!puzzles.length) {
+      listEl.replaceChildren(el('p', 'empty', 'No offline puzzles match this motif. Try All.'));
+      return;
+    }
+    listEl.replaceChildren(...puzzles.map(puzzle => learnCard({
+      title: `${puzzle.motif} #${puzzle.id}`,
+      detail: puzzle.nudge,
+      tag: `Rating ${puzzle.rating}`,
+      preview: puzzlePreview(puzzle),
+      action: () => startPuzzle(puzzle),
+    })));
+  }
+
+  function renderEndgamesTab() {
+    const lensBtn = $('#toggle-lens-btn');
+    if (lensBtn) {
+      attr(lensBtn, 'aria-pressed', String(lensEnabled));
+      lensBtn.textContent = `Geometry Lens: ${lensEnabled ? 'On' : 'Off'}`;
+    }
+    const resBtn = $('#toggle-resistance-btn');
+    if (resBtn) {
+      const onRes = Boolean(resistanceSession?.active);
+      attr(resBtn, 'aria-pressed', String(onRes));
+      resBtn.textContent = `Resistance Mode: ${onRes ? 'On' : 'Off'}`;
+    }
+    const tiers = ['All', 'Foundations', 'Essential', 'Club', 'Curiosity'];
+    const tiersEl = $('#endgame-tiers');
+    tiersEl.replaceChildren(...tiers.map((tier, index) => {
+      const btn = el('button', 'tool motif-chip', tier);
+      attr(btn, 'aria-pressed', String(activeEndgameTier === tier));
+      on(btn, 'click', () => {
+        activeEndgameTier = tier;
+        renderEndgamesTab();
+        tiersEl.children[index].focus();
+      });
+      return btn;
+    }));
+    cachedDojo ??= engine.endgameDojo();
+    const listEl = $('#endgame-list');
+    const filtered = activeEndgameTier === 'All' ? cachedDojo : cachedDojo.filter(d => d.tier === activeEndgameTier);
+    listEl.replaceChildren(...filtered.map(item => learnCard({
+      title: item.title,
+      detail: item.concept,
+      tag: `${item.tier} · ${item.goal}`,
+      preview: positionPreview(item.fen),
+      action: () => startEndgameDrill(item, false),
+    })));
+  }
+
+  function renderStoriesTab() {
+    cachedStories ??= engine.storiesMeta();
+    const listEl = $('#stories-list');
+    listEl.replaceChildren();
+    const byJourney = new Map();
+    for (const s of cachedStories) {
+      if (!byJourney.has(s.journey)) byJourney.set(s.journey, []);
+      byJourney.get(s.journey).push(s);
+    }
+    for (const [journey, items] of byJourney) {
+      listEl.append(el('h3', 'learn-journey-title', journey));
+      for (const meta of items) {
+        listEl.append(learnCard({
+          title: `${meta.title} (${meta.year})`,
+          detail: `${meta.players} · ${meta.summary}`,
+          tag: meta.focusSide === 'white' ? 'Play White' : 'Play Black',
+          preview: storyPreview(meta),
+          action: () => startMasterStory(meta),
+        }));
+      }
+    }
+  }
+
+  function renderOpeningsTab() {
+    const planBtn = $('#toggle-plan-btn');
+    if (planBtn) {
+      attr(planBtn, 'aria-pressed', String(planOverlayEnabled));
+      planBtn.textContent = `Show Plan: ${planOverlayEnabled ? 'On' : 'Off'}`;
+    }
+    const devBtn = $('#toggle-deviations-btn');
+    if (devBtn) {
+      attr(devBtn, 'aria-pressed', String(punishDeviations));
+      devBtn.textContent = `Punish Club Deviations: ${punishDeviations ? 'On' : 'Off'}`;
+    }
+    cachedPlans ??= engine.openingPlans();
+    const listEl = $('#openings-list');
+    listEl.replaceChildren(...cachedPlans.map(plan => learnCard({
+      title: plan.family,
+      detail: plan.structure,
+      tag: plan.ecoPrefix,
+      preview: positionPreview(plan.tabiyaFen),
+      action: () => startTabiyaPlan(plan),
+    })));
+  }
+
+  function showDrills(tab = 'overview') {
+    pauseForDialog();
+    selectLearnTab(learnTabs.some(button => button.dataset.tab === tab) ? tab : 'overview');
     if (!drillsDialog.open) drillsDialog.showModal();
-    listEl.scrollTop = 0;
   }
 
   function exploreMoment(moment, idx = null) {
+    if (reviewingResult() || (!study.active && state.over)) return startPostgameRetry(moment);
     stopPreview(false);
     if (!seek(moment.ply, study.variation)) return;
     storyIndex = idx;
@@ -643,14 +1351,50 @@ function start(engine) {
     retryRefutationLine = null;
     tip = null;
     board.render(state, { ...preferences, flipped, animate: false, moved: false, tip });
-    const moveLabel = (study.moves ?? state.moves)[moment.ply] ?? '';
-    const moveNum = moveLabel ? moveLabel.split('.')[0] : String(Math.floor(moment.ply / 2) + 1);
+    const moveNum = moveNumber(study.moves ?? state.moves, moment.ply);
     showAdviceBox({
       title: hasStory ? `Moment ${idx + 1}/${moments.length} · Move ${moveNum}` : `Explore move ${moveNum}`,
       detail: moment.nudge || 'Try another move on the board.',
       reveal: true,
       hasPrev: hasStory && idx > 0,
       hasNext: hasStory && idx + 1 < moments.length,
+    });
+    board.focus();
+  }
+
+  function startPostgameRetry(moment) {
+    const moves = reviewMovesSnapshot ?? study.moves ?? state.moves;
+    retryMoment = null;
+    if (!seek(moment.ply, study.active)) return;
+    if (!isReviewMistake(moment, moves[moment.ply])) return revealMoment(moment, null);
+    board.clearMarks();
+    postgameRetry = { moment, fen: engine.fen(), number: moveNumber(moves, moment.ply) };
+    retryMoment = moment;
+    storyIndex = null;
+    flipped = state.turn === 'black';
+    render({ replaced: true });
+    showAdviceBox({
+      title: `Retry move ${postgameRetry.number}`,
+      detail: `${state.turn === 'white' ? 'White' : 'Black'} to move. Find a stronger move on the board.`,
+      reveal: true,
+      canSaveDrill: !drills.has(postgameRetry.fen),
+    });
+    board.focus();
+  }
+
+  function revealPostgameRetry() {
+    const { moment } = postgameRetry;
+    board.cancel();
+    retryMoment = null;
+    retryRefutationLine = null;
+    tip = { ...moment, nudgeOnly: false };
+    render();
+    showAdviceBox({
+      title: moment.title,
+      detail: moment.detail,
+      canPreview: moment.line?.length >= 2,
+      canSaveDrill: !drills.has(postgameRetry.fen),
+      tryAgain: true,
     });
     board.focus();
   }
@@ -677,7 +1421,7 @@ function start(engine) {
         : moment.kind === 'ResourcefulSave' ? moment.title : `Turning point · ${moment.title}`,
       detail: moment.detail,
       canPreview: Array.isArray(moment.line) && moment.line.length >= 2,
-      canSaveDrill: (moment.kind === 'TurningPoint' || moment.kind === 'MissedChance') && !drills.has(engine.fen()),
+      canSaveDrill: isReviewMistake(moment, (reviewMovesSnapshot ?? study.moves)[moment.ply]) && !drills.has(engine.fen()),
       hasPrev: hasStory && idx > 0,
       hasNext,
       nextPrimary: hasNext,
@@ -687,10 +1431,48 @@ function start(engine) {
   }
 
   function handleRetryOutcome(outcome, priorFen = null, activeMoment = null, attempt = null) {
+    if (postgameRetry) {
+      if (outcome.accepted) {
+        if (outcome.title === 'Found the idea') {
+          solvedBaseFen = priorFen;
+          solvedLine = activeMoment.line;
+        }
+        showAdviceBox({
+          title: outcome.title,
+          detail: [outcome.detail, outcome.title === 'Found the idea' && activeMoment.detail].filter(Boolean).join(' '),
+          canPreview: solvedLine?.length >= 2,
+          canSaveDrill: !drills.has(postgameRetry.fen),
+          donePrimary: true,
+          tryAgain: true,
+        });
+      } else {
+        retryRefutationLine = outcome.refutation ? [attempt, outcome.refutation] : null;
+        showAdviceBox({
+          title: outcome.title,
+          detail: outcome.detail,
+          reveal: true,
+          canPreview: Boolean(retryRefutationLine),
+          canSaveDrill: !drills.has(postgameRetry.fen),
+          tryAgain: true,
+        });
+        if (retryRefutationLine) {
+          previewLineBtn.textContent = 'Preview reply';
+          attr(previewLineBtn, 'aria-label', 'Preview opponent’s reply');
+        }
+      }
+      board.focus();
+      return;
+    }
+    if (!outcome.accepted && attempt && activeMoment) {
+      const egNote = engine.endgameNote(attempt, activeMoment);
+      if (egNote) outcome = { ...outcome, detail: egNote };
+    }
     if (drillSession) {
       const hasNextDrill = drillSession.index + 1 < drillSession.queue.length;
       const result = outcome.accepted ? 'solved' : 'missed';
-      if (recordDrillAttempt(drills, drillSession, activeMoment.id, result)) updateDrillsBadge();
+      const solveMs = Math.max(0, Date.now() - (drillSession.startedAt || Date.now()));
+      const grade = autoGradeDrill({ cleanSolve: outcome.accepted, solveMs });
+      if (recordDrillAttempt(drills, drillSession, activeMoment.id, result, { fsrs: true, grade })) updateDrillsBadge();
       if (outcome.accepted) {
         solvedBaseFen = priorFen;
         solvedLine = activeMoment?.line ?? null;
@@ -759,15 +1541,17 @@ function start(engine) {
   }
 
   function preview(settings) {
+    applyContrast(settings.highContrast);
     document.body.dataset.set = settings.set;
-    board.render(state, { ...settings, flipped, animate: false, moved: false, tip });
+    board.render(boardPosition(), { ...settings, flipped, animate: false, moved: false, tip });
     picker?.select(settings.set);
   }
 
   function renderSidebar(moves) {
     openings.hidden = study.active || state.human === 'black' || state.over || state.moves.length > 0 || engine.fen() !== initial;
-    moveHistory.hidden = !openings.hidden;
+    moveHistory.hidden = !openings.hidden || state.over || reviewingResult();
     $('#side-review').hidden = !moves.length || study.active || state.over;
+    if (moveHistory.hidden) return;
     const scoresheet = moveHistory.querySelector('ol');
     scoreMoves(scoresheet, moves, state.moves.length, action);
     const selected = scoresheet.querySelector('[aria-current]');
@@ -795,18 +1579,19 @@ function start(engine) {
     const moveText = moves[moment.ply] || `Move ${Math.floor(moment.ply / 2) + 1}`;
     const delta = (moment.winAfter ?? 50) - (moment.winBefore ?? 50);
     const swing = delta ? ` (${delta > 0 ? '+' : ''}${delta}%)` : '';
-    const label = `${moveText} · ${moment.title}${swing}`;
-    attr(pip, 'aria-label', `Key moment ${idx + 1} of ${reviewData?.moments?.length ?? 0}: ${label}`);
+    const label = reviewingResult() && isReviewMistake(moment, moves[moment.ply])
+      ? `${moveText} · Retry this move`
+      : `${moveText} · ${moment.title}${swing}`;
+    attr(pip, 'aria-label', `Key moment ${idx + 1}: ${label}`);
     pip.title = label;
-    on(pip, 'click', () => {
-      if (moment.kind === 'ResourcefulSave') revealMoment(moment, idx);
-      else exploreMoment(moment, idx);
-    });
+    on(pip, 'click', () => exploreMoment(moment, idx));
     return pip;
   }
 
   function renderFolio(moves) {
     if (!folio) return;
+    folio.hidden = (!study.active && state.over) || reviewingResult() || !!postgameRetry;
+    if (folio.hidden) return;
     const mode = state.level === 'Local' ? 'Two players' : `Rook · ${state.level}`;
     const style = state.level === 'Local' ? 'Local board' : (state.style || 'Balanced');
     const op = state.opening ? `${state.opening.eco} · ${state.opening.name}` : '';
@@ -854,7 +1639,7 @@ function start(engine) {
     $('#folio-var').hidden = $('#folio-main').hidden = !study.variation;
     $('#folio-empty').hidden = moves.length > 0;
     folioScoresheet.hidden = !moves.length;
-    scoreMoves(folioScoresheet, moves, state.moves.length, action);
+    scoreMoves(folioScoresheet, displayMoves(moves), state.moves.length, action);
     if (folioScoresheet.children.length) {
       const byPly = moments.length ? new Map(moments.map(m => [m.ply, m.kind])) : null;
       for (let i = 0; i < folioScoresheet.children.length; i++) {
@@ -869,9 +1654,16 @@ function start(engine) {
   }
 
   function renderTimeline(moves) {
-    review.hidden = !study.active || Boolean(drillSession);
+    review.hidden = !study.active || Boolean(drillSession || postgameRetry);
     if (review.hidden) return;
     const ply = state.moves.length;
+    const result = reviewingResult();
+    review.classList.toggle('result-review', result);
+    const returnLabel = result ? 'Return to result' : 'Return to game';
+    reviewReturn.textContent = returnLabel;
+    attr(reviewReturn, 'aria-label', returnLabel);
+    inspectBtn.hidden = study.practice || Boolean(masterSession || streakSession);
+    whyNotBtn.hidden = inspectBtn.hidden || !study.variation || ply <= study.fork;
     const end = moves.length;
     const openingText = state.opening ? `${state.opening.eco} · ${state.opening.name}` : '';
     const arcText = !study.variation && !study.practice && reviewData?.finished && reviewData.arc ? reviewData.arc : '';
@@ -880,8 +1672,60 @@ function start(engine) {
     reviewArc.textContent = arcText;
     reviewArc.hidden = !arcText;
     openingBanner.hidden = !openingText && !arcText;
+    if (reviewCheckup) {
+      const showCheckup = !result && !study.variation && !study.practice && !drillSession && !streakSession && !masterSession && !endgameSession && end >= 4;
+      if (showCheckup) {
+        const chk = engine.openingCheckup();
+        if (chk && (chk.observations?.length || chk.exitNote)) {
+          reviewCheckup.replaceChildren();
+          reviewCheckup.append(el('strong', '', `Opening checkup · ${chk.openingName}${chk.eco ? ` (${chk.eco})` : ''}`));
+          if (chk.exitNote) reviewCheckup.append(el('div', '', chk.exitNote));
+          if (chk.observations?.length) {
+            const ul = el('ul');
+            for (const obs of chk.observations) ul.append(el('li', '', obs));
+            reviewCheckup.append(ul);
+          }
+          if (chk.planNote) reviewCheckup.append(el('div', '', chk.planNote));
+          reviewCheckup.hidden = false;
+        } else {
+          reviewCheckup.hidden = true;
+        }
+      } else {
+        reviewCheckup.hidden = true;
+      }
+    }
+    if (studyDetours) {
+      studyDetours.replaceChildren();
+      if (activePgnStudy && !study.variation && !study.practice && !drillSession && !streakSession) {
+        const nid = ply > 0 ? activePgnStudy.mainLine?.[ply - 1] : null;
+        const node = nid != null ? activePgnStudy.nodes?.[nid] : null;
+        const comment = ply === 0 ? activePgnStudy.rootAnnotation?.comment : node?.comment;
+        if (comment) studyDetours.append(el('span', '', comment));
+        const vars = node?.variations ?? [];
+        for (let vi = 0; vi < vars.length; vi++) {
+          const vLine = vars[vi];
+          const firstNode = vLine?.length ? activePgnStudy.nodes?.[vLine[0]] : null;
+          if (!firstNode) continue;
+          const pill = el('button', 'tool detour-pill', `Detour: ${firstNode.san}`);
+          on(pill, 'click', () => {
+            if (ply > 0 && seek(ply - 1, false)) {
+              for (const vid of vLine) {
+                const vn = activePgnStudy.nodes?.[vid];
+                if (!vn || !engine.move(vn.from, vn.to, vn.promotion || '')) break;
+              }
+              study.advance();
+              render({ replaced: true });
+            }
+          });
+          studyDetours.append(pill);
+        }
+        studyDetours.hidden = !studyDetours.childElementCount;
+      } else {
+        studyDetours.hidden = true;
+      }
+    }
     $('#line-name').textContent = study.practice ? 'Practice' : study.variation ? 'Variation' : 'Review';
-    $('#progress').textContent = `${ply} / ${end}`;
+    $('#progress').textContent = `${ply} / ${end} plies`;
     for (const button of review.querySelectorAll('[data-action="first"], [data-action="previous"]')) button.disabled = !ply;
     for (const button of review.querySelectorAll('[data-action="last"], [data-action="next"]')) button.disabled = ply === end;
     review.querySelector('[data-action="main"]').hidden = !study.variation;
@@ -893,6 +1737,10 @@ function start(engine) {
     scrub.style.setProperty('--played', `${end ? 100 * ply / end : 0}%`);
 
     const winPct = !study.variation && !study.practice ? reviewData?.winPct : null;
+    reviewEvaluation.textContent = Number.isFinite(winPct?.[ply])
+      ? `White’s chances · ${winPct[ply]}%`
+      : winPct && !reviewData.finished ? 'Analyzing position…' : '';
+    reviewEvaluation.hidden = !reviewEvaluation.textContent;
     if (end > 0 && winPct?.length >= 2) {
       const { line, area } = winSeriesPoints(winPct, end, 22, 1);
       attr(sparkLine, 'points', line);
@@ -910,10 +1758,13 @@ function start(engine) {
       scanProgress.style.setProperty('--scanned', `${Math.min(100, (100 * reviewData.done) / reviewData.total)}%`);
     }
 
-    const moments = !study.variation && !study.practice && end > 0 ? (reviewData?.moments ?? []) : [];
-    reviewMomentsBtn.hidden = !reviewData?.finished || !moments.length || study.variation || study.practice;
+    const available = !study.variation && !study.practice && end > 0 ? storyMoments() : [];
+    const moments = result ? postgameMoments(available, moves, reviewFocusSide) : available;
+    reviewMomentsBtn.hidden = !moments.length;
     if (!reviewMomentsBtn.hidden) {
-      reviewMomentsBtn.textContent = moments.length === 1 ? '1 moment' : `${moments.length} moments`;
+      const pick = result && selectPostgameMoment(moments, moves, reviewFocusSide);
+      reviewMomentsBtn.textContent = pick ? momentAction(pick)
+        : moments.length === 1 ? '1 moment' : `${moments.length} moments`;
     }
     const momentsKey = moments.map(m => `${m.ply}:${m.kind}`).join('|');
     if (momentsKey !== renderedMomentsKey) {
@@ -925,59 +1776,65 @@ function start(engine) {
       pip.dataset.solved = String(storySolved.has(Number(pip.dataset.index)));
     }
 
-    scoreMoves(ribbon, moves, ply, action);
+    scoreMoves(ribbon, displayMoves(moves), ply, action);
     ribbon.querySelector('.fork')?.classList.remove('fork');
     if (study.variation) ribbon.children[study.fork]?.classList.add('fork');
     const current = ribbon.querySelector('[aria-current]');
     ribbon.scrollLeft = current ? current.offsetLeft + (current.offsetWidth - ribbon.clientWidth) / 2 : 0;
   }
 
+  function momentAction(pick) {
+    return `${pick.save ? 'See save on move' : 'Retry move'} ${pick.number}`;
+  }
+
   function renderResult() {
     const count = Math.ceil(state.moves.length / 2);
     const length = `${count} ${count === 1 ? 'move' : 'moves'}`;
     const openingTag = state.opening ? `${state.opening.eco} · ${state.opening.name}` : '';
-    const detail = finish.querySelector('#insight');
-    detail.textContent = [count && length, harvestedNotice || openingTag].filter(Boolean).join('  ·  ');
-    detail.hidden = !detail.textContent;
-    const arcText = reviewData?.finished && reviewData.arc ? reviewData.arc : '';
-    gameArc.textContent = arcText;
-    gameArc.hidden = !arcText;
-    const explore = finish.querySelector('[data-action="turning"]');
-    const moments = storyMoments();
-    if (moments.length >= 2) {
-      explore.hidden = false;
-      explore.textContent = `Explore ${moments.length} moments`;
-      attr(explore, 'aria-label', `Explore ${moments.length} key moments from this game`);
-    } else if (insight) {
-      explore.hidden = false;
-      const number = state.moves[insight.ply].split('.')[0];
-      explore.textContent = `Explore ${number}`;
-      attr(explore, 'aria-label', `Explore move ${number}: ${insight.title}`);
-    } else if (moments.length === 1) {
-      explore.hidden = false;
-      const m = moments[0];
-      const number = (state.moves[m.ply] ?? '').split('.')[0] || String(Math.floor(m.ply / 2) + 1);
-      explore.textContent = `Explore ${number}`;
-      attr(explore, 'aria-label', `Explore move ${number}: ${m.title}`);
-    } else {
-      explore.hidden = true;
-    }
+    if (resultHeading.textContent !== state.status) resultHeading.textContent = state.status;
+    finishDetail.textContent = [length, openingTag, harvestedNotice].filter(Boolean).join(' · ');
+    resultMoment = selectPostgameMoment(storyMoments(), state.moves, reviewFocusSide);
+    const note = count && (resultMoment
+      ? resultMoment.save
+        ? `${resultMoment.entry} held the position under pressure.`
+        : `Turning point · ${resultMoment.entry}`
+      : reviewData && !reviewData.finished
+        ? 'Finding a moment worth revisiting…'
+        : 'No clear turning point found in this game.');
+    if (gameArc.textContent !== (note || '')) gameArc.textContent = note || '';
+    gameArc.hidden = !note;
+    finishRetry.hidden = !resultMoment;
+    finishReview.hidden = !count;
+    finishRetry.classList.toggle('primary', !!resultMoment && !resultMoment.save);
+    if (resultMoment) finishRetry.textContent = momentAction(resultMoment);
+    finishReview.classList.toggle('primary', !!count && (!resultMoment || resultMoment.save));
+    finishRematch.classList.toggle('primary', !count);
   }
 
   function clearAdviceState() {
+    if (inspectMode) {
+      inspectMode = false;
+      activePieceRole = null;
+      board.setTapHandler(null);
+      attr(inspectBtn, 'aria-pressed', 'false');
+    }
     cancelHint();
     stopPreview(false);
     advice.hidden = true;
     advice.classList.remove('blunder', 'threat');
     for (const n of [showIdea, showThreatBtn, showMoveBtn, playHintBtn, saveDrillBtn,
-        previewLineBtn, practiceDrillBtn, prevMomentBtn, nextMomentBtn, nextDrillBtn, takeBackBtn, playAnywayBtn]) {
-      n.hidden = true;
+        previewLineBtn, practiceDrillBtn, mirrorDrillBtn, prevMomentBtn, nextMomentBtn, nextDrillBtn, takeBackBtn, playAnywayBtn]) {
+      if (n) n.hidden = true;
     }
     adviceDismiss.hidden = false;
     retryRefutationLine = pendingBlunder = tip = null;
     threatActive = false;
     threatKeyDown = 0;
     positionBlunderPill();
+  }
+
+  function boardPosition() {
+    return postgameRetry && !retryMoment ? { ...state, legal: [] } : state;
   }
 
   function render({ dragged = false, replaced = false, fresh = false } = {}) {
@@ -988,6 +1845,10 @@ function start(engine) {
       history.reset();
       study.reset();
       resetReview();
+      clearTrainingSessions();
+      lensEnabled = false;
+      planOverlayEnabled = false;
+      activePgnStudy = null;
       retryMoment = null;
       pendingPromotion = null;
       pendingBlunder = null;
@@ -999,15 +1860,15 @@ function start(engine) {
     const animate = moved && !dragged && preferences.animate && !reduced.matches;
     const changed = !previous || replaced || fresh || changedSeat || state.moves.length !== previous.moves.length ||
       state.over !== previous.over || state.level !== previous.level || state.style !== previous.style || state.offered !== previous.offered;
-    if (changed || (threatActive && state.panel !== 'Closed')) {
+    if (changed || ((threatActive || inspectMode || hintFrame != null) && state.panel !== 'Closed')) {
       clearAdviceState();
       adviceBeforeThreat = null;
     }
+    if (state.panel !== 'Closed') stopPreview(false);
     if (changed) {
       if (study.active && !replaced) study.advance();
-      if (!study.active && moved) resetReview();
+      if (!study.active && (moved || previous?.over && !state.over)) resetReview();
       if (!study.active && !replaced && (state.moves.length || state.over || history.current)) history.save(state);
-      if (!study.active) insight = state.over ? engine.advice(true) : null;
       if (!study.active && !state.over) guardPromptVisible = false;
       if (!study.active && !replaced && previous && !previous.over && state.over) {
         harvestPending = state.level !== 'Local' && state.moves.length >= 4;
@@ -1028,25 +1889,35 @@ function start(engine) {
     }
     if (!study.active && state.over && state.moves.length) ensureReviewStarted();
     const moves = study.moves ?? state.moves;
-    if (state.panel === 'More') {
-      // The portable v1 format replays from the standard opening only.
-      const canSave = !!engine.save() && !engine.pgn().includes('[SetUp "1"]');
-      strip.renderGameSave({ canSave, message: history.message });
-    }
+    if (state.panel === 'More') strip.renderGameSave({ canSave: canSaveGame(), message: history.message });
     document.body.dataset.set = preferences.set;
-    board.render(state, { ...preferences, flipped, animate, moved, tip, study: study.active });
+    applyContrast(preferences.highContrast);
+    board.render(boardPosition(), { ...preferences, flipped, animate, moved, tip, study: study.active, ...currentOverlays() });
     strip.render(state, {
-      ...preferences, flipped, moves, study: study.active, practice: study.practice, replaced,
-      drillsDue: drills.counts().due,
+      ...preferences, flipped, moves: displayMoves(moves), study: study.active, practice: study.practice, replaced,
+      postgame: state.over && !study.active, retry: !!postgameRetry, resultStudy: reviewingResult(),
     });
     picker?.select(preferences.set);
-    if (openings && changed) renderSidebar(moves);
+    if (openings && (changed || moveHistory.dataset.notation !== preferences.notation)) {
+      moveHistory.dataset.notation = preferences.notation;
+      renderSidebar(displayMoves(moves));
+    }
     renderFolio(moves);
-    restart.hidden = state.over || study.active;
+    restart.hidden = study.active || state.over;
+    playNav.title = study.originalOver ? 'Return to result' : study.active ? 'Return to game' : 'Focus the board';
+    attr(playNav, 'aria-description', playNav.title);
+    const section = inLesson() ? drillsBtn : playNav;
+    for (const entry of [playNav, drillsBtn]) {
+      if (entry === section) attr(entry, 'aria-current', 'page');
+      else entry.removeAttribute('aria-current');
+    }
+    const showingResult = finish.hidden && state.over && !study.active;
     finish.hidden = !state.over || study.active;
     if (!finish.hidden) renderResult();
     guardPrompt.hidden = !guardPromptVisible || !state.over || study.active;
     renderTimeline(moves);
+    if (showingResult) finish.scrollIntoView({ block: 'nearest' });
+    else if (fresh && previous?.over) boardEl.scrollIntoView({ block: 'nearest' });
     if (replaced || !previous || state.status !== previous.status || previous.moves.length !== state.moves.length ||
         state.offered !== previous.offered) {
       const status = state.offered ? `Draw offered. ${state.status}` : state.status;
@@ -1093,25 +1964,139 @@ function start(engine) {
     frame = requestAnimationFrame(think);
   }
 
+  function handleRetryingMove(attempt, gesture) {
+    const activeMoment = retryMoment;
+    const priorFen = engine.fen();
+    const promo = attempt.promotion || '';
+    if (masterSession && activeMoment.isMaster) {
+      const res = engine.gradeMaster(attempt, activeMoment);
+      if (!res) return;
+      const accepted = res.grade === 'Exact' || res.grade === 'EquallyStrong';
+      if (!accepted) {
+        retryRefutationLine = res.refutation ? [attempt, res.refutation] : null;
+        showAdviceBox({
+          title: res.title,
+          detail: res.detail,
+          reveal: true,
+          canPreview: Boolean(retryRefutationLine),
+          canPracticeDrill: !state.over,
+          hasPrev: masterSession.keyIdx > 0,
+          hasNext: masterSession.keyIdx + 1 < (masterSession.study.keyPlies?.length ?? 0),
+        });
+        return;
+      }
+      if (!engine.move(attempt.from, attempt.to, promo)) return;
+      masterSession.solved = true;
+      masterSession.revealed = true;
+      retryMoment = null;
+      render(gesture);
+      const keys = masterSession.study.keyPlies ?? [];
+      const hasNext = masterSession.keyIdx + 1 < keys.length;
+      showAdviceBox({
+        title: `${res.title} (${res.masterSan})`,
+        detail: masterSession.currentNode?.comment || res.detail,
+        canPracticeDrill: !state.over,
+        hasPrev: masterSession.keyIdx > 0,
+        hasNext,
+        nextPrimary: hasNext,
+        donePrimary: !hasNext,
+      });
+      return;
+    }
+    if (streakSession && activeMoment.isPuzzle) {
+      const expected = streakSession.puzzle.line[streakSession.stepIndex];
+      const exact = expected && attempt.from === expected.from && attempt.to === expected.to &&
+        (expected.promotion || null) === (attempt.promotion || null);
+      const outcome = exact ? { accepted: true, title: 'Correct!', detail: streakSession.puzzle.detail }
+        : engine.checkRetry(attempt, expected);
+      if (!outcome || !outcome.accepted) {
+        streakSession.failed = true;
+        if (streakSession.isStreak && streakSession.solved > streakBest) {
+          streakBest = streakSession.solved;
+          storeSet('rook.streakBest', String(streakBest));
+        }
+        retryRefutationLine = outcome?.refutation ? [attempt, outcome.refutation] : null;
+        showAdviceBox({
+          title: outcome?.title || 'Not quite',
+          detail: streakSession.isStreak
+            ? `${outcome?.detail || 'Try again.'} Streak paused at ${streakSession.solved}.`
+            : (outcome?.detail || 'Try another move.'),
+          reveal: true,
+          canPreview: Boolean(retryRefutationLine),
+        });
+        return;
+      }
+      if (!engine.move(attempt.from, attempt.to, promo)) return;
+      streakSession.stepIndex++;
+      // An equally strong alternative can lead to a different continuation.
+      const nextOpp = exact && streakSession.puzzle.line[streakSession.stepIndex];
+      if (nextOpp) {
+        engine.move(nextOpp.from, nextOpp.to, nextOpp.promotion || '');
+        streakSession.stepIndex++;
+        const nextHero = streakSession.puzzle.line[streakSession.stepIndex];
+        if (nextHero) {
+          retryMoment = {
+            ...activeMoment, ...nextHero, fen: engine.fen(),
+            line: streakSession.puzzle.line.slice(streakSession.stepIndex),
+          };
+          render(gesture);
+          showAdviceBox({
+            title: 'Keep going!',
+            detail: 'Find the follow-up move.',
+            reveal: true,
+          });
+          return;
+        }
+      }
+      streakSession.completed = true;
+      if (streakSession.isStreak && !streakSession.failed) {
+        streakSession.solved++;
+        if (streakSession.solved > streakBest) {
+          streakBest = streakSession.solved;
+          storeSet('rook.streakBest', String(streakBest));
+        }
+      }
+      retryMoment = null;
+      render(gesture);
+      showAdviceBox({
+        title: streakSession.isStreak
+          ? `Solved · Streak ${streakSession.solved} (Best ${streakBest})`
+          : `Solved · ${streakSession.puzzle.motif}`,
+        detail: streakSession.puzzle.detail,
+        hasNextDrill: streakSession.isStreak,
+        donePrimary: !streakSession.isStreak,
+      });
+      return;
+    }
+    const outcome = engine.checkRetry(attempt, activeMoment);
+    // Keep the same side to move so the player can immediately try again.
+    if (postgameRetry && (!outcome || !outcome.accepted)) {
+      render();
+      return handleRetryOutcome(outcome ?? {
+        accepted: false, title: 'Move unavailable', detail: 'Try another legal move.',
+      }, null, activeMoment, attempt);
+    }
+    if (outcome && !outcome.accepted) return handleRetryOutcome(outcome, null, activeMoment, attempt);
+    if (!engine.move(attempt.from, attempt.to, promo)) return;
+    if (postgameRetry) retryMoment = null;
+    render(gesture);
+    if (outcome) handleRetryOutcome(outcome, priorFen, activeMoment, attempt);
+  }
+
   function play(from, to, gesture) {
+    if (postgameRetry && !retryMoment) return;
     dismissThreat();
     stopPreview(false);
     const retrying = retryMoment && study.active && !study.practice &&
-      (drillSession ? !drillSession.completed : state.moves.length === retryMoment.ply);
+      (drillSession ? !drillSession.completed
+        : streakSession ? !streakSession.completed
+        : masterSession ? !masterSession.solved
+        : state.moves.length === retryMoment.ply);
     const promotes = state.cells[from]?.toUpperCase() === 'P' &&
       (Math.floor(to / 8) === 0 || Math.floor(to / 8) === 7) &&
       state.legal.some(([a, b]) => a === from && b === to);
     if (retrying && !promotes) {
-      const activeMoment = retryMoment;
-      const priorFen = engine.fen();
-      const attempt = { from, to, promotion: null };
-      const outcome = engine.checkRetry(attempt, activeMoment);
-      // Keep the same side to move so the player can immediately try again.
-      if (outcome && !outcome.accepted) return handleRetryOutcome(outcome, null, activeMoment, attempt);
-      if (!engine.move(from, to)) return;
-      render(gesture);
-      if (outcome) handleRetryOutcome(outcome, priorFen, activeMoment, attempt);
-      return;
+      return handleRetryingMove({ from, to, promotion: null }, gesture);
     }
     if (!retrying && !promotes && preferences.blunderGuard && !study.active && !state.over && !state.bot) {
       const warn = engine.checkBlunder(from, to);
@@ -1143,15 +2128,18 @@ function start(engine) {
     if (!engine.move(from, to)) return;
     if (promotes && engine.state().panel === 'Promotion') {
       pendingPromotion = { from, to, gesture };
+      render(gesture);
+      return;
     }
     render(gesture);
+    stepResistance();
   }
 
   function replaceGame(imported) {
     board.cancel();
     study.reset();
     resetReview();
-    drillSession = null;
+    clearTrainingSessions();
     retryMoment = null;
     pendingPromotion = null;
     guardPromptVisible = false;
@@ -1166,7 +2154,8 @@ function start(engine) {
     board.focus();
   }
 
-  function showGameDialog() {
+  function showGameDialog(source) {
+    source?.focus({ preventScroll: true });
     pauseForDialog();
     fileRequest++;
     gameFile.value = gameText.value = '';
@@ -1196,7 +2185,7 @@ function start(engine) {
     const libDrills = $('#library-drills');
     const { total, due } = drills.counts();
     libDrills.hidden = total === 0;
-    libDrills.textContent = due > 0 ? `Mistake notebook (${due} due)` : 'Mistake notebook';
+    libDrills.textContent = due > 0 ? `Learn: Your mistakes (${due} due)` : 'Learn: Your mistakes';
     library.showModal();
     records.scrollTop = 0;
   }
@@ -1219,6 +2208,11 @@ function start(engine) {
     return item;
   }
 
+  function canSaveGame() {
+    // The portable v1 format replays from the standard opening only.
+    return !!engine.save() && !engine.pgn().includes('[SetUp "1"]');
+  }
+
   function downloadGame(pgn) {
     const data = pgn ? engine.pgn() : engine.save();
     if (!data) return;
@@ -1234,7 +2228,8 @@ function start(engine) {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  async function copyFen() {
+  async function copyFen(source) {
+    source?.focus({ preventScroll: true });
     pauseForDialog();
     const text = copyDialog.querySelector('textarea');
     const note = copyDialog.querySelector('p');
@@ -1250,7 +2245,7 @@ function start(engine) {
     }
   }
 
-  on($('#copy-fen'), 'click', copyFen);
+  on($('#copy-fen'), 'click', event => copyFen(event.currentTarget));
   on(gameFile, 'change', () => { if (gameFile.files.length) gameText.value = ''; });
   on(gameText, 'input', () => { if (gameText.value) gameFile.value = ''; });
   on(loadGame, 'click', async () => {
@@ -1277,7 +2272,14 @@ function start(engine) {
     if (request !== fileRequest || !gameDialog.open) return;
     gameFile.disabled = gameText.disabled = loadGame.disabled = false;
     const loaded = data && (binary ? engine.restore(data) : engine.importGame(data));
-    if (loaded) return replaceGame(true);
+    if (loaded) {
+      activePgnStudy = null;
+      if (!binary && typeof data === 'string') {
+        const parsed = engine.parseStudy(data);
+        if (parsed?.length) activePgnStudy = parsed[0];
+      }
+      return replaceGame(true);
+    }
     gameFileError.textContent = data === null ? 'This file couldn’t be read. Choose it again or try another file.'
       : 'Couldn’t open this game. Check the file, PGN moves or FEN position.';
     (file ? gameFile : gameText).focus();
@@ -1294,6 +2296,9 @@ function start(engine) {
       announcement.textContent = 'This position is unavailable.';
       return;
     }
+    if (main) {
+      clearTrainingSessions();
+    }
     if (retryMoment && (ply !== retryMoment.ply || main)) {
       retryMoment = null;
       storyIndex = null;
@@ -1306,8 +2311,7 @@ function start(engine) {
     if (retryMoment && state.moves.length === retryMoment.ply) {
       const moments = storyMoments();
       const hasStory = storyIndex !== null && moments.length > 1;
-      const moveLabel = (study.moves ?? state.moves)[retryMoment.ply] ?? '';
-      const moveNum = moveLabel ? moveLabel.split('.')[0] : String(Math.floor(retryMoment.ply / 2) + 1);
+      const moveNum = moveNumber(study.moves ?? state.moves, retryMoment.ply);
       showAdviceBox({
         title: hasStory ? `Moment ${storyIndex + 1}/${moments.length} · Move ${moveNum}` : `Explore move ${moveNum}`,
         detail: retryMoment.nudge || 'Try another move on the board.',
@@ -1338,7 +2342,7 @@ function start(engine) {
   }
 
   function showThreat() {
-    if (state.bot || state.over) return;
+    if (state.bot || state.over || postgameRetry) return;
     if (threatActive) return action('dismiss');
     if (state.panel !== 'Closed') {
       engine.command('Cancel');
@@ -1380,25 +2384,39 @@ function start(engine) {
 
   function pauseForDialog() {
     dismissThreat();
+    stopPreview();
+    if (hintFrame != null) clearAdviceState();
+    if (document.activeElement === document.body) board.focus();
     suspendReply();
     cancelReview();
   }
 
   function suggest(turning) {
+    if (postgameRetry || (turning && inLesson())) return;
     dismissThreat();
     cancelHint();
     stopPreview(false);
     if (!turning && (state.bot || state.over)) return;
     if (state.panel !== 'Closed') engine.command('Cancel');
     if (turning) {
+      if (!study.active && state.over) {
+        if (resultMoment) startPostgameRetry(resultMoment.moment);
+        else if (state.moves.length) action('review');
+        else render();
+        return;
+      }
+      if (reviewingResult()) {
+        const moment = selectPostgameMoment(storyMoments(), reviewMovesSnapshot, reviewFocusSide);
+        if (moment) startPostgameRetry(moment.moment);
+        return;
+      }
       const moments = storyMoments();
       if (moments.length) {
         let pick = moments.findIndex((m, i) => !storySolved.has(i) && (m.kind === 'TurningPoint' || m.kind === 'MissedChance'));
         if (pick < 0) pick = 0;
         return exploreMoment(moments[pick], pick);
       }
-      let result = !study.active && state.over ? insight : null;
-      result ??= engine.advice(true);
+      const result = engine.advice(true);
       if (result) return exploreMoment(result, null);
       retryMoment = null;
       retryRefutationLine = null;
@@ -1414,7 +2432,10 @@ function start(engine) {
       return;
     }
     // Pressing Hint a second time while a Stage-1 nudge is showing reveals the arrow.
-    if (tip && tip.nudgeOnly && !advice.hidden) return revealHint();
+    if (tip && tip.nudgeOnly && !advice.hidden) {
+      if (state.panel !== 'Closed') render();
+      return revealHint();
+    }
     retryMoment = null;
     retryRefutationLine = null;
     storyIndex = null;
@@ -1466,6 +2487,7 @@ function start(engine) {
   }
 
   function action(name, arg) {
+    if (postgameRetry && ['undo', 'review', 'seek', 'first', 'last', 'previous', 'next', 'main', 'practice'].includes(name)) return;
     switch (name) {
       case 'new':
         board.cancel();
@@ -1473,6 +2495,7 @@ function start(engine) {
         board.focus();
         return;
       case 'command':
+        if (state.panel === 'Promotion' && arg === 'Cancel') pendingPromotion = null;
         engine.command(arg);
         if (arg === 'New' && engine.state().panel === 'Closed') return render({ fresh: true });
         break;
@@ -1481,19 +2504,21 @@ function start(engine) {
         const savedPromo = pendingPromotion;
         const retryPromo = state.panel === 'Promotion' && savedPromo &&
           retryMoment && study.active && !study.practice &&
-          (drillSession ? !drillSession.completed : state.moves.length === retryMoment.ply);
+          (drillSession ? !drillSession.completed
+            : streakSession ? !streakSession.completed
+            : masterSession ? !masterSession.solved
+            : state.moves.length === retryMoment.ply);
         const promoLetters = ['Q', 'R', 'B', 'N'];
         const promoLetter = promoLetters[arg] ?? 'Q';
-        const priorFen = retryPromo ? engine.fen() : null;
-        const activeMoment = retryMoment;
-        const outcome = retryPromo
-          ? engine.checkRetry(
-              { from: savedPromo.from, to: savedPromo.to, promotion: promoLetter },
-              retryMoment,
-            )
-          : null;
         pendingPromotion = null;
-        if (state.panel === 'Promotion' && savedPromo && !retryPromo && preferences.blunderGuard && !study.active && !state.over) {
+        if (retryPromo) {
+          engine.command('Cancel');
+          return handleRetryingMove(
+            { from: savedPromo.from, to: savedPromo.to, promotion: promoLetter },
+            savedPromo.gesture,
+          );
+        }
+        if (state.panel === 'Promotion' && savedPromo && preferences.blunderGuard && !study.active && !state.over) {
           engine.command('Cancel');
           const warn = engine.checkBlunder(savedPromo.from, savedPromo.to, promoLetter);
           if (warn) {
@@ -1522,11 +2547,10 @@ function start(engine) {
           }
           engine.move(savedPromo.from, savedPromo.to, promoLetter);
           render(savedPromo.gesture);
+          stepResistance();
           return;
         }
-        const retryAttempt = savedPromo ? { from: savedPromo.from, to: savedPromo.to, promotion: promoLetter } : null;
-        if (outcome && !outcome.accepted) engine.command('Cancel');
-        else engine.choose(arg);
+        engine.choose(arg);
         const after = engine.state();
         if (after.panel === 'Closed' && (choice === 'New game' || choice === 'Random side…' ||
           (state.panel === 'ConfirmMode' && arg === 1) ||
@@ -1534,7 +2558,7 @@ function start(engine) {
           return render({ fresh: true });
         }
         render();
-        if (outcome) handleRetryOutcome(outcome, priorFen, activeMoment, retryAttempt);
+        if (savedPromo) stepResistance();
         return;
       }
       case 'play-anyway': {
@@ -1560,26 +2584,45 @@ function start(engine) {
         break;
       case 'save-game': return downloadGame(false);
       case 'pgn': return downloadGame(true);
-      case 'fen': return copyFen();
-      case 'open-game': return showGameDialog();
-      case 'history': return showHistory();
-      case 'drills': return showDrills();
+      case 'fen': return copyFen(arg);
+      case 'open-game': return showGameDialog(arg);
       case 'save-drill': {
-        const active = retryMoment || tip;
+        const active = postgameRetry?.moment || retryMoment || tip;
         if (active && reviewRecord) {
           if (drills.bookmark(reviewRecord, reviewMovesSnapshot ?? study.moves ?? state.moves, active)) {
             updateDrillsBadge();
             saveDrillBtn.hidden = true;
             announcement.textContent = 'Saved to mistake notebook.';
+            if (postgameRetry) (showIdea.hidden ? adviceReturn : showIdea).focus();
           }
         }
         return;
       }
       case 'next-drill': {
+        if (streakSession?.isStreak) {
+          startAccuracyStreak(true);
+          return;
+        }
         if (!drillSession) return;
+        if (woodpecker) {
+          const solveSec = Math.max(1, Math.round((Date.now() - (drillSession.startedAt || Date.now())) / 1000));
+          const wrapped = woodpecker.advance(solveSec, !drillSession.hadMiss);
+          drillSession.startedAt = Date.now();
+          if (wrapped) {
+            drillSession.index = 0;
+            announcement.textContent = `Woodpecker cycle ${woodpecker.cycle} started (target ${woodpecker.targetSec()}s).`;
+            if (!loadActiveDrill()) return action('return');
+            return;
+          }
+        }
         drillSession.index++;
         if (drillSession.index >= drillSession.queue.length) return action('return');
         if (!loadActiveDrill()) return action('return');
+        return;
+      }
+      case 'mirror-drill': {
+        if (!endgameSession) return;
+        startEndgameDrill(endgameSession.item, !endgameSession.mirrored);
         return;
       }
       case 'hint': return suggest(false);
@@ -1598,21 +2641,71 @@ function start(engine) {
       }
       case 'preview-line': return togglePreviewLine();
       case 'prev-moment': {
+        if (masterSession) {
+          if (masterSession.keyIdx > 0) loadMasterKeyMoment(masterSession.keyIdx - 1);
+          return;
+        }
         const moments = storyMoments();
         if (storyIndex === null || storyIndex <= 0 || !moments.length) return;
         return exploreMoment(moments[storyIndex - 1], storyIndex - 1);
       }
       case 'next-moment': {
+        if (masterSession) {
+          const keys = masterSession.study.keyPlies ?? [];
+          if (masterSession.keyIdx + 1 < keys.length) loadMasterKeyMoment(masterSession.keyIdx + 1);
+          return;
+        }
         const moments = storyMoments();
         if (storyIndex === null || storyIndex + 1 >= moments.length) return;
         return exploreMoment(moments[storyIndex + 1], storyIndex + 1);
       }
       case 'turning': return suggest(true);
       case 'reveal':
+        if (postgameRetry && retryMoment) return revealPostgameRetry();
+        if (masterSession && retryMoment) {
+          stopPreview(false);
+          masterSession.revealed = true;
+          const active = retryMoment;
+          retryMoment = null;
+          tip = { from: active.from, to: active.to, promotion: active.promotion || '', focal: [], nudgeOnly: false };
+          board.render(state, { ...preferences, flipped, animate: false, moved: false, tip, ...currentOverlays() });
+          const keys = masterSession.study.keyPlies ?? [];
+          const hasNext = masterSession.keyIdx + 1 < keys.length;
+          showAdviceBox({
+            title: `${masterSession.meta.title} · ${masterSession.currentNode?.san || 'Master move'}`,
+            detail: masterSession.currentNode?.comment || active.detail,
+            canPracticeDrill: !state.over,
+            hasPrev: masterSession.keyIdx > 0,
+            hasNext,
+            nextPrimary: hasNext,
+            donePrimary: !hasNext,
+          });
+          board.focus();
+          return;
+        }
+        if (streakSession && retryMoment) {
+          stopPreview(false);
+          streakSession.completed = true;
+          streakSession.failed = true;
+          const active = retryMoment;
+          retryMoment = null;
+          retryRefutationLine = null;
+          tip = { ...active, nudgeOnly: false };
+          board.render(state, { ...preferences, flipped, animate: false, moved: false, tip, ...currentOverlays() });
+          showAdviceBox({
+            title: `${streakSession.puzzle.motif} · Answer`,
+            detail: streakSession.puzzle.detail,
+            canPreview: Array.isArray(active.line) && active.line.length >= 2,
+            hasNextDrill: streakSession.isStreak,
+            donePrimary: !streakSession.isStreak,
+          });
+          board.focus();
+          return;
+        }
         if (drillSession && retryMoment) {
           stopPreview(false);
           const active = retryMoment;
-          if (recordDrillAttempt(drills, drillSession, active.id, 'revealed')) updateDrillsBadge();
+          if (recordDrillAttempt(drills, drillSession, active.id, 'revealed', { fsrs: true, grade: 'again' })) updateDrillsBadge();
           retryMoment = null;
           retryRefutationLine = null;
           tip = { ...active, nudgeOnly: false };
@@ -1633,11 +2726,15 @@ function start(engine) {
         return;
       case 'dismiss':
         if (dismissThreat()) { board.focus(); return; }
-        if (drillSession) return action('return');
+        if (postgameRetry) return action('return');
+        if (inLesson()) return action('return');
         clearAdviceState();
         retryMoment = storyIndex = solvedBaseFen = solvedLine = null;
         render();
         board.focus();
+        return;
+      case 'retry-again':
+        if (postgameRetry) return startPostgameRetry(postgameRetry.moment);
         return;
       case 'seek': return seek(arg);
       case 'first': return seek(0);
@@ -1645,14 +2742,22 @@ function start(engine) {
       case 'previous': return seek(state.moves.length - 1);
       case 'next': return seek(state.moves.length + 1);
       case 'main': return seek(study.fork, true);
-      case 'review': return seek(Math.max(0, state.moves.length - 1));
+      case 'review':
+        if (state.over && !study.active) {
+          if (seek(state.moves.length)) {
+            scrub.focus({ preventScroll: true });
+            review.scrollIntoView({ block: 'nearest' });
+          }
+          return;
+        }
+        return seek(Math.max(0, state.moves.length - 1));
       case 'practice':
         stopPreview(false);
         if (state.panel !== 'Closed') engine.command('Cancel');
         if (!study.active && state.moves.length > 0) ensureReviewStarted();
         if (!study.active) originalFlip = flipped;
         if (!study.play()) return render();
-        drillSession = null;
+        clearTrainingSessions();
         retryMoment = null;
         storyIndex = null;
         solvedBaseFen = null;
@@ -1663,10 +2768,11 @@ function start(engine) {
         render({ replaced: true });
         board.focus();
         return;
-      case 'return':
+      case 'return': {
+        const returningToResult = study.originalOver;
         stopPreview(false);
-        drillSession = null;
         if (!study.leave()) return;
+        clearTrainingSessions();
         retryMoment = null;
         storyIndex = null;
         solvedBaseFen = null;
@@ -1675,8 +2781,11 @@ function start(engine) {
         flipped = originalFlip;
         board.cancel();
         render({ replaced: true });
-        board.focus();
+        if (returningToResult) {
+          resultHeading.focus({ preventScroll: true });
+        } else board.focus();
         return;
+      }
       case 'rematch':
         if (engine.rematch()) render({ fresh: true });
         board.focus();
@@ -1704,15 +2813,41 @@ function start(engine) {
     render();
   }
 
-  restart.disabled = instructions.disabled = shortcutsBtn.disabled = paletteBtn.disabled = games.disabled = drillsBtn.disabled = false;
-  if (!isMac) {
-    paletteBtn.title = 'Commands (Ctrl+K)';
-    paletteBtn.querySelector('kbd').textContent = 'Ctrl+K';
+  for (const button of [playNav, restart, instructions, shortcutsBtn, paletteBtn, games, drillsBtn]) {
+    button.disabled = false;
   }
+  function focusPlay() {
+    if (openings && location.hash !== '#play') location.hash = '#play';
+    if (study.active) return action('return');
+    boardEl.scrollIntoView({ block: 'nearest' });
+    board.focus();
+  }
+  on(playNav, 'click', focusPlay);
+
+  function reviewMoves() {
+    if (!study.active) return state.over ? action('review') : seek(state.moves.length);
+    if (reviewingResult()) {
+      scrub.focus();
+      return;
+    }
+    strip.open('Moves');
+  }
+
+  function openHelpDialog(dialog, source) {
+    if (state.panel === 'Promotion' || $('dialog[open]')) return;
+    if (state.panel !== 'Closed') action('command', 'Cancel');
+    source?.focus({ preventScroll: true });
+    pauseForDialog();
+    dialog.showModal();
+  }
+  on(instructions, 'click', () => openHelpDialog(help, instructions));
+  on(shortcutsBtn, 'click', () => openHelpDialog(shortcutsDialog, shortcutsBtn));
+  closeOnBackdrop(help);
+  closeOnBackdrop(shortcutsDialog);
   function syncPosture() {
     const focus = document.body.dataset.posture === 'focus';
     attr(studioToggle, 'aria-pressed', String(focus));
-    studioToggle.title = focus ? 'Studio view' : 'Focus view';
+    studioToggle.title = focus ? 'Switch to Studio view' : 'Switch to Focus view';
   }
   function togglePosture() {
     const focus = document.body.dataset.posture !== 'focus';
@@ -1771,7 +2906,7 @@ function start(engine) {
   let wheelAccum = 0;
   let wheelTime = 0;
   on(boardEl, 'wheel', event => {
-    const canScrub = (study.active || (state.over && state.moves.length > 0)) &&
+    const canScrub = !postgameRetry && (study.active || (state.over && state.moves.length > 0)) &&
       state.panel === 'Closed' && !$('dialog[open]');
     if (!canScrub || event.ctrlKey || event.metaKey) return;
     const raw = event.deltaMode === 1 ? event.deltaY * 24 : event.deltaMode === 2 ? event.deltaY * 120 : event.deltaY;
@@ -1796,99 +2931,157 @@ function start(engine) {
     }
   }, { passive: false });
   closeOnBackdrop(drillsDialog);
+  closeOnBackdrop(library);
+  closeOnBackdrop(gameDialog);
   closeOnBackdrop(paletteDialog);
 
+  let commandGroups;
   let paletteItems = [];
   let paletteIndex = 0;
-  let paletteReturn = null;
-  let paletteRan = false;
 
   function paletteCommands() {
     const { due } = drills.counts();
-    const canUndo = !(state.panel === 'Promotion' ||
+    const canUndo = !postgameRetry && !(state.panel === 'Promotion' ||
       (study.active && !study.practice ? !state.moves.length : !state.undo));
+    const canAsk = !postgameRetry && !state.bot && !state.over;
     return [
-      due > 0 && [`Warm up due drills (${due})`, '', () => startDrills(null)],
-      ['Mistake notebook', 'D', showDrills],
-      !state.bot && !state.over && ['Show hint', 'H', 'hint'],
-      !state.bot && !state.over && ['Show threat', 'T', 'threat'],
-      ['Flip board', 'F', 'flip'],
-      canUndo && ['Undo move', isMac ? '⌘Z' : 'Ctrl+Z', 'undo'],
-      ...Object.keys(sets).map(s => [`Theme: ${s}`, '', () => action('save', { set: s }), preferences.set === s]),
-      [study.active ? 'Review options' : 'Play options', 'P', () => $('#strip .mode')?.click()],
-      ['Settings', ',', () => $('#strip .settings')?.click()],
-      ['Games archive', 'G', showHistory],
-      ['Open game…', '', showGameDialog],
-      ['Copy FEN', '', copyFen],
-      ['Export PGN', '', () => downloadGame(true)],
-      studioToggle.offsetWidth > 0 &&
-        [document.body.dataset.posture === 'focus' ? 'Switch to Studio view' : 'Switch to Focus view', '', togglePosture],
-      ['Keyboard shortcuts', '?', () => { pauseForDialog(); shortcutsDialog.showModal(); }],
-    ].filter(Boolean);
+      ['Go to', [
+        [`Play · ${playNav.title}`, '', focusPlay],
+        ['Learn', 'L', showDrills],
+        ['Games', 'G', showHistory],
+      ]],
+      ['Help and display', [
+        ['How to play', '', () => openHelpDialog(help)],
+        !expand.hidden && [expand.title, '', () => expand.click()],
+        ['Settings', ',', () => strip.open('Settings')],
+        studioToggle.offsetWidth > 0 && [studioToggle.title, '', togglePosture],
+        ['Keyboard shortcuts', '?', () => openHelpDialog(shortcutsDialog)],
+      ]],
+      ['Game', [
+        !study.active && ['New game', '', () => restart.click()],
+        !study.active && ['Play options', 'P', () => strip.open('Options')],
+        [study.active ? 'More review tools' : 'More', 'M', () => strip.open('More')],
+        !postgameRetry && (study.moves ?? state.moves).length > 0 && ['Review moves', 'R', reviewMoves],
+        !postgameRetry && !reviewingResult() && !study.practice && !state.over &&
+          ['Play Rook from here', '', 'practice'],
+        state.over && !study.active && ['Rematch', '', 'rematch'],
+        canAsk && ['Hint', 'H', 'hint'],
+        canAsk && ['Show threat', 'T', 'threat'],
+        canUndo && ['Undo', isMac ? '⌘Z' : 'Ctrl+Z', 'undo'],
+        ['Flip board', 'F', 'flip'],
+        ['Chess960: Random start', '', () => startChess960(Math.floor(Math.random() * 960))],
+        ['Chess960: Standard start (#518)', '', () => startChess960(518)],
+      ]],
+      ['Practice', [
+        due > 0 && [`Review due mistakes (${due})`, '', () => startDrills(null)],
+        ['Your mistakes', '', () => showDrills('mistakes')],
+        ['Puzzles', '', () => showDrills('puzzles')],
+        ['Accuracy streak', '', () => startAccuracyStreak(false)],
+        ['Endgames', '', () => showDrills('endgames')],
+        ['Master stories', '', () => showDrills('stories')],
+        ['Opening plans', '', () => showDrills('openings')],
+        [`Geometry Lens: ${lensEnabled ? 'On' : 'Off'}`, '', () => { lensEnabled = !lensEnabled; render(); }],
+        [`Resistance Mode: ${resistanceSession?.active ? 'On' : 'Off'}`, '', toggleResistance],
+        [`Show Plan: ${planOverlayEnabled ? 'On' : 'Off'}`, '', () => { planOverlayEnabled = !planOverlayEnabled; render(); }],
+      ]],
+      ['Game files', [
+        ['Open game…', '', showGameDialog],
+        canSaveGame() && ['Save game', '', 'save-game'],
+        ['Export PGN', '', () => downloadGame(true)],
+        ['Copy FEN', '', copyFen],
+      ]],
+      ['Chess sets', [
+        ...Object.keys(sets).map(set => [`Chess set: ${set}`, '', () => action('save', { set }), preferences.set === set]),
+      ]],
+    ];
   }
 
   function runPaletteItem(i) {
     const item = paletteItems[i];
     if (!item) return;
-    paletteRan = true;
     paletteDialog.close();
     typeof item[2] === 'string' ? action(item[2]) : item[2]();
   }
 
   function renderPalette() {
-    const q = paletteInput.value.trim().toLowerCase();
-    paletteItems = paletteCommands().filter(([label]) => !q || label.toLowerCase().includes(q));
-    if (paletteIndex >= paletteItems.length) paletteIndex = 0;
-    paletteList.replaceChildren(...paletteItems.map(([label, kbd, , active], i) => {
-      const btn = el('button', 'tool palette-item');
-      btn.id = `pal-${i}`;
-      btn.tabIndex = -1;
-      attr(btn, 'role', 'option');
-      attr(btn, 'aria-selected', String(i === paletteIndex));
-      const left = el('span');
-      if (active) left.append(el('span', 'palette-check', '✓'));
-      left.append(label);
-      btn.append(left);
-      if (kbd) btn.append(el('kbd', '', kbd));
-      btn.onclick = () => runPaletteItem(i);
-      return btn;
-    }));
-    if (paletteItems.length) {
-      attr(paletteInput, 'aria-activedescendant', `pal-${paletteIndex}`);
-      paletteList.children[paletteIndex]?.scrollIntoView({ block: 'nearest' });
-    } else {
-      paletteInput.removeAttribute('aria-activedescendant');
-      paletteList.append(el('p', 'empty', 'No matching commands.'));
+    const words = paletteInput.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+    paletteItems = [];
+    paletteList.replaceChildren();
+    for (const [title, commands] of commandGroups) {
+      const matches = commands.filter(command => {
+        if (!command) return false;
+        const text = `${title} ${command[0]}`.toLowerCase().replaceAll(' ', '');
+        return words.every(word => text.includes(word));
+      });
+      if (!matches.length) continue;
+      const group = el('div', 'palette-group');
+      attr(group, 'role', 'group');
+      attr(group, 'aria-label', title);
+      const heading = el('div', 'palette-group-title', title);
+      attr(heading, 'aria-hidden', 'true');
+      group.append(heading);
+      for (const command of matches) {
+        const index = paletteItems.push(command) - 1;
+        const [label, key, , active] = command;
+        const option = el('button', 'tool palette-item');
+        option.id = `pal-${index}`;
+        option.tabIndex = -1;
+        attr(option, 'role', 'option');
+        attr(option, 'aria-selected', 'false');
+        const text = el('span', '', label);
+        if (active) {
+          const check = el('span', 'palette-check', '✓');
+          attr(check, 'aria-hidden', 'true');
+          attr(option, 'aria-label', `${label} (selected)`);
+          text.prepend(check);
+        }
+        option.append(text);
+        if (key) {
+          const badge = el('kbd', '', key);
+          attr(badge, 'aria-hidden', 'true');
+          option.append(badge);
+        }
+        option.onclick = () => runPaletteItem(index);
+        group.append(option);
+      }
+      paletteList.append(group);
     }
+    paletteEmpty.hidden = paletteItems.length > 0;
+    selectPaletteItem(0);
   }
 
-  function openPalette() {
+  function selectPaletteItem(index) {
+    paletteIndex = index;
+    paletteList.querySelector('[aria-selected="true"]')?.setAttribute('aria-selected', 'false');
+    const option = $(`#pal-${index}`, paletteList);
+    if (!option) {
+      paletteInput.removeAttribute('aria-activedescendant');
+      return;
+    }
+    attr(option, 'aria-selected', 'true');
+    attr(paletteInput, 'aria-activedescendant', option.id);
+    if (paletteDialog.open && index) option.scrollIntoView({ block: 'nearest' });
+    else paletteList.scrollTop = 0;
+  }
+
+  function openPalette(source = document.activeElement, touch = false) {
     if (!state || state.panel === 'Promotion' || paletteDialog.open || $('dialog[open]')) return;
-    paletteReturn = document.activeElement;
-    paletteRan = false;
     if (state.panel !== 'Closed') action('command', 'Cancel');
+    if (source !== document.body && source?.offsetWidth) source.focus({ preventScroll: true });
+    else if (document.activeElement === document.body) board.focus();
     pauseForDialog();
     paletteInput.value = '';
-    paletteIndex = 0;
+    commandGroups = paletteCommands();
     renderPalette();
+    // Let touch users browse commands without raising the software keyboard.
+    paletteInput.autofocus = !touch;
     paletteDialog.showModal();
-    paletteInput.focus();
   }
 
-  on(paletteDialog, 'close', () => {
-    const target = paletteReturn;
-    paletteReturn = null;
-    if (!paletteRan) {
-      if (target?.isConnected && target !== document.body && !boardEl.contains(target)) {
-        target.focus({ preventScroll: true });
-      } else board.focus();
-    } else if (!$('dialog[open]') && state?.panel === 'Closed' && document.activeElement === document.body) {
-      board.focus();
-    }
-  });
-  paletteBtn.onclick = openPalette;
-  paletteInput.oninput = () => { paletteIndex = 0; renderPalette(); };
+  paletteBtn.onclick = event => openPalette(paletteBtn, event.pointerType === 'touch');
+  paletteInput.oninput = renderPalette;
   paletteInput.onkeydown = event => {
+    if (event.isComposing) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       return paletteDialog.close();
@@ -1901,21 +3094,62 @@ function start(engine) {
     if (!paletteItems.length) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
-      paletteIndex = (paletteIndex + (event.key === 'ArrowDown' ? 1 : -1) + paletteItems.length) % paletteItems.length;
-      renderPalette();
+      const next = (paletteIndex + (event.key === 'ArrowDown' ? 1 : -1) + paletteItems.length) % paletteItems.length;
+      selectPaletteItem(next);
     }
   };
-  on(games, 'click', showHistory);
-  on(drillsBtn, 'click', showDrills);
-  on($('#practice-drills'), 'click', () => startDrills(null));
-  on($('#library-drills'), 'click', () => {
-    library.close();
+  on(games, 'click', () => {
+    games.focus({ preventScroll: true });
+    showHistory();
+  });
+  on(drillsBtn, 'click', () => {
+    drillsBtn.focus({ preventScroll: true });
     showDrills();
   });
-  on($('#library-import'), 'click', () => {
-    library.close();
-    showGameDialog();
+  on($('#practice-drills'), 'click', () => startDrills(null, false));
+  on($('#woodpecker-btn'), 'click', () => startDrills(null, true));
+  on($('#start-streak'), 'click', () => startAccuracyStreak(false));
+  on($('#toggle-lens-btn'), 'click', () => {
+    lensEnabled = !lensEnabled;
+    renderEndgamesTab();
+    render();
   });
+  on($('#toggle-resistance-btn'), 'click', toggleResistance);
+  on($('#toggle-plan-btn'), 'click', () => {
+    planOverlayEnabled = !planOverlayEnabled;
+    renderOpeningsTab();
+    render();
+  });
+  on($('#toggle-deviations-btn'), 'click', () => {
+    punishDeviations = !punishDeviations;
+    renderOpeningsTab();
+  });
+  const learnTabs = [...drillsDialog.querySelectorAll('#dojo-tabs [role="tab"]')];
+  for (const [index, tabBtn] of learnTabs.entries()) {
+    on(tabBtn, 'click', () => selectLearnTab(tabBtn.dataset.tab));
+    on(tabBtn, 'keydown', event => {
+      const columns = learnTabs.findIndex(tab => tab.offsetTop !== learnTabs[0].offsetTop);
+      const next = {
+        ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: learnTabs.length - 1,
+        ArrowDown: columns > 0 ? index + columns : null,
+        ArrowUp: columns > 0 ? index - columns : null,
+      }[event.key];
+      if (next == null) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const target = learnTabs[(next + learnTabs.length) % learnTabs.length];
+      selectLearnTab(target.dataset.tab, true);
+    });
+  }
+  on($('#mistakes-browse-puzzles'), 'click', () => {
+    activePuzzleMotif = '';
+    selectLearnTab('puzzles', true);
+  });
+  on($('#library-drills'), 'click', () => {
+    library.close();
+    showDrills('mistakes');
+  });
+  on($('#library-import'), 'click', event => showGameDialog(event.currentTarget));
   for (const control of document.querySelectorAll('[data-action]')) {
     on(control, 'click', () => action(control.dataset.action));
   }
@@ -1936,16 +3170,18 @@ function start(engine) {
   });
   on(dismissGuardBtn, 'click', dismissGuardPrompt);
   on(document, 'keydown', event => {
+    if (event.defaultPrevented || event.isComposing) return;
     if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k') {
-      if (event.isComposing || event.repeat) return;
+      if (!paletteDialog.open && ($('dialog[open]') || state.panel === 'Promotion')) return;
       event.preventDefault();
       event.stopPropagation();
+      if (event.repeat) return;
       if (paletteDialog.open) paletteDialog.close();
       else if (!$('dialog[open]')) openPalette();
       return;
     }
-    if (event.defaultPrevented || event.isComposing || event.altKey || event.metaKey || event.ctrlKey ||
-        event.target.isContentEditable || event.target.closest?.('input, textarea, select, [role="radio"]')) return;
+    if (event.altKey || event.metaKey || event.ctrlKey ||
+        event.target.isContentEditable || event.target.closest?.('input, textarea, select')) return;
     if (event.key === '?' && !event.repeat) {
       if (shortcutsDialog.open) {
         event.preventDefault();
@@ -1954,12 +3190,21 @@ function start(engine) {
       }
       if (!$('dialog[open]')) {
         event.preventDefault();
-        pauseForDialog();
-        shortcutsDialog.showModal();
+        openHelpDialog(shortcutsDialog);
         return;
       }
     }
-    if (state.panel !== 'Closed' || $('dialog[open]')) return;
+    if (state.panel === 'Promotion' || $('dialog[open]')) return;
+    const lower = event.key.toLowerCase();
+    if ((lower === 'g' || lower === 'l' || lower === 'd') && !event.repeat) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (state.panel !== 'Closed') action('command', 'Cancel');
+      if (lower === 'g') showHistory();
+      else showDrills();
+      return;
+    }
+    if (state.panel !== 'Closed' || event.target.closest?.('[role="radio"]')) return;
     if (event.key === 'Escape' && threatActive) {
       event.preventDefault();
       action('dismiss');
@@ -1979,7 +3224,7 @@ function start(engine) {
       board.clearPremove();
       return;
     }
-    if (event.key === 'Escape' && !advice.hidden) {
+    if (event.key === 'Escape' && (!advice.hidden || inLesson())) {
       action('dismiss');
       return;
     }
@@ -1987,14 +3232,13 @@ function start(engine) {
       dismissGuardPrompt();
       return;
     }
-    const lower = event.key.toLowerCase();
-    if (lower === 'h' && !event.repeat && !state.bot && !state.over) {
+    if (!postgameRetry && lower === 'h' && !event.repeat && !state.bot && !state.over) {
       event.preventDefault();
       event.stopPropagation();
       action('hint');
       return;
     }
-    if (lower === 't' && !state.bot && !state.over) {
+    if (!postgameRetry && lower === 't' && !state.bot && !state.over) {
       event.preventDefault();
       event.stopPropagation();
       if (!event.repeat) {
@@ -2009,22 +3253,10 @@ function start(engine) {
       action('flip');
       return;
     }
-    if (lower === 'g' && !event.repeat) {
+    if (!postgameRetry && lower === 'r' && !event.repeat && (study.moves ?? state.moves).length) {
       event.preventDefault();
       event.stopPropagation();
-      showHistory();
-      return;
-    }
-    if (lower === 'd' && !event.repeat) {
-      event.preventDefault();
-      event.stopPropagation();
-      showDrills();
-      return;
-    }
-    if (lower === 'r' && !event.repeat && (study.moves ?? state.moves).length) {
-      event.preventDefault();
-      event.stopPropagation();
-      if (!study.active) seek(state.moves.length);
+      reviewMoves();
       return;
     }
     if (lower === 'a' && !event.repeat && (study.moves ?? state.moves).length) {
@@ -2033,6 +3265,7 @@ function start(engine) {
       action('turning');
       return;
     }
+    if (postgameRetry) return;
     if (study.active && (event.key === 'Home' || event.key === 'End' || event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
       if (event.target.closest('#history ol, .scoresheet, #ribbon, #board, .terrain-plot')) return;
       event.preventDefault();
@@ -2070,39 +3303,45 @@ function start(engine) {
         $('main').scrollIntoView({ block: 'nearest' });
       });
     }
-    on(window, 'hashchange', () => {
-      if (location.hash === '#play') board.focus();
+    on(window, 'hashchange', event => {
+      if (location.hash === '#play' && !$('dialog[open]') && !document.activeElement.closest('#play main')) {
+        board.focus();
+      } else if (location.hash === '#rook' && new URL(event.oldURL).hash === '#play') {
+        $('.intro a[href="#play"]')?.focus({ preventScroll: true });
+      }
     });
   }
   on(restart, 'click', () => {
     board.cancel();
     action('command', 'New');
+    if (state.panel === 'Closed') board.focus();
   });
-  for (const button of [instructions, shortcutsBtn, download]) on(button, 'click', pauseForDialog);
-  for (const dialog of document.querySelectorAll('dialog')) on(dialog, 'close', () => {
+  on(download, 'click', pauseForDialog);
+  function resumeSearches() {
     schedule(0);
     scheduleReview();
-  });
-  on(document, 'visibilitychange', () => {
-    schedule(0);
-    scheduleReview();
-  });
+  }
+  const lifetime = new AbortController();
+  for (const dialog of document.querySelectorAll('dialog')) on(dialog, 'close', resumeSearches, { signal: lifetime.signal });
+  on(document, 'visibilitychange', resumeSearches, { signal: lifetime.signal });
   on(window, 'pageshow', event => {
-    if (event.persisted) {
-      schedule(0);
-      scheduleReview();
-    }
+    if (event.persisted) resumeSearches();
   });
   on(window, 'pagehide', event => {
     suspendReply();
     cancelReview();
     if (!event.persisted) {
+      // Chromium can deliver visibilitychange after pagehide on reload.
+      lifetime.abort();
+      cancelHint();
+      stopPreview(false);
       fileRequest++;
       engine.dispose();
     }
   });
   history.resume();
   render({ replaced: !!history.current });
+  if (openings && location.hash === '#play' && document.activeElement === document.body) board.focus();
 }
 
 const expand = $('#expand');
@@ -2125,8 +3364,6 @@ if (document.fullscreenEnabled) {
       : 'M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5');
   });
 }
-connectDialog(instructions, help);
-connectDialog(shortcutsBtn, shortcutsDialog);
 connectDialog(download, downloadDialog);
 loadPreferences();
 document.body.dataset.set = preferences.set;

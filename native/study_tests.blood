@@ -793,3 +793,141 @@ test "blunder guard transitions through PreviewLine, Dismiss, and PlayAnyway cle
     assert b.blunder.is_none() && b.preview_layout.is_none()
     assert b.game.position.ply == 3 && b.game.position.notation() == "2. g4"
 }
+
+test "opening and endgame practice return to the live position and its saved identity" {
+    let cmds = ui.Cmds.new<Msg>()
+    let b = bot_board(true)
+    b.game_id = 42
+    b.rotated = true
+    let original = b.game.record()
+    for tool in [Tool.StartEndgame { index: 3 }, .StartTabiya { index: 0 }] {
+        b.update(.Tool { tool }, mut cmds, 0)
+        assert b.review.is_some() && b.game.record() != original
+        assert b.game.mode == .Computer && b.game.position.layout.turn == b.game.human
+        b.update(.Tool { tool: .Return }, mut cmds, 0)
+        assert b.game.record() == original && b.game_id == 42 && b.rotated
+        assert b.active_tabiya.is_none() && !b.plan_arrows_on && !b.endgame_lens_on
+    }
+}
+
+test "direct chess960 clears previous play context and invalidates timers" {
+    let cmds = ui.Cmds.new<Msg>()
+    let b = bot_board(true)
+    b.update(.Tool { tool: .StartVariant { variant: .ThreeCheck } }, mut cmds, 0)
+    assert b.variant_game.is_some()
+    let old_frame = b.frame_generation
+    b.update(.Tool { tool: .Chess960 }, mut cmds, 0)
+    assert b.variant_game.is_none()
+    assert b.frame_generation > old_frame
+
+    b.update(.Tool { tool: .StartHandicap { preset: .KnightOdds } }, mut cmds, 0)
+    assert b.handicap_config.preset == .KnightOdds
+    b.update(.Tool { tool: .Chess960 }, mut cmds, 0)
+    assert b.handicap_config.preset == .None
+    assert b.game.position.root_fen.is_some()
+
+    b.update(.Tool { tool: .StartStory { index: 0 } }, mut cmds, 0)
+    assert b.active_story.is_some()
+    b.update(.Tool { tool: .Chess960 }, mut cmds, 0)
+    assert b.active_story.is_none() && b.story_key_list.is_empty()
+    b.update(.Tool { tool: .CctRadar }, mut cmds, 0)
+    assert b.etude_mode == .CctRadar
+    b.update(.Tool { tool: .Chess960 }, mut cmds, 0)
+    assert b.etude_mode == .None && b.cct_active_radar.is_none()
+
+    // Black's opening turn queues a Think at ply zero on both boards.
+    let computer = bot_board(true)
+    computer.game.human = .Black
+    computer.game.level = .Hard
+    computer.game.style = .Tactician
+    computer.game.adaptive = 725
+    computer.update(.Tool { tool: .Flip }, mut cmds, 0)
+    let old = bot_timer(mut cmds, 1000000)
+    assert old is .Think { ply: 0, .. }
+    computer.update(.Tool { tool: .Chess960 }, mut cmds, 0)
+    let current = bot_timer(mut cmds, 1000000)
+    assert current is .Think { generation, ply: 0 } && generation == computer.generation
+    assert computer.game.mode == .Computer && computer.game.human == .Black
+    assert computer.game.level == .Hard && computer.game.style == .Tactician && computer.game.adaptive == 725
+    let position = computer.game.record()
+    computer.update(old, mut cmds, 0)
+    assert cmds.is_empty() && computer.search.is_some() && computer.game.record() == position
+}
+
+test "direct chess960 replaces live review with pending analysis and retry advice" {
+    let b = bot_board(true)
+    let cmds = ui.Cmds.new<Msg>()
+    assert b.load_document("1. f3 e5 2. g4 Qh4# 0-1", false)
+    b.update(.Tool { tool: .Analyze }, mut cmds, 0)
+    assert b.review.is_some() && b.retry_moment.is_some() && b.retry_hidden
+    let old = bot_timer(mut cmds, 1000000)
+    assert old is .ReviewTick { .. }
+
+    b.update(.Tool { tool: .Chess960 }, mut cmds, 0)
+    assert b.review.is_none() && b.review_pass.is_none()
+    assert b.retry_moment.is_none() && !b.retry_hidden && b.advice.is_none()
+    let position = b.game.record()
+    b.update(old, mut cmds, 0)
+    assert cmds.is_empty() && b.review_pass.is_none() && b.game.record() == position
+}
+
+test "chess960, endgame dojo, master stories, opening plans, and study pgn work end-to-end" {
+    let cmds = ui.Cmds.new<Msg>()
+    let b = bot_board(true)
+    b.clock_sec = 100
+
+    // 1. Chess960 generates a non-standard Fischer Random starting position.
+    b.update(.Tool { tool: .Chess960 }, mut cmds, 0)
+    assert b.game.position.root_fen.is_some()
+    assert b.game.position.layout != Layout.opening()
+
+    // 2. Endgame Dojo + KPK tablebase hint + Mirrored retry + Resistance mode.
+    b.update(.Tool { tool: .EndgameDojo }, mut cmds, 0)
+    assert b.shelf == .Dojo
+    b.update(.Tool { tool: .StartEndgame { index: 3 } }, mut cmds, 0)
+    assert b.shelf == .Closed && b.endgame_lens_on && b.dojo_mirror_fen.is_some()
+    b.update(.Tool { tool: .Hint }, mut cmds, 0)
+    assert b.advice.is_some() && b.kpk_table.is_some()
+    b.update(.Tool { tool: .MirrorEndgame }, mut cmds, 0)
+    assert b.dojo_mirror_fen.is_none() && b.endgame_lens_on
+    b.update(.Tool { tool: .ResistanceMode }, mut cmds, 0)
+    assert b.resistance.is_some()
+    b.update(.Tool { tool: .ResistanceMode }, mut cmds, 0)
+    assert b.resistance.is_none()
+
+    // 3. Master Stories: load Opera Game, play master move, grade Exact, advance, export study PGN.
+    b.update(.Tool { tool: .Stories }, mut cmds, 0)
+    assert b.shelf == .Stories
+    b.update(.Tool { tool: .StartStory { index: 0 } }, mut cmds, 0)
+    assert b.active_story.is_some() && !b.story_key_list.is_empty()
+    let .Some(study0) = story_study(0) else { assert false; return }
+    let key0 = b.story_key_list[0]
+    let master_m = study0.nodes[study0.main_line[key0]].mov
+    let s_grid = Grid.fit(576.0, 576.0, 1.0)
+    s_grid.flipped = b.flipped()
+    for sq in [master_m.origin, master_m.target] {
+        b.update(.Input { action: .Down, point: s_grid.center(sq), grid: s_grid }, mut cmds, 0)
+        b.update(.Input { action: .Up, point: s_grid.center(sq), grid: s_grid }, mut cmds, 0)
+    }
+    assert b.story_feedback is .Some(fb) && fb.grade == .Exact
+    let exported = b.export_study_pgn()
+    assert exported.contains("[%cal")
+    b.update(.Tool { tool: .NextStoryMoment }, mut cmds, 0)
+    assert b.story_cursor == 1 && b.story_feedback.is_none()
+    b.update(.Tool { tool: .Return }, mut cmds, 0)
+    assert b.active_story.is_none()
+
+    // 4. Opening Plans & Tabiya sparring + Deviations toggle.
+    b.update(.Tool { tool: .Plans }, mut cmds, 0)
+    assert b.shelf == .Plans
+    b.update(.Tool { tool: .StartTabiya { index: 0 } }, mut cmds, 0)
+    assert b.active_tabiya == .Some(0) && b.plan_arrows_on
+    b.update(.Tool { tool: .ToggleDeviations }, mut cmds, 0)
+    assert b.punish_deviations
+
+    // 5. Importing an annotated PGN study preserves annotations for export.
+    let ann_pgn = "[Event \"Study\"]\n[Result \"*\"]\n\n1. e4 {Center control [%cal Ge2e4] [%csl Gd5]} e5 *"
+    assert b.load_document(ann_pgn, false)
+    assert b.active_story.is_some()
+    assert b.export_study_pgn().contains("[%cal Ge2e4]")
+}

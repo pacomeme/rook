@@ -1,0 +1,470 @@
+namespace rook
+
+// Pillar 8: Zero-MB cognitive & board-vision etudes (Blind Tactics, Piece Fade,
+// Relational Summaries, CCT Radar, Knight Maze, Touch Coordinates, De Groot Snapshot).
+
+struct BlindTactic {
+    stale_layout: Layout
+    stale_fen: str
+    hidden_moves: Vec<Move>
+    hidden_sans: Vec<str>
+    target_position: Position
+    solution: Move
+    solution_san: str
+}
+
+fn blind_tactic_from_position(pos: Position, rewind_plies: u64, solution: Move) -> Option<BlindTactic> {
+    let available = std.num.min(pos.ply, pos.played.len())
+    if available < 2 || pos.outcome != .Playing { return .None }
+    if pos.layout.after(solution).is_none() { return .None }
+
+    let clamped = std.num.min(std.num.max(rewind_plies, 2), std.num.min(4, available))
+    let prefix_len = available - clamped
+    let replay = pos.root()
+    for i in 0..prefix_len {
+        if !replay.commit(pos.played[i]) { return .None }
+    }
+
+    let stale_layout = replay.layout.clone()
+    let stale_fen = replay.fen()
+    let hidden_moves = Vec.with_capacity<Move>(clamped)
+    let hidden_sans = Vec.with_capacity<str>(clamped)
+
+    for i in prefix_len..available {
+        let m = pos.played[i]
+        let san = replay.layout.san_move(m)
+        if !replay.commit(m) { return .None }
+        hidden_moves.push(m)
+        hidden_sans.push(san)
+    }
+
+    let solution_san = pos.layout.san_move(solution)
+    .Some(BlindTactic {
+        stale_layout,
+        stale_fen,
+        hidden_moves,
+        hidden_sans,
+        target_position: pos.clone(),
+        solution,
+        solution_san
+    })
+}
+
+fn BlindTactic.check_answer(t: BlindTactic, attempt: Move) -> bool {
+    attempt == t.solution
+}
+
+@derive(Copy, Eq)
+enum PieceVisibility { Full, HidePawns, Disks, Ghost, Blank }
+
+fn PieceVisibility.label(v: PieceVisibility) -> str {
+    match v {
+        .Full => "Full"
+        .HidePawns => "Hide Pawns"
+        .Disks => "Disks"
+        .Ghost => "Ghost"
+        .Blank => "Blank"
+    }
+}
+
+fn PieceVisibility.next(v: PieceVisibility) -> PieceVisibility {
+    PieceVisibility.from_index(v.index() + 1)
+}
+
+fn PieceVisibility.index(v: PieceVisibility) -> u64 {
+    match v {
+        .Full => 0
+        .HidePawns => 1
+        .Disks => 2
+        .Ghost => 3
+        .Blank => 4
+    }
+}
+
+fn PieceVisibility.from_index(i: u64) -> PieceVisibility {
+    match i {
+        0 => .Full
+        1 => .HidePawns
+        2 => .Disks
+        3 => .Ghost
+        4 => .Blank
+        _ => .Full
+    }
+}
+
+priv fn count_word(n: u64, singular: str, plural: str) -> str {
+    if n == 1 { singular.clone() } else { plural.clone() }
+}
+
+fn relational_square_summary(layout: Layout, sq: Square) -> str {
+    let idx: u64 = sq
+    let name = square_name(idx)
+    let .Some(piece) = layout.cells[idx] else {
+        let w = layout.attackers(sq, .White).popcount()
+        let b = layout.attackers(sq, .Black).popcount()
+        if w == 0 && b == 0 {
+            return "$name is empty and uncontested."
+        }
+        return "$name is empty, controlled by $w White ${count_word(w, "piece", "pieces")} and $b Black ${count_word(b, "piece", "pieces")}."
+    }
+
+    let side_word = if piece.side == .White { "White" } else { "Black" }
+    let kind_word = piece.kind.spoken_name()
+    let defenders = layout.attackers(sq, piece.side)
+    let attackers = layout.attackers(sq, piece.side.other())
+    let def_cnt = defenders.popcount()
+    let att_cnt = attackers.popcount()
+
+    if piece.kind == .King {
+        if att_cnt == 0 {
+            return "$name holds the $side_word king, safe from attack."
+        }
+        return "$name holds the $side_word king, attacked by $att_cnt ${count_word(att_cnt, "piece", "pieces")}."
+    }
+
+    if def_cnt == 1 {
+        let def_sq = defenders.trailing_zeros()
+        if layout.cells[def_sq] == .Some(Piece { side: piece.side, kind: .King }) {
+            if att_cnt == 0 {
+                return "$name holds a $side_word $kind_word, defended only by $side_word's king."
+            }
+            return "$name holds a $side_word $kind_word, defended only by $side_word's king and attacked by $att_cnt ${count_word(att_cnt, "piece", "pieces")}."
+        }
+    }
+
+    if def_cnt == 0 && att_cnt == 0 {
+        return "$name holds a $side_word $kind_word, undefended and unattacked."
+    }
+    if def_cnt == 0 {
+        return "$name holds a $side_word $kind_word, undefended and attacked by $att_cnt ${count_word(att_cnt, "piece", "pieces")}."
+    }
+    if att_cnt == 0 {
+        return "$name holds a $side_word $kind_word, defended by $def_cnt ${count_word(def_cnt, "piece", "pieces")} and unattacked."
+    }
+    "$name holds a $side_word $kind_word, defended by $def_cnt ${count_word(def_cnt, "piece", "pieces")} and attacked by $att_cnt ${count_word(att_cnt, "piece", "pieces")}."
+}
+
+@derive(Eq)
+struct CctRadar {
+    hanging_squares: Vec<Square>
+    check_targets: Vec<Square>
+    all_targets: Vec<Square>
+}
+
+fn cct_radar(layout: Layout) -> CctRadar {
+    let hanging_squares = Vec.with_capacity<Square>(8)
+    let check_targets = Vec.with_capacity<Square>(8)
+    let all_targets = Vec.with_capacity<Square>(16)
+    let seen_checks: u64 = 0
+    let seen_all: u64 = 0
+
+    for idx in 0..64 {
+        let .Some(piece) = layout.cells[idx] else { continue }
+        if piece.kind == .King { continue }
+        let sq = Square(idx)
+        let att = layout.attackers(sq, piece.side.other())
+        let def = layout.attackers(sq, piece.side)
+        if att != 0 && def == 0 {
+            hanging_squares.push(sq)
+            if ((seen_all >> idx) & 1) == 0 {
+                seen_all |= 1u64 << idx
+                all_targets.push(sq)
+            }
+        }
+    }
+
+    let moves = layout.moves()
+    for m in moves {
+        let .Some(next) = layout.after(m) else { continue }
+        if next.checked(next.turn) {
+            let t: u64 = m.target
+            if ((seen_checks >> t) & 1) == 0 {
+                seen_checks |= 1u64 << t
+                check_targets.push(m.target)
+            }
+            if ((seen_all >> t) & 1) == 0 {
+                seen_all |= 1u64 << t
+                all_targets.push(m.target)
+            }
+        }
+    }
+
+    CctRadar { hanging_squares, check_targets, all_targets }
+}
+
+@derive(Copy, Eq)
+struct CctScore {
+    hits: u64
+    missed: u64
+    extra: u64
+    complete: bool
+}
+
+fn cct_score_taps(radar: CctRadar, tapped: Vec<Square>) -> CctScore {
+    let target_mask: u64 = 0
+    for sq in radar.all_targets {
+        let idx: u64 = sq
+        target_mask |= 1u64 << idx
+    }
+    let tapped_mask: u64 = 0
+    for sq in tapped {
+        let idx: u64 = sq
+        tapped_mask |= 1u64 << idx
+    }
+    let hits = (target_mask & tapped_mask).popcount()
+    let missed = (target_mask & (tapped_mask ^ ALL_SQUARES)).popcount()
+    let extra = (tapped_mask & (target_mask ^ ALL_SQUARES)).popcount()
+    CctScore {
+        hits,
+        missed,
+        extra,
+        complete: missed == 0 && extra == 0
+    }
+}
+
+@derive(Copy, Eq)
+struct KnightMaze {
+    start: Square
+    goal: Square
+    blocked_mask: u64
+    optimal_steps: u64
+}
+
+@budget(max_heap_allocs: 0)
+fn knight_shortest_path(start: Square, goal: Square, blocked_mask: u64) -> Option<u64> {
+    let s_idx: u64 = start
+    let g_idx: u64 = goal
+    if ((blocked_mask >> s_idx) & 1) != 0 || ((blocked_mask >> g_idx) & 1) != 0 {
+        return .None
+    }
+    if s_idx == g_idx { return .Some(0) }
+    let goal_bit = 1u64 << g_idx
+    let visited: u64 = 1u64 << s_idx
+    let frontier: u64 = visited
+    let valid = ALL_SQUARES ^ blocked_mask
+    let steps: u64 = 0
+    while frontier != 0 {
+        steps += 1
+        let next_frontier: u64 = 0
+        let cur = frontier
+        while cur != 0 {
+            let sq = cur.trailing_zeros()
+            cur &= cur - 1
+            next_frontier |= knight_attacks_bb(sq) & valid & (visited ^ ALL_SQUARES)
+        }
+        if (next_frontier & goal_bit) != 0 {
+            return .Some(steps)
+        }
+        visited |= next_frontier
+        frontier = next_frontier
+    }
+    .None
+}
+
+fn generate_knight_maze(seed: u64) -> KnightMaze {
+    let rng = splitmix64(seed ^ 0x517CC1B727220A95u64)
+    for _ in 0..256 {
+        rng = splitmix64(rng)
+        let start_idx = rng % 64
+        rng = splitmix64(rng)
+        let goal_idx = rng % 64
+        if start_idx == goal_idx { continue }
+
+        rng = splitmix64(rng)
+        let target_blocked = 10 + (rng % 9)
+        let blocked_mask: u64 = 0
+        let placed: u64 = 0
+        for _ in 0..128 {
+            if placed >= target_blocked { break }
+            rng = splitmix64(rng)
+            let b = rng % 64
+            if b == start_idx || b == goal_idx || ((blocked_mask >> b) & 1) != 0 {
+                continue
+            }
+            blocked_mask |= 1u64 << b
+            placed += 1
+        }
+        if placed < 10 || placed > 18 { continue }
+        let start = Square(start_idx)
+        let goal = Square(goal_idx)
+        if knight_shortest_path(start, goal, blocked_mask) is .Some(steps) {
+            if steps >= 3 && steps <= 6 {
+                return KnightMaze { start, goal, blocked_mask, optimal_steps: steps }
+            }
+        }
+    }
+
+    // Deterministic fallback: a1 (56) -> h8 (7) via b3 (41), d4 (35), e6 (20), f8 (5), g6 (22).
+    // Squares 8..=19 (12 squares) never intersect that 6-step optimal path.
+    let fallback_mask: u64 = 0x00000000000FFF00u64
+    KnightMaze {
+        start: Square(56),
+        goal: Square(7),
+        blocked_mask: fallback_mask,
+        optimal_steps: 6
+    }
+}
+
+@derive(Eq)
+struct CoordinatePrompt {
+    square: Square
+    label: str
+}
+
+priv fn raw_coordinate_square(seed: u64, step: u64) -> u64 {
+    splitmix64(seed ^ step.wrapping_mul(0x9E3779B97F4A7C15u64).wrapping_add(0x6C62272E07BB0142u64)) % 64
+}
+
+fn next_coordinate_prompt(seed: u64, step: u64) -> CoordinatePrompt {
+    let sq_idx = raw_coordinate_square(seed, step)
+    if (step & 1) == 1 {
+        let prev_raw = raw_coordinate_square(seed, step - 1)
+        let next_raw = raw_coordinate_square(seed, step.wrapping_add(1))
+        for _ in 0..3 {
+            if sq_idx != prev_raw && sq_idx != next_raw { break }
+            sq_idx = (sq_idx + 1) % 64
+        }
+    }
+    CoordinatePrompt {
+        square: Square(sq_idx),
+        label: square_name(sq_idx)
+    }
+}
+
+fn coordinates_ready_to_hide_labels(hits_in_30s: u64) -> bool {
+    hits_in_30s >= 25
+}
+
+@derive(Eq)
+struct SnapshotScore {
+    total_pct: u64
+    king_shelter_pct: u64
+    pawn_chain_pct: u64
+    material_pct: u64
+    exact_squares: u64
+    expected_pieces: u64
+    summary: str
+}
+
+priv fn snapshot_kind_idx(kind: Kind) -> u64 {
+    match kind {
+        .Pawn => 0
+        .Knight => 1
+        .Bishop => 2
+        .Rook => 3
+        .Queen => 4
+        .King => 5
+    }
+}
+
+fn score_de_groot_snapshot(expected: Layout, reconstructed: Layout) -> SnapshotScore {
+    let exact_squares: u64 = 0
+    let expected_pieces: u64 = 0
+    let reconstructed_pieces: u64 = 0
+
+    let exp_pawns: [u64; 2] = [0, 0]
+    let rec_pawns: [u64; 2] = [0, 0]
+    let exp_kings: [Option<u64>; 2] = [.None, .None]
+    let rec_kings: [Option<u64>; 2] = [.None, .None]
+    let exp_counts: [[u64; 6]; 2] = [[0; 6]; 2]
+    let rec_counts: [[u64; 6]; 2] = [[0; 6]; 2]
+
+    for sq in 0..64 {
+        let exp_cell = expected.cells[sq]
+        let rec_cell = reconstructed.cells[sq]
+        if exp_cell is .Some(ep) {
+            expected_pieces += 1
+            let s: u64 = if ep.side == .White { 0 } else { 1 }
+            let k = snapshot_kind_idx(ep.kind)
+            exp_counts[s][k] += 1
+            if ep.kind == .Pawn { exp_pawns[s] |= 1u64 << sq }
+            if ep.kind == .King { exp_kings[s] = .Some(sq) }
+        }
+        if rec_cell is .Some(rp) {
+            reconstructed_pieces += 1
+            let s: u64 = if rp.side == .White { 0 } else { 1 }
+            let k = snapshot_kind_idx(rp.kind)
+            rec_counts[s][k] += 1
+            if rp.kind == .Pawn { rec_pawns[s] |= 1u64 << sq }
+            if rp.kind == .King { rec_kings[s] = .Some(sq) }
+        }
+        if exp_cell.is_some() && exp_cell == rec_cell {
+            exact_squares += 1
+        }
+    }
+
+    let exact_denom = std.num.max(expected_pieces, reconstructed_pieces)
+    let exact_pct: u64 = if exact_denom == 0 { 100 } else { (exact_squares * 100) / exact_denom }
+
+    let shelter_max: u64 = 0
+    let shelter_got: u64 = 0
+    for s in 0..2 {
+        if exp_kings[s] is .Some(ek) {
+            shelter_max += 2
+            if rec_kings[s] is .Some(rk) {
+                if rk == ek {
+                    shelter_got += 2
+                } else {
+                    let dx = ((ek % 8).to_i64() - (rk % 8).to_i64()).abs()
+                    let dy = ((ek / 8).to_i64() - (rk / 8).to_i64()).abs()
+                    if std.num.max(dx, dy) <= 1 { shelter_got += 1 }
+                }
+            }
+            let ring = king_attacks_bb(ek)
+            let exp_shield = exp_pawns[s] & ring
+            let rec_shield = rec_pawns[s] & ring
+            let union_cnt = (exp_shield | rec_shield).popcount()
+            let match_cnt = (exp_shield & rec_shield).popcount()
+            shelter_max += union_cnt
+            shelter_got += match_cnt
+        } else if rec_kings[s].is_some() {
+            shelter_max += 2
+        }
+    }
+    let king_shelter_pct: u64 = if shelter_max == 0 { 100 } else { (shelter_got * 100) / shelter_max }
+
+    let pawn_union = (exp_pawns[0] | rec_pawns[0]).popcount() + (exp_pawns[1] | rec_pawns[1]).popcount()
+    let pawn_match = (exp_pawns[0] & rec_pawns[0]).popcount() + (exp_pawns[1] & rec_pawns[1]).popcount()
+    let pawn_chain_pct: u64 = if pawn_union == 0 { 100 } else { (pawn_match * 100) / pawn_union }
+
+    let exp_mat: u64 = 0
+    let rec_mat: u64 = 0
+    let mat_diff: u64 = 0
+    let weights: [u64; 6] = [1, 3, 3, 5, 9, 0]
+    for s in 0..2 {
+        for k in 0..5 {
+            let ec = exp_counts[s][k]
+            let rc = rec_counts[s][k]
+            let w = weights[k]
+            exp_mat += ec * w
+            rec_mat += rc * w
+            let delta = if ec >= rc { ec - rc } else { rc - ec }
+            mat_diff += delta * w
+        }
+    }
+    let max_mat = std.num.max(exp_mat, rec_mat)
+    let material_pct: u64 = if max_mat == 0 {
+        100
+    } else if mat_diff >= max_mat {
+        0
+    } else {
+        ((max_mat - mat_diff) * 100) / max_mat
+    }
+
+    let total_pct = (exact_pct * 40 + king_shelter_pct * 25 + pawn_chain_pct * 20 + material_pct * 15) / 100
+    let summary = if expected_pieces == 0 && reconstructed_pieces == 0 {
+        "Empty board matched cleanly (100%)."
+    } else {
+        "Matched $exact_squares of $expected_pieces pieces ($total_pct% overall: king shelter $king_shelter_pct%, pawn structure $pawn_chain_pct%, material $material_pct%)."
+    }
+
+    SnapshotScore {
+        total_pct,
+        king_shelter_pct,
+        pawn_chain_pct,
+        material_pct,
+        exact_squares,
+        expected_pieces,
+        summary
+    }
+}

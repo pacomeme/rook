@@ -33,8 +33,79 @@ struct Position {
     root_fen: Option<str> = .None
 }
 
+priv const CHESS960_KNIGHTS: [[u64; 2]; 10] = [
+    [0, 1], [0, 2], [0, 3], [0, 4], [1, 2],
+    [1, 3], [1, 4], [2, 3], [2, 4], [3, 4]
+]
+
+fn Layout.chess960(sp_id: u64) -> Option<Layout> {
+    if sp_id >= 960 { return .None }
+    let rank: [Option<Kind>; 8] = [.None; 8]
+    let b1 = (sp_id % 4) * 2 + 1
+    rank[b1] = .Some(.Bishop)
+    let n2 = sp_id / 4
+    let b2 = (n2 % 4) * 2
+    rank[b2] = .Some(.Bishop)
+    let n3 = n2 / 4
+    let q_idx = n3 % 6
+    let seen: u64 = 0
+    for f in 0..8 {
+        if rank[f].is_some() { continue }
+        if seen == q_idx {
+            rank[f] = .Some(.Queen)
+            break
+        }
+        seen += 1
+    }
+    let n4 = n3 / 6
+    let pair = CHESS960_KNIGHTS[n4]
+    let empty: [u64; 5] = [0; 5]
+    let ec: u64 = 0
+    for f in 0..8 {
+        if rank[f].is_none() {
+            empty[ec] = f
+            ec += 1
+        }
+    }
+    rank[empty[pair[0]]] = .Some(.Knight)
+    rank[empty[pair[1]]] = .Some(.Knight)
+    let rem: [u64; 3] = [0; 3]
+    let rc: u64 = 0
+    for f in 0..8 {
+        if rank[f].is_none() {
+            rem[rc] = f
+            rc += 1
+        }
+    }
+    rank[rem[0]] = .Some(.Rook)
+    rank[rem[1]] = .Some(.King)
+    rank[rem[2]] = .Some(.Rook)
+
+    let r_q = rem[0].to_u8()
+    let r_k = rem[2].to_u8()
+    let p = Layout {
+        rights: [true; 4],
+        castle_rooks: [r_q, r_k, r_q, r_k]
+    }
+    for i in 0..8 {
+        let .Some(kind) = rank[i] else { return .None }
+        p.cells[i] = .Some(Piece { side: .Black, kind })
+        p.cells[8 + i] = .Some(Piece { side: .Black, kind: .Pawn })
+        p.cells[48 + i] = .Some(Piece { side: .White, kind: .Pawn })
+        p.cells[56 + i] = .Some(Piece { side: .White, kind })
+    }
+    .Some(p)
+}
+
 fn Position.opening() -> Position {
     Position.start(Layout.opening())
+}
+
+fn Position.chess960(sp_id: u64) -> Option<Position> {
+    let .Some(layout) = Layout.chess960(sp_id) else { return .None }
+    let p = Position.start(layout)
+    if sp_id != 518 { p.root_fen = .Some(p.fen()) }
+    .Some(p)
 }
 
 fn Position.start(layout: Layout) -> Position {
@@ -58,16 +129,24 @@ fn Position.allows(p: Position, origin: u64, target: u64) -> bool {
 // Accept clicking or dragging the king onto its own rook as castling.
 fn Position.castle_target(p: Position, origin: u64, clicked: u64) -> Option<Square> {
     if p.outcome != .Playing || origin >= 64 || clicked >= 64 || origin == clicked { return .None }
-    if origin / 8 != clicked / 8 { return .None }
     let turn = p.layout.turn
+    let base: u64 = if turn == .White { 56 } else { 0 }
+    if origin / 8 != base / 8 || clicked / 8 != base / 8 { return .None }
     if p.layout.cells[origin] != .Some(Piece { side: turn, kind: .King }) { return .None }
     if p.layout.cells[clicked] != .Some(Piece { side: turn, kind: .Rook }) { return .None }
-    let dest: u64 = if clicked > origin {
-        if origin + 2 < 64 { origin + 2 } else { return .None }
-    } else {
-        if origin >= 2 { origin - 2 } else { return .None }
+    let q_wing: u64 = if turn == .White { 2 } else { 0 }
+    let k_wing = q_wing + 1
+    if origin == base + 4 {
+        if clicked == base && p.layout.castle_rooks[q_wing] == 0u8 {
+            let dest = origin - 2
+            return if p.allows(origin, dest) { Square.check(dest) } else { .None }
+        }
+        if clicked == base + 7 && p.layout.castle_rooks[k_wing] == 7u8 {
+            let dest = origin + 2
+            return if p.allows(origin, dest) { Square.check(dest) } else { .None }
+        }
     }
-    if p.allows(origin, dest) { Square.check(dest) } else { .None }
+    if p.allows(origin, clicked) { Square.check(clicked) } else { .None }
 }
 
 // A double push matters to repetition only if it enables a legal capture.
@@ -80,6 +159,7 @@ fn Layout.identity(layout: Layout) -> Layout {
     key
 }
 
+@budget(max_heap_allocs: 0)
 priv fn Position.count(p: Position, key: Layout, hash: u64) -> u64 {
     let n: u64 = 0
     for i in 0..p.history.len() {
@@ -89,9 +169,18 @@ priv fn Position.count(p: Position, key: Layout, hash: u64) -> u64 {
     n
 }
 
+@budget(max_heap_allocs: 0)
+fn Position.repetition_count(p: Position) -> u64 {
+    let (key, hash) = p.layout.repetition_key()
+    p.count(key, hash)
+}
+
 priv fn Position.record(mut p: Position) {
-    let key = p.layout.identity()
-    let hash = p.layout.zobrist()
+    // Keep the hashes a positional prefix when continuing legacy history.
+    for i in p.history_hashes.len()..p.history.len() {
+        p.history_hashes.push(p.history[i].zobrist())
+    }
+    let (key, hash) = p.layout.repetition_key()
     p.history.push(key.clone())
     p.history_hashes.push(hash)
     let side = p.layout.turn
@@ -125,7 +214,13 @@ fn Position.commit(mut p: Position, m: Move) -> bool
     let .Some(next) = p.layout.after(m) else { return false }
     let .Some(piece) = p.layout.cells[m.origin] else { return false }
     if p.root_fen.is_none() { p.root_fen = .Some(p.fen()) }
-    let text = p.layout.algebraic(m, piece)
+    let is_kxr = piece.kind == .King &&
+        p.layout.cells[m.target] == .Some(Piece { side: piece.side, kind: .Rook })
+    let text = if is_kxr {
+        if m.target > m.origin { "O-O" } else { "O-O-O" }
+    } else {
+        p.layout.algebraic(m, piece)
+    }
     let reset = p.layout.resets(m)
     if reset || next.rights != p.layout.rights {
         p.history.clear()
@@ -160,10 +255,11 @@ fn Position.claimable(p: Position, intended: Option<Move>) -> Option<Draw> {
     if intended is .Some(m) {
         let .Some(next) = p.layout.after(m) else { return .None }
         if p.layout.resets(m) { return .None }
-        if p.count(next.identity(), next.zobrist()) >= 2 { return .Some(.Threefold) }
+        let (key, hash) = next.repetition_key()
+        if p.count(key, hash) >= 2 { return .Some(.Threefold) }
         if p.quiet >= 99 { return .Some(.Fifty) }
     } else {
-        if p.count(p.layout.identity(), p.layout.zobrist()) >= 3 { return .Some(.Threefold) }
+        if p.repetition_count() >= 3 { return .Some(.Threefold) }
         if p.quiet >= 100 { return .Some(.Fifty) }
     }
     .None

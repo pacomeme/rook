@@ -1,0 +1,389 @@
+namespace rook
+
+// Pillar 9: Board Setup Sandbox Validator, Fair Table Handicaps,
+// Stappenmethode Short Games, Light Variants, and Fog of War Visibility.
+
+struct SetupValidation {
+    valid: bool
+    message: str
+    position: Option<Position>
+}
+
+fn validate_board_setup(layout: Layout) -> SetupValidation {
+    let wk_count: u64 = 0
+    let bk_count: u64 = 0
+    let wk_sq: u64 = 64
+    let bk_sq: u64 = 64
+    let bad_pawn_sq: Option<u64> = .None
+
+    for sq in 0..64 {
+        let .Some(piece) = layout.cells[sq] else { continue }
+        if piece.kind == .King {
+            if piece.side == .White {
+                wk_count += 1
+                wk_sq = sq
+            } else {
+                bk_count += 1
+                bk_sq = sq
+            }
+        } else if piece.kind == .Pawn {
+            let r = sq / 8
+            if (r == 0 || r == 7) && bad_pawn_sq.is_none() {
+                bad_pawn_sq = .Some(sq)
+            }
+        }
+    }
+
+    if wk_count == 0 {
+        return SetupValidation {
+            valid: false,
+            message: "Place one White king on the board.",
+            position: .None
+        }
+    }
+    if wk_count > 1 {
+        return SetupValidation {
+            valid: false,
+            message: "Keep only one White king on the board.",
+            position: .None
+        }
+    }
+    if bk_count == 0 {
+        return SetupValidation {
+            valid: false,
+            message: "Place one Black king on the board.",
+            position: .None
+        }
+    }
+    if bk_count > 1 {
+        return SetupValidation {
+            valid: false,
+            message: "Keep only one Black king on the board.",
+            position: .None
+        }
+    }
+
+    let kdx = ((wk_sq % 8).to_i64() - (bk_sq % 8).to_i64()).abs()
+    let kdy = ((wk_sq / 8).to_i64() - (bk_sq / 8).to_i64()).abs()
+    if std.num.max(kdx, kdy) <= 1 {
+        return SetupValidation {
+            valid: false,
+            message: "Move the kings apart so they do not touch.",
+            position: .None
+        }
+    }
+
+    if bad_pawn_sq is .Some(psq) {
+        return SetupValidation {
+            valid: false,
+            message: "Remove the pawn on ${square_name(psq)}; pawns cannot sit on the first or eighth rank.",
+            position: .None
+        }
+    }
+
+    if layout.checked(layout.turn.other()) {
+        return SetupValidation {
+            valid: false,
+            message: "The side not to move cannot already be in check. Switch the turn or move that king to safety.",
+            position: .None
+        }
+    }
+
+    let sanitized = layout.clone()
+    for w in 0..4 {
+        let is_white = w >= 2
+        let queenside = (w % 2) == 0
+        let side: Side = if is_white { .White } else { .Black }
+        let base: u64 = if is_white { 56 } else { 0 }
+        let ksq = if is_white { wk_sq } else { bk_sq }
+        let rfile = sanitized.castle_rooks[w].to_u64()
+        let keep = sanitized.rights[w] &&
+            ksq / 8 == base / 8 &&
+            rfile < 8 &&
+            sanitized.cells[base + rfile] == .Some(Piece { side, kind: .Rook }) &&
+            (if queenside { rfile < ksq % 8 } else { rfile > ksq % 8 })
+        if !keep {
+            sanitized.rights[w] = false
+            sanitized.castle_rooks[w] = if queenside { 0u8 } else { 7u8 }
+        }
+    }
+
+    if sanitized.ep is .Some(ep_sq) {
+        let valid_ep = false
+        if ep_sq < 64 {
+            let expected_rank: u64 = if sanitized.turn == .White { 2 } else { 5 }
+            if ep_sq / 8 == expected_rank {
+                let pawn_sq = if sanitized.turn == .White { ep_sq + 8 } else { ep_sq - 8 }
+                let origin_sq = if sanitized.turn == .White { ep_sq - 8 } else { ep_sq + 8 }
+                if sanitized.cells[ep_sq].is_none() &&
+                    sanitized.cells[origin_sq].is_none() &&
+                    sanitized.cells[pawn_sq] == .Some(Piece { side: sanitized.turn.other(), kind: .Pawn }) {
+                    valid_ep = true
+                }
+            }
+        }
+        if !valid_ep { sanitized.ep = .None }
+    }
+
+    SetupValidation {
+        valid: true,
+        message: "Board setup is legal and ready to play.",
+        position: .Some(Position.start(sanitized))
+    }
+}
+
+@derive(Copy, Eq)
+enum HandicapPreset { None, PawnF7, KnightOdds, RookOdds, QueenOdds }
+
+fn HandicapPreset.label(p: HandicapPreset) -> str {
+    match p {
+        .None => "No Handicap"
+        .PawnF7 => "Pawn Odds (f7)"
+        .KnightOdds => "Knight Odds"
+        .RookOdds => "Rook Odds"
+        .QueenOdds => "Queen Odds"
+    }
+}
+
+@derive(Copy, Eq)
+struct HandicapConfig {
+    preset: HandicapPreset = .None
+    receiver: Side = .White
+    undo_white: u64 = 0
+    undo_black: u64 = 0
+    guard_white: bool = false
+    guard_black: bool = false
+}
+
+fn handicap_position(preset: HandicapPreset, stronger_side: Side) -> Position {
+    let layout = Layout.opening()
+    match preset {
+        .None => {}
+        .PawnF7 => {
+            let sq: u64 = if stronger_side == .Black { 13 } else { 53 }
+            layout.cells[sq] = .None
+        }
+        .KnightOdds => {
+            let sq: u64 = if stronger_side == .Black { 1 } else { 57 }
+            layout.cells[sq] = .None
+        }
+        .RookOdds => {
+            if stronger_side == .Black {
+                layout.cells[0] = .None
+                layout.rights[0] = false
+            } else {
+                layout.cells[56] = .None
+                layout.rights[2] = false
+            }
+        }
+        .QueenOdds => {
+            let sq: u64 = if stronger_side == .Black { 3 } else { 59 }
+            layout.cells[sq] = .None
+        }
+    }
+    Position.start(layout)
+}
+
+fn suggest_handicap_for_gap(elo_gap: i64) -> HandicapPreset {
+    if elo_gap < 150 { return .None }
+    if elo_gap < 350 { return .PawnF7 }
+    if elo_gap < 600 { return .KnightOdds }
+    if elo_gap < 900 { return .RookOdds }
+    .QueenOdds
+}
+
+@derive(Copy, Eq)
+enum ShortGame { PawnRace, RookVsFivePawns }
+
+fn ShortGame.label(s: ShortGame) -> str {
+    match s {
+        .PawnRace => "Pawn Race"
+        .RookVsFivePawns => "Rook vs. 5 Pawns"
+    }
+}
+
+fn short_game_position(kind: ShortGame) -> Position {
+    let layout = Layout {}
+    match kind {
+        .PawnRace => {
+            layout.cells[4] = .Some(Piece { side: .Black, kind: .King })
+            layout.cells[60] = .Some(Piece { side: .White, kind: .King })
+            for f in 0..8 {
+                layout.cells[8 + f] = .Some(Piece { side: .Black, kind: .Pawn })
+                layout.cells[48 + f] = .Some(Piece { side: .White, kind: .Pawn })
+            }
+        }
+        .RookVsFivePawns => {
+            layout.cells[4] = .Some(Piece { side: .Black, kind: .King })
+            layout.cells[60] = .Some(Piece { side: .White, kind: .King })
+            layout.cells[56] = .Some(Piece { side: .White, kind: .Rook })
+            for f in 2..7 {
+                layout.cells[8 + f] = .Some(Piece { side: .Black, kind: .Pawn })
+            }
+        }
+    }
+    Position.start(layout)
+}
+
+@derive(Copy, Eq)
+enum ChessVariant { Standard, Chess960, KingOfTheHill, ThreeCheck, FogOfWar }
+
+fn ChessVariant.label(v: ChessVariant) -> str {
+    match v {
+        .Standard => "Standard"
+        .Chess960 => "Chess960"
+        .KingOfTheHill => "King of the Hill"
+        .ThreeCheck => "Three-Check"
+        .FogOfWar => "Fog of War"
+    }
+}
+
+struct VariantGame {
+    variant: ChessVariant
+    position: Position
+    checks_given_white: u8 = 0
+    checks_given_black: u8 = 0
+    winner: Option<Side> = .None
+    reason: str = ""
+}
+
+fn VariantGame.start(variant: ChessVariant, sp_id: u64 = 518) -> VariantGame {
+    let position = if variant == .Chess960 {
+        if Position.chess960(sp_id) is .Some(pos) { pos } else { Position.opening() }
+    } else {
+        Position.opening()
+    }
+    VariantGame { variant, position }
+}
+
+fn VariantGame.is_over(vg: VariantGame) -> bool {
+    vg.winner.is_some() || vg.position.outcome != .Playing
+}
+
+fn VariantGame.play(mut vg: VariantGame, m: Move) -> bool {
+    if vg.is_over() { return false }
+    let mover = vg.position.layout.turn
+    if !vg.position.commit(m) { return false }
+
+    if vg.variant == .KingOfTheHill {
+        let mover_king = Piece { side: mover, kind: .King }
+        if vg.position.layout.cells[27] == .Some(mover_king) ||
+            vg.position.layout.cells[28] == .Some(mover_king) ||
+            vg.position.layout.cells[35] == .Some(mover_king) ||
+            vg.position.layout.cells[36] == .Some(mover_king) {
+            vg.winner = .Some(mover)
+            vg.reason = "King reached the center"
+            return true
+        }
+    }
+
+    if vg.variant == .ThreeCheck && vg.position.check {
+        if mover == .White {
+            vg.checks_given_white += 1u8
+            if vg.checks_given_white >= 3u8 {
+                vg.winner = .Some(.White)
+                vg.reason = "Three checks"
+                return true
+            }
+        } else {
+            vg.checks_given_black += 1u8
+            if vg.checks_given_black >= 3u8 {
+                vg.winner = .Some(.Black)
+                vg.reason = "Three checks"
+                return true
+            }
+        }
+    }
+
+    match vg.position.outcome {
+        .Won { side, .. } => {
+            vg.winner = .Some(side)
+            vg.reason = "Checkmate"
+        }
+        .Drawn { .. } => {
+            vg.winner = .None
+            vg.reason = "Draw"
+        }
+        .Playing => {}
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+fn fog_visible_mask(layout: Layout, viewer: Side) -> u64 {
+    let b = FastBoard.geometry(layout)
+    let us: u64 = if viewer == .White { WHITE_IDX } else { BLACK_IDX }
+    let them = us ^ 1
+    let occ = b.occ()
+    let empty = occ ^ ALL_SQUARES
+    let our = b.colors[us]
+    let enemy = b.colors[them]
+    let mask = our
+
+    let knights = b.pieces[BB_KNIGHT] & our
+    while knights != 0 {
+        let sq = knights.trailing_zeros()
+        knights &= knights - 1
+        mask |= knight_attacks_bb(sq)
+    }
+
+    let bishops = b.pieces[BB_BISHOP] & our
+    while bishops != 0 {
+        let sq = bishops.trailing_zeros()
+        bishops &= bishops - 1
+        mask |= bishop_attacks_bb(sq, occ)
+    }
+
+    let rooks = b.pieces[BB_ROOK] & our
+    while rooks != 0 {
+        let sq = rooks.trailing_zeros()
+        rooks &= rooks - 1
+        mask |= rook_attacks_bb(sq, occ)
+    }
+
+    let queens = b.pieces[BB_QUEEN] & our
+    while queens != 0 {
+        let sq = queens.trailing_zeros()
+        queens &= queens - 1
+        mask |= queen_attacks_bb(sq, occ)
+    }
+
+    let kings = b.pieces[BB_KING] & our
+    while kings != 0 {
+        let sq = kings.trailing_zeros()
+        kings &= kings - 1
+        mask |= king_attacks_bb(sq)
+    }
+
+    let pawns = b.pieces[BB_PAWN] & our
+    while pawns != 0 {
+        let sq = pawns.trailing_zeros()
+        pawns &= pawns - 1
+        if us == WHITE_IDX && sq >= 8 {
+            let s1 = sq - 8
+            if ((empty >> s1) & 1) != 0 {
+                mask |= 1u64 << s1
+                if sq / 8 == 6 {
+                    let s2 = sq - 16
+                    if ((empty >> s2) & 1) != 0 { mask |= 1u64 << s2 }
+                }
+            }
+        } else if us == BLACK_IDX && sq < 56 {
+            let s1 = sq + 8
+            if ((empty >> s1) & 1) != 0 {
+                mask |= 1u64 << s1
+                if sq / 8 == 1 {
+                    let s2 = sq + 16
+                    if ((empty >> s2) & 1) != 0 { mask |= 1u64 << s2 }
+                }
+            }
+        }
+        let diag = pawn_attacks_bb(us, sq)
+        mask |= diag & enemy
+        if b.turn.to_u64() == us && b.ep < 64u8 {
+            mask |= diag & (1u64 << b.ep.to_u64())
+        }
+    }
+
+    mask
+}

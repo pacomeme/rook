@@ -1,0 +1,220 @@
+namespace rook
+
+priv fn make_test_game(eco: str, opening: str, result: i64, blunders: u64, saves: u64,
+    endgame_drops: u64, converted_lead: bool, lost_lead: bool, exit_ply: u64,
+    motif: str, tags: Vec<ReflectionTag>, played_sec: u64) -> GameRecord {
+    GameRecord {
+        eco: eco.clone(),
+        opening: opening.clone(),
+        human_side: .White,
+        result,
+        blunders,
+        saves,
+        endgame_drops,
+        converted_lead,
+        lost_lead,
+        opening_exit_ply: exit_ply,
+        motif: motif.clone(),
+        tags: tags.clone(),
+        played_sec,
+    }
+}
+
+test "ReflectionTag labels and serialization codes round-trip cleanly" {
+    let all = [ReflectionTag.MissedReply, .RushedAhead, .MissedMotif, .Impatience]
+    for tag in all {
+        let code = tag.code()
+        assert !code.is_empty()
+        assert !tag.label().is_empty()
+        assert ReflectionTag.from_code(code) == .Some(tag)
+    }
+    assert ReflectionTag.from_code("BAD").is_none()
+    assert ReflectionTag.from_code("").is_none()
+}
+
+test "triumph harvesting, deduplication, capacity cap, and round-trip encode/decode" {
+    let .Some(pos) = Position.from_pgn("1. f3 e5 2. g4 Qh4# 0-1") else {
+        assert false
+        return
+    }
+    let save_pos = Position.opening()
+    assert save_pos.play(52, 36)
+    assert save_pos.play(12, 28)
+
+    let save_advice = Advice {
+        ply: 0,
+        title: "Resourceful save",
+        detail: "Held the balance under pressure.",
+        suggestion: save_pos.played[0],
+        kind: .ResourcefulSave,
+    }
+
+    let triumphs_mate = harvest_triumphs(pos, [], .Some(.Black), 1000)
+    assert triumphs_mate.len() == 1
+    assert triumphs_mate[0].title == "Checkmate"
+    assert triumphs_mate[0].san == "Qh4#"
+    assert triumphs_mate[0].move_uci == "d8h4"
+    assert !triumphs_mate[0].title.contains("!!")
+
+    let triumphs_save = harvest_triumphs(save_pos, [save_advice], .Some(.White), 2000)
+    assert triumphs_save.len() == 1
+    assert triumphs_save[0].kind == .ResourcefulSave
+    assert triumphs_save[0].san == "e4"
+    assert triumphs_save[0].move_uci == "e2e4"
+
+    let log: Vec<Triumph> = []
+    assert upsert_triumph(mut log, triumphs_mate[0].clone(), 2)
+    assert upsert_triumph(mut log, triumphs_save[0].clone(), 2)
+    assert log.len() == 2
+
+    // Re-upserting the same deterministic id updates in place without duplicating.
+    assert upsert_triumph(mut log, triumphs_mate[0].clone(), 2)
+    assert log.len() == 2
+
+    // Round-trip encode/decode ignores malformed lines.
+    let encoded = encode_triumphs(log)
+    let decoded = decode_triumphs(encoded)
+    assert decoded.len() == 2
+    assert encode_triumphs(decoded) == encoded
+
+    let with_noise = "${encoded}T1|bad|not-a-fen|e2e4|e4|Title|Detail|H|10\nbogus\n"
+    let clean = decode_triumphs(with_noise)
+    assert clean.len() == 2
+}
+
+test "triumph decoding canonicalizes promotion case and skips malformed UCI" {
+    let fen = "7k/4P3/8/8/8/8/8/4K3 w - - 0 1"
+    let log = ""
+    for (index, uci) in [(1u64, "e7e8Q"), (2u64, "e7e8r"), (3u64, "E7e8Q"), (4u64, "e7eé"), (5u64, "e7e8")] {
+        log.push("T1|$index|$fen|$uci|Promotion|Title|Detail|H|10\n")
+    }
+    let decoded = decode_triumphs(log)
+    assert decoded.len() == 2
+    assert decoded[0].move_uci == "e7e8q"
+    assert decoded[1].move_uci == "e7e8r"
+}
+
+test "profile_six_pillars enforces 12-game minimum gate and produces qualitative summary at 12+" {
+    let eleven: Vec<GameRecord> = []
+    for i in 0..11 {
+        eleven.push(make_test_game("C50", "Italian Game", 1, 1, 1, 0, true, false, 10,
+            "Pin", [.MissedReply], 1000 + i * 100))
+    }
+    assert profile_six_pillars(eleven).is_none()
+
+    let twelve: Vec<GameRecord> = []
+    for i in 0..4 {
+        twelve.push(make_test_game("B20", "Sicilian Defense", -1, 2, 0, 1, false, true, 6,
+            "Fork", [.RushedAhead], 2000 + i * 100))
+    }
+    for i in 0..4 {
+        twelve.push(make_test_game("C50", "Italian Game", 1, 0, 1, 0, true, false, 12,
+            "Pin", [.RushedAhead, .MissedReply], 3000 + i * 100))
+    }
+    for i in 0..4 {
+        twelve.push(make_test_game("D06", "Queen's Gambit", 0, 1, 1, 0, false, false, 10,
+            "Fork", [.MissedMotif], 4000 + i * 100))
+    }
+
+    let .Some(summary) = profile_six_pillars(twelve) else {
+        assert false
+        return
+    }
+    assert summary.games_counted == 12
+    assert summary.biggest_gap_opening == "Sicilian Defense"
+    assert summary.top_reflection == .Some(.RushedAhead)
+    assert !summary.focus_title.is_empty()
+    assert !summary.focus_detail.is_empty()
+    assert summary.focus_motif == "Fork"
+
+    // Constitutional guardrail: no accuracy percentages, CAPS, letter grades, or !! hype.
+    for text in [
+        summary.opening_note,
+        summary.tactics_note,
+        summary.conversion_note,
+        summary.resourcefulness_note,
+        summary.endgame_note,
+        summary.opening_weather,
+        summary.focus_title,
+        summary.focus_detail,
+    ] {
+        assert !text.contains("%")
+        assert !text.contains("accuracy")
+        assert !text.contains("CAPS")
+        assert !text.contains("!!")
+        assert !text.contains("Brilliant")
+    }
+}
+
+test "opening_weather_summary and game record encode/decode round-trip cleanly" {
+    let records: Vec<GameRecord> = [
+        make_test_game("C50", "Italian Game", 1, 0, 1, 0, true, false, 12, "Fork", [.MissedReply, .Impatience], 10_000),
+        make_test_game("C50", "Italian Game", 0, 1, 0, 0, false, false, 10, "", [], 11_000),
+        make_test_game("B20", "Sicilian Defense", -1, 2, 0, 1, false, true, 6, "Pin", [.RushedAhead], 12_000),
+    ]
+    let weather = opening_weather_summary(records, 5)
+    assert weather.len() == 2
+    assert weather[0].opening == "Italian Game"
+    assert weather[0].games == 2 && weather[0].wins == 1 && weather[0].draws == 1 && weather[0].losses == 0
+    assert weather[1].opening == "Sicilian Defense"
+    assert weather[1].games == 1 && weather[1].losses == 1
+
+    let encoded = encode_game_records(records)
+    let decoded = decode_game_records(encoded)
+    assert decoded.len() == 3
+    assert encode_game_records(decoded) == encoded
+
+    // Corrupt lines are skipped safely without breaking valid rows.
+    let mixed = "${encoded}G1|C50|Bad|X|1|0|0|0|0|0|8|||100\nmalformed\n"
+    assert decode_game_records(mixed).len() == 3
+}
+
+test "check_two_loss_cooldown respects trailing loss streaks, wins/draws, and 30-min window boundaries" {
+    let now: u64 = 10_000
+
+    // Empty or single loss -> .None
+    assert check_two_loss_cooldown([], now).is_none()
+    let one_loss: Vec<GameRecord> = [make_test_game("C50", "Italian Game", -1, 1, 0, 0, false, false, 8, "", [], now - 120)]
+    assert check_two_loss_cooldown(one_loss, now).is_none()
+
+    // Two losses within 1800s -> triggers calm off-ramp.
+    let two_rapid: Vec<GameRecord> = [
+        make_test_game("C50", "Italian Game", -1, 1, 0, 0, false, false, 8, "", [], now - 1800),
+        make_test_game("C50", "Italian Game", -1, 2, 0, 0, false, false, 6, "", [], now - 60),
+    ]
+    let .Some(prompt) = check_two_loss_cooldown(two_rapid, now) else {
+        assert false
+        return
+    }
+    assert prompt.consecutive_losses == 2
+    assert prompt.title == "Two tough games in a row"
+    assert prompt.detail.contains("Replay")
+
+    // Exact boundary exceeded (1801s) -> older loss falls outside window -> .None.
+    let stale_first: Vec<GameRecord> = [
+        make_test_game("C50", "Italian Game", -1, 1, 0, 0, false, false, 8, "", [], now - 1801),
+        make_test_game("C50", "Italian Game", -1, 2, 0, 0, false, false, 6, "", [], now - 60),
+    ]
+    assert check_two_loss_cooldown(stale_first, now).is_none()
+
+    // Most recent game is a draw or win -> resets streak -> .None.
+    let ended_with_draw: Vec<GameRecord> = [
+        make_test_game("C50", "Italian Game", -1, 1, 0, 0, false, false, 8, "", [], now - 300),
+        make_test_game("C50", "Italian Game", -1, 1, 0, 0, false, false, 8, "", [], now - 200),
+        make_test_game("C50", "Italian Game", 0, 0, 1, 0, false, false, 10, "", [], now - 50),
+    ]
+    assert check_two_loss_cooldown(ended_with_draw, now).is_none()
+
+    // Three rapid losses -> reports 3 consecutive losses.
+    let three_rapid: Vec<GameRecord> = [
+        make_test_game("C50", "Italian Game", 1, 0, 0, 0, true, false, 12, "", [], now - 1500),
+        make_test_game("C50", "Italian Game", -1, 1, 0, 0, false, false, 8, "", [], now - 900),
+        make_test_game("C50", "Italian Game", -1, 1, 0, 0, false, false, 8, "", [], now - 500),
+        make_test_game("C50", "Italian Game", -1, 2, 0, 0, false, false, 6, "", [], now - 30),
+    ]
+    let .Some(p3) = check_two_loss_cooldown(three_rapid, now) else {
+        assert false
+        return
+    }
+    assert p3.consecutive_losses == 3
+}

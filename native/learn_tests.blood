@@ -1,0 +1,285 @@
+namespace rook
+
+test "Learn and Games open directly at minimum width and Play preserves the board" {
+    let board = bot_board(true)
+    board.game = Game.opening()
+    let none = ui.ImageId.none()
+    board.images.pieces = Vec.filled(36, (none, none))
+    let scene = ui.Scene.open<Msg>(CAPACITY, MIN_WIDTH, MIN_HEIGHT + title_height())
+    let window = ui.Window.headless(.Dark)
+
+    // The launch board accepts a move without first using navigation.
+    press_control(mut scene, mut window, mut board, 198.0, 286.0)
+    press_control(mut scene, mut window, mut board, 198.0, 198.0)
+    assert board.game.position.notation() == "1. e4"
+    let live = board.game.record()
+
+    press_control(mut scene, mut window, mut board, 135.0, 424.0)
+    assert board.shelf == .History && board.recent.is_empty()
+    press_control(mut scene, mut window, mut board, 76.0, 424.0)
+    assert board.shelf == .Learn && board.tool_cursor == 0
+    press_control(mut scene, mut window, mut board, 26.0, 424.0)
+    assert board.shelf == .Closed && board.game.panel == .Closed
+    assert board.game.record() == live
+
+    press_control(mut scene, mut window, mut board, 76.0, 424.0)
+    press_control(mut scene, mut window, mut board, 150.0, 122.0)
+    assert board.review.is_some() && board.retry_hidden
+    let .Some(puzzle) = offline_puzzle(STARTER_PUZZLE) else { assert false; return }
+    assert puzzle_preview(puzzle) == .Some(board.game.position.layout.clone())
+    assert board.game.position.layout.turn == .White
+    press_control(mut scene, mut window, mut board, 154.0, 330.0)
+    press_control(mut scene, mut window, mut board, 154.0, 22.0)
+    assert board.drill_session is .Some(session) && session.completed
+    assert board.drills.is_empty() && !board.drills_dirty
+    press_control(mut scene, mut window, mut board, 326.0, 376.0)
+    assert board.game.record() == live && board.review.is_none()
+}
+
+test "Learn in compact Studio routes previews, back, Games and More to Tools" {
+    let board = bot_board(true)
+    let none = ui.ImageId.none()
+    board.images.pieces = Vec.filled(36, (none, none))
+    let game = Game.opening()
+    assert game.position.play(51, 35)
+    board.recent.push(Recent { id: 7, timestamp: 1000, game: move game })
+    let scene = ui.Scene.open<Msg>(CAPACITY, 780.0, MIN_HEIGHT + title_height())
+    let window = ui.Window.headless(.Dark)
+    let studio = Grid.fit_studio(780.0, MIN_HEIGHT.to_f64(), board.scale)
+    let x = studio.grid.x.to_f32()
+    let y = studio.grid.y.to_f32() + studio.grid.side.to_f32() + 72.0
+    let fx = studio.folio_x.to_f32()
+    let fy = studio.folio_y.to_f32()
+    press_control(mut scene, mut window, mut board, x + 76.0, y)
+    assert board.shelf == .Learn
+    press_control(mut scene, mut window, mut board, fx + 52.0, fy + 225.0)
+    assert board.shelf == .Puzzles
+    press_control(mut scene, mut window, mut board, fx + 24.0, fy + 25.0)
+    assert board.shelf == .Learn && board.tool_cursor == 1
+    press_control(mut scene, mut window, mut board, fx + 47.0, fy + 106.0)
+    assert board.drill_session.is_some()
+    assert_learn_layout(board)
+    press_control(mut scene, mut window, mut board, fx + 210.0, fy + 28.0)
+    assert board.review.is_none() && board.shelf == .Learn
+    press_control(mut scene, mut window, mut board, fx + 47.0, fy + 106.0)
+    press_control(mut scene, mut window, mut board, fx + 145.0, fy + 360.0)
+    assert board.review.is_none()
+    press_control(mut scene, mut window, mut board, x + 134.0, y)
+    assert board.shelf == .History
+    press_control(mut scene, mut window, mut board, fx + 52.0, fy + 90.0)
+    assert board.game_id == 7 && board.game.position.notation() == "1. d4"
+    press_control(mut scene, mut window, mut board, x + 308.0, y)
+    assert board.game.panel == .More
+    press_control(mut scene, mut window, mut board, fx + 230.0, fy + 50.0)
+    assert board.shelf == .Tools
+    press_control(mut scene, mut window, mut board, fx + 72.0, fy + 280.0)
+    assert board.shelf == .Variations
+}
+
+test "Learn shortcuts switch away from a puzzle without leaving a broken exercise behind" {
+    let board = bot_board(true)
+    let none = ui.ImageId.none()
+    board.images.pieces = Vec.filled(36, (none, none))
+    let scene = ui.Scene.open<Msg>(CAPACITY, MIN_WIDTH, MIN_HEIGHT + title_height())
+    let window = ui.Window.headless(.Dark)
+    let _ = scene.step_outline(board, mut window, ui.OutlineText {})
+    let routes: [(ui.KeyIn, Shelf); 4] = [
+        (.Char { ch: 'm' }, .Tools), (.Char { ch: 'g' }, .History),
+        (.Char { ch: 'r' }, .Moves), (.Char { ch: 'd' }, .Drills)
+    ]
+    for pair in routes {
+        scene.input(mut board, .Key { key: .Char { ch: 'l' } })
+        scene.input(mut board, .Key { key: .Enter })
+        assert board.drill_session.is_some()
+        scene.input(mut board, .Key { key: pair.0 })
+        assert board.shelf == pair.1
+        assert board.review.is_none() && board.drill_session.is_none()
+        scene.input(mut board, .Key { key: .Escape })
+        assert board.shelf == .Closed && board.review.is_none() && board.drill_session.is_none()
+        assert board.game.position.layout == Layout.opening()
+    }
+    scene.input(mut board, .Key { key: .Char { ch: 'm' } })
+    scene.input(mut board, .Key { key: .Left })
+    scene.input(mut board, .Key { key: .Enter })
+    assert board.shelf == .Tools
+}
+
+test "Learn keyboard arrows stay on the exercise board and Escape resumes the interrupted reply" {
+    let board = bot_board(true)
+    let none = ui.ImageId.none()
+    board.images.pieces = Vec.filled(36, (none, none))
+    let cmds = ui.Cmds.new<Msg>()
+    bot_click(mut board, 52, mut cmds, 0)
+    bot_click(mut board, 36, mut cmds, 0)
+    let stale = board.generation
+    let live = board.game.record()
+    assert board.search.is_some()
+    let scene = ui.Scene.open<Msg>(CAPACITY, MIN_WIDTH, MIN_HEIGHT + title_height())
+    let window = ui.Window.headless(.Dark)
+    let _ = scene.step_outline(board, mut window, ui.OutlineText {})
+    scene.input(mut board, .Key { key: .Char { ch: 'l' } })
+    assert board.search.is_none()
+    scene.input(mut board, .Key { key: .Enter })
+    assert board.drill_session.is_some()
+    assert board.review_pass.is_none()
+    scene.input(mut board, .Key { key: .Left })
+    assert board.game.focus == .Some(51)
+    board.update(.Tool { tool: .Undo }, mut cmds, 0)
+    assert board.retry_hidden && board.retry_moment.is_some()
+    board.update(.Choose { command: .New }, mut cmds, 0)
+    assert board.game.panel == .ConfirmNew
+    board.update(.Choose { command: .Cancel }, mut cmds, 0)
+    assert board.game.panel == .Closed && board.retry_moment.is_some()
+    scene.input(mut board, .Key { key: .Char { ch: 'h' } })
+    assert board.drill_session is .Some(session) && session.had_miss
+    assert board.advice.is_some() && !board.retry_hidden && board.hint_search.is_none()
+    scene.input(mut board, .Key { key: .Escape })
+    assert board.review.is_none() && board.game.record() == live
+    assert board.search.is_some() && board.generation != stale
+    board.update(.Think { generation: stale, ply: 1 }, mut cmds, 0)
+    assert board.game.record() == live && board.search.is_some()
+    board.update_with_search(.Think { generation: board.generation, ply: 1 }, mut cmds, 0) { mut s, _now =>
+        let _ = s.advance(std.u64.MAX, 128)
+        true
+    }
+    assert board.game.position.ply == 2 && board.search.is_none()
+}
+
+test "Learn opens Games from an etude without leaving a trainer on the saved board" {
+    let board = bot_board(true)
+    let game = Game.opening()
+    assert game.position.play(51, 35)
+    board.recent.push(Recent { id: 9, timestamp: 1000, game: move game })
+    let cmds = ui.Cmds.new<Msg>()
+    board.update(.Tool { tool: .KnightMaze }, mut cmds, 0)
+    assert board.knight_maze.is_some()
+    board.update(.Tool { tool: .History }, mut cmds, 0)
+    board.update(.Tool { tool: .Open { index: 0 } }, mut cmds, 0)
+    assert board.game_id == 9 && board.game.position.notation() == "1. d4"
+    assert board.knight_maze.is_none() && board.etude_mode == .None && board.review.is_none()
+}
+
+test "Learn restores live orientation and overlays after the final story moment" {
+    let board = bot_board(true)
+    board.game.human = .Black
+    board.rotated = true
+    board.endgame_lens_on = true
+    board.plan_arrows_on = true
+    let live = board.game.record()
+    let cmds = ui.Cmds.new<Msg>()
+    board.update(.Tool { tool: .StartStory { index: 0 } }, mut cmds, 0)
+    assert board.active_story.is_some()
+    for _ in 0..board.story_key_list.len() { board.update(.Tool { tool: .NextStoryMoment }, mut cmds, 0) }
+    assert board.review.is_none() && board.game.record() == live
+    assert board.rotated && board.endgame_lens_on && board.plan_arrows_on
+}
+
+test "Learn keeps imported annotations and live arrows separate from exercises" {
+    let board = bot_board(true)
+    assert board.load_document("1. e4 {Center control [%cal Ge2e4]} e5 *", false)
+    let pgn = board.export_study_pgn()
+    assert pgn.contains("[%cal")
+    let arrow = BoardMark { origin: Square(62), target: Square(45), color: .Sky }
+    board.marks.push(arrow)
+    let cmds = ui.Cmds.new<Msg>()
+    for tool in [Tool.StartPuzzle { index: STARTER_PUZZLE }, .StartStory { index: 0 }, .StartEndgame { index: 3 }] {
+        board.update(.Tool { tool }, mut cmds, 0)
+        assert board.review.is_some() && board.marks.is_empty()
+        board.update(.Tool { tool: .Return }, mut cmds, 0)
+        assert board.export_study_pgn() == pgn
+        assert board.marks.len() == 1 && board.marks[0] == arrow
+    }
+}
+
+test "Learn can switch directly out of opening and endgame sparring" {
+    let board = bot_board(true)
+    let cmds = ui.Cmds.new<Msg>()
+    let live = board.game.record()
+    for tool in [Tool.StartEndgame { index: 3 }, .StartTabiya { index: 0 }] {
+        board.update(.Tool { tool }, mut cmds, 0)
+        assert board.review.is_some()
+        board.update(.Tool { tool: .Learn }, mut cmds, 0)
+        assert board.shelf == .Learn && board.review.is_none()
+        assert board.game.record() == live && board.variation.is_none()
+    }
+}
+
+test "Learn topics and puzzle paging work with the keyboard" {
+    let board = bot_board(true)
+    let none = ui.ImageId.none()
+    board.images.pieces = Vec.filled(36, (none, none))
+    let scene = ui.Scene.open<Msg>(CAPACITY, MIN_WIDTH, MIN_HEIGHT + title_height())
+    let window = ui.Window.headless(.Dark)
+    let _ = scene.step_outline(board, mut window, ui.OutlineText {})
+    scene.input(mut board, .Key { key: .Char { ch: 'l' } })
+    assert board.shelf == .Learn
+    assert_learn_layout(board)
+    for topic in [Shelf.Puzzles, .Etudes, .Dojo, .Stories, .Plans, .Drills] {
+        let previous = board.tool_cursor
+        scene.input(mut board, .Key { key: .Tab })
+        scene.input(mut board, .Key { key: .Enter })
+        assert board.shelf == topic && board.learn_browsing
+        assert_learn_layout(board)
+        let _ = scene.step_outline(board, mut window, ui.OutlineText {})
+        if topic == .Puzzles {
+            for _ in 0..4 { scene.input(mut board, .Key { key: .Down }) }
+            assert board.study_key(.Confirm) == .Some(.StartPuzzle { index: 3 })
+            let _ = scene.step_outline(board, mut window, ui.OutlineText {})
+        }
+        scene.input(mut board, .Key { key: .Escape })
+        assert board.shelf == .Learn && board.tool_cursor == previous + 1
+        let _ = scene.step_outline(board, mut window, ui.OutlineText {})
+    }
+    scene.input(mut board, .Key { key: .Escape })
+    assert board.shelf == .Closed
+    scene.input(mut board, .Key { key: .Char { ch: 'g' } })
+    assert board.shelf == .History
+}
+
+priv fn assert_learn_layout(board: Board) {
+    for size in [(MIN_WIDTH, MIN_HEIGHT), (780.0f32, MIN_HEIGHT), (960.0f32, 700.0f32)] {
+        let scene = ui.Scene.open<Msg>(CAPACITY, size.0, size.1 + title_height())
+        let window = ui.Window.headless(.Dark)
+        let _ = scene.step_outline(board, mut window, ui.OutlineText {})
+        for f in ui.lint_layout(scene, ui.LayoutLintConfig {}) {
+            assert f.rule != .CanvasOverflow && f.rule != .ContentOverflow && f.rule != .ClipSlice && f.rule != .SiblingOverlap
+        }
+    }
+}
+
+test "Learn loads persisted mistakes and opens due practice before the starter" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let board = bot_board(true)
+        let slot = SaveSlot.in_directory("/learn")
+        board.save_slot = .Some(slot.clone())
+        let .Some(puzzle) = offline_puzzle(1) else { assert false; return }
+        let .Some(drill) = puzzle.to_drill(1000) else { assert false; return }
+        let id = drill.id
+        let due: Vec<Drill> = [move drill]
+        assert slot.store_drills(due)
+
+        let cmds = ui.Cmds.new<Msg>()
+        board.update_native(.Tool { tool: .Learn }, mut cmds)
+        assert board.shelf == .Learn && board.drills.len() == 1
+        assert board.study_key(.Confirm) == .Some(.PracticeDrills)
+        let none = ui.ImageId.none()
+        board.images.pieces = Vec.filled(36, (none, none))
+        assert_learn_layout(board)
+        let scene = ui.Scene.open<Msg>(CAPACITY, MIN_WIDTH, MIN_HEIGHT + title_height())
+        let window = ui.Window.headless(.Dark)
+        press_control(mut scene, mut window, mut board, 75.0, 120.0)
+        assert board.current_drill() is .Some(active) && active.id == id
+        assert board.ephemeral_drills.is_empty()
+        board.update_native(.Tool { tool: .Return }, mut cmds)
+        assert board.review.is_none() && board.game.position.ply == 0
+        assert !board.drills_dirty
+
+        let saved = Game.opening()
+        assert saved.position.play(52, 36)
+        board.pending_resume = .Some(move saved)
+        board.update_native(.Tool { tool: .StartPuzzle { index: STARTER_PUZZLE } }, mut cmds)
+        assert board.drill_session.is_some() && board.pending_resume.is_some()
+        board.update_native(.Tool { tool: .Return }, mut cmds)
+        assert board.can_continue()
+    }
+}

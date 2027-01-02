@@ -17,10 +17,15 @@ fn Kind.letter(k: Kind) -> str {
     }
 }
 
+priv fn Layout.is_castle_move(p: Layout, a: u64, b: u64, piece: Piece) -> bool {
+    piece.kind == .King && ((a.to_i64() - b.to_i64()).abs() == 2 ||
+        p.cells[b] == .Some(Piece { side: piece.side, kind: .Rook }))
+}
+
 fn Layout.algebraic(p: Layout, m: Move, piece: Piece) -> str {
     let a = m.origin
     let b = m.target
-    if piece.kind == .King && (a.to_i64() - b.to_i64()).abs() == 2 {
+    if p.is_castle_move(a, b, piece) {
         return if b > a { "O-O" } else { "O-O-O" }
     }
     let capture = p.capture(a, b)
@@ -28,17 +33,7 @@ fn Layout.algebraic(p: Layout, m: Move, piece: Piece) -> str {
     if piece.kind == .Pawn {
         if capture { s.push(file_name(a)) }
     } else {
-        let ambiguous = false
-        let same_file = false
-        let same_rank = false
-        for i in 0..64 {
-            if i == a || p.cells[i] != .Some(piece) || !p.allows(i, b) { continue }
-            ambiguous = true
-            if i % 8 == a % 8 { same_file = true }
-            if i / 8 == a / 8 { same_rank = true }
-        }
-        if ambiguous && (!same_file || same_rank) { s.push(file_name(a)) }
-        if same_file { s.push("${8 - a / 8}") }
+        s.push(p.disambiguation(a, b, piece))
     }
     if capture { s.push("x") }
     s.push("${file_name(b)}${8 - b / 8}")
@@ -49,9 +44,99 @@ fn Layout.algebraic(p: Layout, m: Move, piece: Piece) -> str {
 @derive(Copy, Eq)
 enum SpeechStyle { Concise, Verbose }
 
+@derive(Copy, Eq)
+enum NotationStyle { San, Fan, Plain }
+
+priv fn Kind.figurine(k: Kind, side: Side) -> str {
+    match (side, k) {
+        (.White, .Pawn) => "♙"
+        (.White, .Knight) => "♘"
+        (.White, .Bishop) => "♗"
+        (.White, .Rook) => "♖"
+        (.White, .Queen) => "♕"
+        (.White, .King) => "♔"
+        (.Black, .Pawn) => "♟"
+        (.Black, .Knight) => "♞"
+        (.Black, .Bishop) => "♝"
+        (.Black, .Rook) => "♜"
+        (.Black, .Queen) => "♛"
+        (.Black, .King) => "♚"
+    }
+}
+
+fn Layout.san_move(p: Layout, m: Move) -> str {
+    let .Some(piece) = p.cells[m.origin] else { return "" }
+    let .Some(next) = p.after(m) else { return "" }
+    let s = p.algebraic(m, piece)
+    if next.checked(next.turn) {
+        s.push(if next.has_move() { "+" } else { "#" })
+    }
+    s
+}
+
+// Some coaching and review callers display an algebraic fallback for invalid moves.
+fn Layout.san_or_algebraic(p: Layout, m: Move) -> str {
+    let .Some(piece) = p.cells[m.origin] else { return "" }
+    let san = p.algebraic(m, piece)
+    if p.after(m) is .Some(next) && next.checked(next.turn) {
+        san.push(if next.has_move() { "+" } else { "#" })
+    }
+    san
+}
+
+fn Layout.fan(p: Layout, m: Move) -> str {
+    let a: u64 = m.origin
+    let b: u64 = m.target
+    let .Some(piece) = p.cells[a] else { return "" }
+    let .Some(next) = p.after(m) else { return "" }
+    let s = ""
+    if p.is_castle_move(a, b, piece) {
+        s = if b > a { "O-O" } else { "O-O-O" }
+    } else {
+        let capture = p.capture(a, b)
+        if piece.kind == .Pawn {
+            if capture { s.push(file_name(a)) }
+        } else {
+            s = piece.kind.figurine(piece.side)
+            s.push(p.disambiguation(a, b, piece))
+        }
+        if capture { s.push("x") }
+        s.push(square_name(b))
+        if m.promotion is .Some(promo) {
+            s.push("=${promo.kind().figurine(piece.side)}")
+        }
+    }
+    if next.checked(next.turn) {
+        s.push(if next.has_move() { "+" } else { "#" })
+    }
+    s
+}
+
 fn square_name(square: u64) -> str {
     if square >= 64 { return "" }
     "${file_name(square)}${8 - square / 8}"
+}
+
+// Coordinates are deliberately lowercase; UCI promotion letters accept either case.
+fn parse_square_bytes(f: u8, r: u8) -> Option<Square> {
+    if f < 97 || f > 104 || r < 49 || r > 56 { return .None }
+    Square.check((56 - r.to_u64()) * 8 + (f.to_u64() - 97))
+}
+
+fn parse_uci_move(uci: str) -> Option<Move> {
+    if uci.len() != 4 && uci.len() != 5 { return .None }
+    let .Some(a) = parse_square_bytes(uci.byte(0), uci.byte(1)) else { return .None }
+    let .Some(b) = parse_square_bytes(uci.byte(2), uci.byte(3)) else { return .None }
+    let promo: Option<Promotion> = if uci.len() == 5 {
+        match uci.byte(4) {
+            113 | 81 => .Some(.Queen)
+            114 | 82 => .Some(.Rook)
+            98 | 66 => .Some(.Bishop)
+            110 | 78 => .Some(.Knight)
+            _ => return .None
+        }
+    } else { .None }
+    Move.from_indices(a, b, promo)
 }
 
 fn Kind.spoken_name(k: Kind) -> str {
@@ -111,9 +196,7 @@ fn Layout.spoken_move(p: Layout, m: Move, style: SpeechStyle) -> str {
     let b: u64 = m.target
     let .Some(piece) = p.cells[a] else { return "" }
     let suffix = spoken_outcome_suffix(p.after(m))
-    let is_castle = piece.kind == .King &&
-        ((a.to_i64() - b.to_i64()).abs() == 2 ||
-         p.cells[b] == .Some(Piece { side: piece.side, kind: .Rook }))
+    let is_castle = p.is_castle_move(a, b, piece)
     if is_castle {
         let kingside = b > a
         let base = match style {
@@ -331,4 +414,43 @@ fn Position.spoken_last(p: Position, style: SpeechStyle) -> str {
     let .Some(m) = p.last else { return "" }
     let .Some(before) = p.previous_layout else { return spoken_san(p.notation()) }
     before.spoken_move(m, style)
+}
+
+fn Layout.plain_move(p: Layout, m: Move) -> str {
+    let a: u64 = m.origin
+    let b: u64 = m.target
+    let .Some(piece) = p.cells[a] else { return "" }
+    let after = p.after(m)
+    if after.is_none() { return "" }
+    let suffix = spoken_outcome_suffix(after)
+    if p.is_castle_move(a, b, piece) {
+        let kingside = b > a
+        return "${spoken_side(piece.side)} castles ${if kingside { "kingside" } else { "queenside" }}$suffix"
+    }
+    let origin_sq = square_name(a)
+    let target_sq = square_name(b)
+    let is_ep = piece.kind == .Pawn && p.cells[b].is_none() && a % 8 != b % 8
+    let out = if m.promotion is .Some(promo) {
+        if p.cells[b].is_some() {
+            "Pawn captures and promotes to ${promo.kind().spoken_title()} on $target_sq"
+        } else {
+            "Pawn promotes to ${promo.kind().spoken_title()} on $target_sq"
+        }
+    } else if is_ep {
+        "Pawn captures en passant on $target_sq"
+    } else if p.cells[b].is_some() {
+        "${piece.kind.spoken_title()} captures on $target_sq"
+    } else {
+        "${piece.kind.spoken_title()} moves from $origin_sq to $target_sq"
+    }
+    out.push(suffix)
+    out
+}
+
+fn Layout.format_move(p: Layout, m: Move, style: NotationStyle) -> str {
+    match style {
+        .San => p.san_move(m)
+        .Fan => p.fan(m)
+        .Plain => p.plain_move(m)
+    }
 }

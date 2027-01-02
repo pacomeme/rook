@@ -161,7 +161,7 @@ components:
 
 ## Overview
 
-Open Rook and move a pawn. On a fresh board you play White against **Rook · Normal**. If there’s a game to resume, put the pieces back where you left them. The first frame is playable either way. A single strip beneath the board answers three questions: **whose move, what just happened, who’s across the board?**
+Open Rook and move a pawn. On a fresh board you play White against **Rook · Adaptive**. If there’s a game to resume, put the pieces back where you left them. The first frame is playable either way. A single strip beneath the board answers three questions: **whose move, what just happened, who’s across the board?**
 
 **Two rooks, one moving line.** A rook stands at each end of the strip, like the two corners of a back rank. Both seats are occupied. A short apricot line passes from one foot to the other with each move. Flip the board and the seats stay put. Cover the words and you can still tell whose turn it is.
 
@@ -185,16 +185,17 @@ Keep “White to move” together. Give move numbers tabular widths and preserve
 
 ### First frame
 
-Below the native title bar, start with **576 × 672 points** of content: eight 72-point squares across, eight down, then two 48-point rows. The board meets the content edges. In browser play, center the same pair beneath a compact header with Games and New game. White starts at the bottom, with a dark a1 at lower left. When playing Black, bring Black nearest. Keep every square flush with its neighbors.
+Below the native title bar, start with **576 × 672 points** of content: eight 72-point squares across, eight down, then two 48-point rows. The board meets the content edges. In browser play, center the same pair beneath a compact header. Keep **Learn** and **Games** visible from play, including at narrow widths. White starts at the bottom, with a dark a1 at lower left. When playing Black, bring Black nearest. Keep every square flush with its neighbors.
 
 Give the strip 12-point side insets and 8-point gaps. At left, a 24-point rook precedes the turn. At right, the opponent label, chevron and other rook open **Play options**. Leave the center quiet until the first move. Then make the notation itself open the timeline. Separate the second row with a fine rule. Pair each action with a familiar icon.
 
 ```text
-Opening      [White] Your move                      Rook · Normal ⌄ [Black]
-After e4     [White] Rook thinking     1. e4 ⌄      Rook · Normal ⌄ [Black]
-As Black     [Black] Your move         1. e4 ⌄      Rook · Normal ⌄ [White]
+Opening      [White] Your move                    Rook · Adaptive ⌄ [Black]
+After e4     [White] Rook thinking     1. e4 ⌄    Rook · Adaptive ⌄ [Black]
+As Black     [Black] Your move         1. e4 ⌄    Rook · Adaptive ⌄ [White]
 Shared       [White] Black to move     1. e4 ⌄        Two players ⌄ [Black]
-Actions        Undo      Hint       Flip                  Settings    More
+Desktop      Play  Learn  Games      Undo   Hint   Flip   Settings   More
+Browser        Undo      Hint       Flip                  Settings    More
 ```
 
 Against Rook, you sit on the left. In **Two players**, White sits on the left. Center an 18 × 2 apricot mark under the moving side’s rook, echoing the destination underline. Give the black miniature a continuous ivory keyline and a solid ivory foot so it stays distinct against charcoal. Retire the marker at game end.
@@ -250,13 +251,15 @@ Place ranks at the upper left of the leftmost file and files at the lower right 
 
 ### Play and finish
 
-The right seat groups **Rook / Two players**, **Easy / Normal / Hard** and **White / Random / Black**. A difficulty change keeps the position. Confirm a switch that starts over, including a random draw that gives the player the same side. Undo takes back one move on a shared board; against Rook, return to the player’s decision, including taking back Rook’s reply when needed. Keep a draw offer visible beside the turn until answered. Confirm resignation.
+The right seat groups **Rook / Two players**, difficulty, style and **White / Random / Black**. A difficulty change keeps the position. Confirm a switch that starts over, including a random draw that gives the player the same side. Undo takes back one move on a shared board; against Rook, return to the player’s decision, including taking back Rook’s reply when needed. Keep a draw offer visible beside the turn until answered. Confirm resignation.
 
-Show the result, reason and move count. Offer **Review**, **Rematch** and **New game**. When a tactic stands out, add one sentence and an **Explore** action labeled with the move number. Rematch changes sides against Rook. New game keeps the chosen side, opponent and difficulty.
+Show the result, reason and move count. Keep the final position visible while analysis finishes. Offer **Review**, **Rematch** and **New game**. When a decision is worth revisiting, name the move number and offer a direct **Retry** action. Against Rook, choose the human’s decision. A game with no clear mistake still has a complete review. Rematch changes sides against Rook. New game keeps the chosen side, opponent and difficulty.
 
 ### Moves, games and tools
 
-Lead native **More** with **Moves / Games / Tools**. Moves is this scoresheet, Games is the local history, Tools holds undo, flip, coaching and exchange. The browser gives Games a header button and lists individual tools in More.
+**Play** is the board. Keep **Learn** and **Games** directly accessible without a trip through Tools. **Moves** is the current scoresheet. Keep game actions and file exchange available in **More**. Use the same destination names in the interface, shortcuts and accessible labels.
+
+- **Learn.** Lead with a playable exercise. Offer practice from the player’s games when due and a starter challenge on a fresh installation. An empty collection of mistakes must never block the first lesson. Give puzzles, endgames, stories and openings clear names. Use miniature boards that match the positions they open. Preserve the player’s game and orientation throughout practice.
 
 - **Moves.** Start with the initial position, including an imported setup. Pair White and Black in reading order. Mark the current move and let every entry take the player to the position just after it. On desktop show six pairs per page.
 - **Games.** Show recent games first. Give each row a miniature of its actual position, opponent and level, date, progress or result. Read those details as one control. Fit five rows in the native Games window and three in its inline fallback. Before the first move, say when games will appear.
@@ -278,7 +281,7 @@ Lead native **More** with **Moves / Games / Tools**. Moves is this scoresheet, G
 
 **Blunder guard** shows the attempted move in muted apricot. Show the opponent’s reply in red only during **Preview**, after the attempted move has landed. Keep the final position clear when offering to enable the guard.
 
-**Explore** returns to the position just before a tactic. Let the player try a move before revealing the arrow and explanation with **Show idea**. If no tactic qualifies, omit Explore. Keep the evaluation chart and key moments on the review timeline, away from live play.
+**Retry** restores the position immediately before the decision. Give a clue and keep the answer hidden until requested. After an unsuccessful attempt, leave the original position ready for another try. After a successful attempt, show the move and explain it. One action returns to the original result. Keep the evaluation chart and key moments on the review timeline, away from live play.
 
 ### Sharing
 
@@ -302,5 +305,6 @@ The sliders icon opens Settings. Focus the selected set. Treat Graphite, Prism a
 - Do test `23... Nfxe4+`, a long scoresheet and a wrapped error at minimum width with enlarged text. Reach promotion and Return using only the keyboard.
 - Do preview Prism and sounds, reset and press Escape. Repeat with Done and check the saved choices on relaunch.
 - Do retry a missed mate, play a variation against Rook and return during its reply. The original score and result must survive untouched.
+- Do open Learn with no saved games, start an exercise and return. Repeat with a position due for practice. Check both paths on a narrow board.
 - Don’t erase a game on a failed import, announce a failed copy as successful or mistake a quiet position for proof of perfect play.
 - Don’t crowd the playing board with a permanent evaluation bar, move column or decorative launch sequence.

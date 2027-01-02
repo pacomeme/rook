@@ -37,7 +37,7 @@ priv fn Board.import_file(mut b: Board, path: str) -> str needs { std.sys.Fs } {
     "PGN opened."
 }
 
-fn Board.launch(mut b: Board, args: Vec<str>) needs { Platform, std.sys.Fs, std.sys.Clock } {
+fn Board.launch(mut b: Board, args: Vec<str>, mut scene: ui.Scene<Msg>) needs { Platform, std.sys.Fs, std.sys.Clock } {
     let .Some(finder) = document_path(LAUNCH_FILE) else {
         b.notice = "Can’t open Finder document."
         return
@@ -57,8 +57,12 @@ fn Board.launch(mut b: Board, args: Vec<str>) needs { Platform, std.sys.Fs, std.
     }
     let notice = b.import_file(path)
     if b.dirty_document {
-        let cmds = ui.Cmds.new<Msg>()
-        b.update_native(.Tool { tool: .ImportPgn }, mut cmds)
+        // A finished PGN schedules review during import. Deliver its timer
+        // to the window even when Finder opened the file at launch.
+        let pending = ui.Cmds.new<Msg>()
+        let event = Msg.Tool { tool: .ImportPgn }
+        b.update_native(event, mut pending)
+        b.dispatch_pending(mut scene, event, mut pending)
         if !b.notice.is_empty() { return }
     }
     b.notice = notice
@@ -76,17 +80,18 @@ fn Board.platform_action(mut b: Board, event: Msg, host: u64) -> str
         let .Some(text) = ui.engine.host_clipboard_read(host) else { return "Clipboard has no text." }
         if !b.load_document(text, true) { return "Clipboard has no valid FEN." }
         return "Position pasted."
-    } else if tool == .ImportPgn || tool == .ExportPgn {
+    } else if tool == .ImportPgn || tool == .ExportPgn || tool == .ExportStudyPgn {
         let .Some(path) = document_path(if tool == .ImportPgn { OPEN_FILE } else { SAVE_FILE }) else {
             if std.os.target() is .Linux { return "Can’t open dialog. Check Zenity or KDialog." }
             return "Can’t open file dialog."
         }
         if path.is_empty() { return "" }
         if tool == .ImportPgn { return b.import_file(path) }
-        std.sys.Fs.write_atomic(path, std.bytes.of_str(b.game.position.pgn())) catch {
+        let pgn_text = if tool == .ExportStudyPgn { b.export_study_pgn() } else { b.game.position.pgn() }
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(pgn_text)) catch {
             std.sys.IoError { .. } => return "Can’t save PGN in this location."
         }
-        return "PGN exported."
+        return if tool == .ExportStudyPgn { "Study PGN exported." } else { "PGN exported." }
     }
     ""
 }

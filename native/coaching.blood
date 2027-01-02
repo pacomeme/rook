@@ -1,5 +1,21 @@
 namespace rook
 
+fn ui_alert_color(high_contrast: bool) -> u32 {
+    if high_contrast { okabe_ito_tokens().alert } else { 0xFF9792 }
+}
+
+fn ui_accent_color(high_contrast: bool) -> u32 {
+    if high_contrast { okabe_ito_tokens().focus } else { ACCENT }
+}
+
+fn ui_sky_color(high_contrast: bool) -> u32 {
+    if high_contrast { okabe_ito_tokens().accent_soft } else { 0x8ECAE6 }
+}
+
+fn ui_good_color(high_contrast: bool) -> u32 {
+    if high_contrast { okabe_ito_tokens().accent } else { 0x8CD8A0 }
+}
+
 priv fn fit_study_w(mut v: ui.View<Msg>, text: str, min_w: f64) -> f64 {
     let measured = v.measure_text(text, ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)).to_f64().ceil() + 16.0
     std.num.max(min_w, measured)
@@ -25,11 +41,20 @@ priv fn strip_accent_bar(mut v: ui.View<Msg>, rgb: u32, alpha: f32 = 0.94) {
 // Keep coaching in the space already reserved for controls. The arrow uses
 // the same snapped square centres as hit testing, even on a flipped board.
 fn coaching_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
-    block(mut v, "strip", 0.0, 0.0, w, STRIP, solid(mut v, b.preview().set.palette().strip))
+    let hc = b.preview().high_contrast
+    let alert_rgb = ui_alert_color(hc)
+    let accent_rgb = ui_accent_color(hc)
+    let sky_rgb = ui_sky_color(hc)
+    let good_rgb = ui_good_color(hc)
+    block(mut v, "strip", 0.0, 0.0, w, STRIP, solid(mut v, b.preview().palette().strip))
     let previewing = b.preview_layout.is_some()
     let can_preview = previewing || b.preview_source_moves().len() >= 2
+    if b.postgame_retry {
+        postgame_retry_controls(mut v, b, w, can_preview)
+        return
+    }
     if !b.threat.is_active() && b.blunder is .Some(bw) {
-        strip_accent_bar(mut v, 0xFF9792)
+        strip_accent_bar(mut v, alert_rgb)
         let play_cap = if w >= 380.0 { "Play anyway" } else { "Play" }
         let play_w = fit_study_w(mut v, play_cap, if w >= 420.0 { 92.0 } else { 58.0 })
         let back_w = fit_study_w(mut v, "Try again", if w >= 420.0 { 78.0 } else { 70.0 })
@@ -48,15 +73,198 @@ fn coaching_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
         let title_w = std.num.max(64.0, right_x - 22.0)
         v.stack("idea", at(16.0, 12.0)) { mut v =>
             v.text_box("label", bw.title, .Fixed { pt: title_w.to_f32() }, .Hug,
-                text_style(mut v, 14.5, ui.FACE_SEMIBOLD, 0xFF9792))
+                text_style(mut v, 14.5, ui.FACE_SEMIBOLD, alert_rgb))
             v.describe_live_polite()
         }
-        let body = if previewing && !b.preview_label.is_empty() { b.preview_label.clone() } else { bw.detail.clone() }
+        let raw_body = if previewing && !b.preview_label.is_empty() { b.preview_label.clone() }
+            else if b.display.notation != .San && b.game.position.layout.after(bw.move_played).is_some() {
+                let fmt = b.game.position.layout.format_move(bw.move_played, b.display.notation)
+                "$fmt — ${bw.detail}"
+            } else { bw.detail.clone() }
         let body_y = title_body_y(mut v, bw.title, title_w)
         v.stack("explanation", at(16.0, body_y)) { mut v =>
-            v.text_box("message", body, .Fixed { pt: (w - 32.0).to_f32() }, .Hug,
+            v.text_box("message", raw_body, .Fixed { pt: (w - 32.0).to_f32() }, .Hug,
                 text_style(mut v, 13.0, ui.FACE_MEDIUM, LABEL))
             v.describe_live_polite()
+        }
+        return
+    }
+    if b.inspect_mode {
+        strip_accent_bar(mut v, sky_rgb)
+        study_button(mut v, "dismiss", w - 42.0, 8.0, 32.0, "×", .Dismiss, 0, false, "Close inspector")
+        let title = if b.inspected_piece is .Some(ip) { ip.title.clone() } else { "Inspect" }
+        let detail = if !b.inspected_summary.is_empty() { b.inspected_summary.clone() }
+            else if b.inspected_piece is .Some(ip) { ip.detail.clone() }
+            else { "Select a square to see its role." }
+        label(mut v, "role", 16.0, 12.0, fit_text_line(mut v, title, ui.Font.sized(14.0, ui.FACE_SEMIBOLD), w - 64.0),
+            text_style(mut v, 14.0, ui.FACE_SEMIBOLD, sky_rgb))
+        v.stack("explanation", at(16.0, 42.0)) { mut v =>
+            v.text_box("message", detail, .Fixed { pt: (w - 32.0).to_f32() }, .Hug,
+                text_style(mut v, 13.0, ui.FACE_MEDIUM, LABEL))
+            v.describe_live_polite()
+        }
+        return
+    }
+    if b.counterfactual is .Some(cf) {
+        let cf_color = if cf.win_drop_pct >= 6 { alert_rgb } else { good_rgb }
+        strip_accent_bar(mut v, cf_color)
+        let right_x = w - 42.0
+        study_button(mut v, "dismiss", right_x, 8.0, 32.0, "×", .Dismiss, 0, false, "Close counterfactual")
+        if can_preview {
+            let prev_cap = if previewing { "Stop" } else { "Preview" }
+            let prev_w = fit_study_w(mut v, prev_cap, 64.0)
+            right_x -= prev_w + 4.0
+            study_button(mut v, "preview", right_x, 8.0, prev_w, prev_cap, .PreviewLine, 0, !previewing,
+                if previewing { "Stop preview" } else { "Preview refutation line" })
+        }
+        let title_w = std.num.max(64.0, right_x - 22.0)
+        v.stack("idea", at(16.0, 12.0)) { mut v =>
+            v.text_box("label", cf.title, .Fixed { pt: title_w.to_f32() }, .Hug,
+                text_style(mut v, 14.5, ui.FACE_SEMIBOLD, cf_color))
+            v.describe_live_polite()
+        }
+        let cf_body = if previewing && !b.preview_label.is_empty() { b.preview_label.clone() }
+            else if b.display.notation != .San && b.game.position.layout.after(cf.attempt).is_some() {
+                let fmt = b.game.position.layout.format_move(cf.attempt, b.display.notation)
+                "$fmt: ${cf.detail}"
+            } else { cf.detail.clone() }
+        let body_y = title_body_y(mut v, cf.title, title_w)
+        v.stack("explanation", at(16.0, body_y)) { mut v =>
+            v.text_box("message", cf_body, .Fixed { pt: (w - 32.0).to_f32() }, .Hug,
+                text_style(mut v, 13.0, ui.FACE_MEDIUM, LABEL))
+            v.describe_live_polite()
+        }
+        return
+    }
+    if b.gut_check is .Some(gc) {
+        let gc_color = if gc.matched { good_rgb } else { accent_rgb }
+        strip_accent_bar(mut v, gc_color)
+        let right_x = w - 42.0
+        study_button(mut v, "dismiss", right_x, 8.0, 32.0, "×", .Dismiss, 0, false, "Close gut check")
+        if !gc.matched {
+            let jump_w = fit_study_w(mut v, "Go to move", 84.0)
+            right_x -= jump_w + 4.0
+            study_button(mut v, "jump", right_x, 8.0, jump_w, "Go to move", .Seek { ply: gc.peak_ply }, 0, true, "Jump to turning point")
+        }
+        let title_w = std.num.max(64.0, right_x - 22.0)
+        v.stack("idea", at(16.0, 12.0)) { mut v =>
+            v.text_box("label", gc.title, .Fixed { pt: title_w.to_f32() }, .Hug,
+                text_style(mut v, 14.5, ui.FACE_SEMIBOLD, gc_color))
+            v.describe_live_polite()
+        }
+        let body_y = title_body_y(mut v, gc.title, title_w)
+        v.stack("explanation", at(16.0, body_y)) { mut v =>
+            v.text_box("message", gc.detail, .Fixed { pt: (w - 32.0).to_f32() }, .Hug,
+                text_style(mut v, 13.0, ui.FACE_MEDIUM, LABEL))
+            v.describe_live_polite()
+        }
+        return
+    }
+    if b.sandbox_active {
+        let is_valid = b.sandbox_validation is .Some(sv) && sv.valid
+        strip_accent_bar(mut v, if is_valid { good_rgb } else { alert_rgb })
+        let right_x = w - 42.0
+        study_button(mut v, "dismiss", right_x, 8.0, 32.0, "×", .Return, 0, false, "Exit setup sandbox")
+        let play_w = fit_study_w(mut v, "Play", 56.0)
+        right_x -= play_w + 4.0
+        study_button(mut v, "play-setup", right_x, 8.0, play_w, "Play", .ValidateSandbox, 0, is_valid, "Play from this setup")
+        let brush_cap = if b.sandbox_brush is .Some(p) {
+            "${if p.side == .White { "W" } else { "B" }} ${p.kind.spoken_name()}"
+        } else { "Erase" }
+        let brush_w = fit_study_w(mut v, brush_cap, 68.0)
+        right_x -= brush_w + 4.0
+        study_button(mut v, "brush", right_x, 8.0, brush_w, brush_cap, .SandboxCycleBrush, 0, false, "Cycle piece brush")
+        if w >= 420.0 {
+            let turn_cap = if b.game.position.layout.turn == .White { "W move" } else { "B move" }
+            let turn_w = fit_study_w(mut v, turn_cap, 64.0)
+            right_x -= turn_w + 4.0
+            study_button(mut v, "turn", right_x, 8.0, turn_w, turn_cap, .SandboxToggleTurn, 0, false, "Toggle side to move")
+        }
+        let title_w = std.num.max(64.0, right_x - 22.0)
+        v.stack("idea", at(16.0, 12.0)) { mut v =>
+            v.text_box("label", "Board setup", .Fixed { pt: title_w.to_f32() }, .Hug,
+                text_style(mut v, 14.5, ui.FACE_SEMIBOLD, if is_valid { good_rgb } else { accent_rgb }))
+        }
+        let msg = if b.sandbox_validation is .Some(sv) { sv.message.clone() } else { "Tap squares to place pieces." }
+        v.stack("explanation", at(16.0, 42.0)) { mut v =>
+            v.text_box("message", msg, .Fixed { pt: (w - 32.0).to_f32() }, .Hug,
+                text_style(mut v, 13.0, ui.FACE_MEDIUM, LABEL))
+        }
+        return
+    }
+    if b.etude_mode != .None {
+        strip_accent_bar(mut v, sky_rgb)
+        let right_x = w - 42.0
+        study_button(mut v, "dismiss", right_x, 8.0, 32.0, "×", .Return, 0, false, "Exit etude")
+        let title = "Etude"
+        let body = ""
+        match b.etude_mode {
+            .BlindTactic => {
+                title = "Blind tactic"
+                if !b.blind_feedback.is_empty() {
+                    body = b.blind_feedback.clone()
+                } else if b.blind_tactic is .Some(bt) {
+                    let seq = ""
+                    for i in 0..bt.hidden_sans.len() {
+                        if i > 0 { seq.push(" ") }
+                        seq.push(bt.hidden_sans[i])
+                    }
+                    body = "Visualize: $seq — then play the reply."
+                }
+            }
+            .CctRadar => {
+                let check_w = fit_study_w(mut v, "Check", 62.0)
+                right_x -= check_w + 4.0
+                study_button(mut v, "check-etude", right_x, 8.0, check_w, "Check", .CheckEtude, 0, true, "Score tapped targets")
+                title = "CCT Radar"
+                if b.cct_score is .Some(sc) {
+                    body = "${sc.hits} hits · ${sc.missed} missed · ${sc.extra} extra"
+                } else {
+                    body = "Tap all legal checks and hanging pieces (${b.cct_taps.len()} selected)."
+                }
+            }
+            .KnightMaze => {
+                title = if b.knight_done { "Knight maze complete" } else { "Knight maze · ${b.knight_steps} steps" }
+                if b.knight_maze is .Some(mz) {
+                    body = "Move the knight to ${square_name(mz.goal)} (optimal ${mz.optimal_steps})."
+                }
+            }
+            .TouchCoords => {
+                if b.coord_prompt is .Some(cp) {
+                    title = "Tap ${cp.label} · ${b.coord_hits} hits"
+                }
+                body = if b.coord_hide_labels {
+                    "Labels hidden — keep finding squares by feel."
+                } else {
+                    "Tap the named square (labels hide at 25)."
+                }
+            }
+            .DeGrootSnapshot => {
+                let btn_cap = if !b.degroot_revealed { "Begin recall" } else { "Score" }
+                let btn_w = fit_study_w(mut v, btn_cap, 72.0)
+                right_x -= btn_w + 4.0
+                study_button(mut v, "check-etude", right_x, 8.0, btn_w, btn_cap, .CheckEtude, 0, true, btn_cap)
+                if !b.degroot_revealed {
+                    title = "De Groot snapshot"
+                    body = "Study the piece placement, then tap Begin recall."
+                } else if b.degroot_score is .Some(sc) {
+                    title = "Matched ${sc.exact_squares} of ${sc.expected_pieces} pieces"
+                    body = "Adjust squares or exit when ready."
+                } else {
+                    title = "Reconstruct board"
+                    body = "Tap squares to cycle pieces, then tap Score."
+                }
+            }
+            .None => {}
+        }
+        let title_w = std.num.max(64.0, right_x - 22.0)
+        v.stack("idea", at(16.0, 12.0)) { mut v =>
+            v.text_box("label", title, .Fixed { pt: title_w.to_f32() }, .Hug,
+                text_style(mut v, 14.5, ui.FACE_SEMIBOLD, sky_rgb))
+        }
+        v.stack("explanation", at(16.0, 42.0)) { mut v =>
+            v.text_box("message", body, .Fixed { pt: (w - 32.0).to_f32() }, .Hug,
+                text_style(mut v, 13.0, ui.FACE_MEDIUM, LABEL))
         }
         return
     }
@@ -79,7 +287,7 @@ fn coaching_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
     }
     if b.threat.is_active() {
         if b.threat is .Found { .. } {
-            strip_accent_bar(mut v, 0xFF9792)
+            strip_accent_bar(mut v, alert_rgb)
         } else {
             strip_accent_bar(mut v, LABEL, 0.36)
         }
@@ -96,7 +304,7 @@ fn coaching_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
                 .PreviewLine, 0, !previewing, if previewing { "Stop preview" } else { "Preview threat line" })
             heading = info.title.clone()
             detail = if previewing { b.preview_label.clone() } else { info.detail.clone() }
-            color = 0xFF9792
+            color = alert_rgb
         } else if b.game.position.check {
             heading = "Already in check"
             detail = "The king is already in check."
@@ -139,6 +347,12 @@ fn coaching_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
             } else { "Practice" }
             title = if wide { "Drill $cur_num/$total_q  ·  $status_txt" } else { "Drill $cur_num/$total_q" }
             detail = if b.retry_feedback is .Some(rf) { rf.detail.clone() }
+                else if b.drill_transform != .None {
+                    let prefix = if b.drill_transform == .ColorFlip { "Flipped colors" } else { "Mirrored board" }
+                    let clue = if drill_opt is .Some(d) && !d.nudge.is_empty() { d.nudge.clone() }
+                        else { "Find the stronger move here." }
+                    "$prefix · $clue"
+                }
                 else if drill_opt is .Some(d) { d.prompt_detail() }
                 else { "Find the stronger move here." }
             if b.retry_feedback.is_some() { title_color = 0xFF9792 }
@@ -209,6 +423,67 @@ fn coaching_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
         }
         return
     }
+    if b.active_story is .Some(study) {
+        let wide = w >= 460.0
+        let total_k = b.story_key_list.len()
+        let cur_k = std.num.min(b.story_cursor + 1, total_k)
+        let title = if b.active_story_idx is .Some(idx) && story_meta(idx) is .Some(meta) {
+            if total_k > 0 { "${meta.title}  ·  $cur_k/$total_k" } else { meta.title.clone() }
+        } else if !study.event.is_empty() {
+            study.event.clone()
+        } else {
+            "Master story"
+        }
+        let detail = "Find the master’s move."
+        let bar_rgb: u32 = ACCENT
+        let title_color: u32 = ACCENT
+        if b.story_feedback is .Some(fb) {
+            title = fb.title.clone()
+            detail = fb.detail.clone()
+            match fb.grade {
+                .Exact => { bar_rgb = 0x8CD8A0; title_color = 0x8CD8A0 }
+                .EquallyStrong => { bar_rgb = ACCENT; title_color = ACCENT }
+                .Miss => { bar_rgb = 0xFF9792; title_color = 0xFF9792 }
+            }
+        } else if b.game.position.ply > 0 && b.game.position.ply - 1 < study.main_line.len() {
+            let nid = study.main_line[b.game.position.ply - 1]
+            if nid < study.nodes.len() && !study.nodes[nid].annotation.comment.is_empty() {
+                detail = study.nodes[nid].annotation.comment.clone()
+            }
+        }
+        strip_accent_bar(mut v, bar_rgb)
+        let right_x = w - 42.0
+        study_button(mut v, "dismiss", right_x, 8.0, 32.0, "×", .Return, 0, false, "Exit story")
+        if total_k > 0 {
+            let next_cap = if b.story_cursor + 1 < total_k { if wide { "Next moment ›" } else { "Next ›" } } else { "Finish" }
+            let next_w = fit_study_w(mut v, next_cap, if wide { 96.0 } else { 66.0 })
+            right_x -= next_w + 4.0
+            study_button(mut v, "next-story", right_x, 8.0, next_w, next_cap, .NextStoryMoment, 0, true, "Next story moment")
+        }
+        if wide && b.game.position.outcome == .Playing {
+            let spar_w = fit_study_w(mut v, "Play Rook", 76.0)
+            right_x -= spar_w + 4.0
+            study_button(mut v, "spar-story", right_x, 8.0, spar_w, "Play Rook", .Practice, 0, false, "Spar Rook from this position")
+        }
+        if wide {
+            let exp_w = fit_study_w(mut v, "Export", 64.0)
+            right_x -= exp_w + 4.0
+            study_button(mut v, "export-story", right_x, 8.0, exp_w, "Export", .ExportStudyPgn, 0, false, "Export annotated study PGN")
+        }
+        let title_w = std.num.max(64.0, right_x - 22.0)
+        v.stack("idea", at(16.0, 12.0)) { mut v =>
+            v.text_box("label", title, .Fixed { pt: title_w.to_f32() }, .Hug,
+                text_style(mut v, 14.5, ui.FACE_SEMIBOLD, title_color))
+            v.describe_live_polite()
+        }
+        let body_y = title_body_y(mut v, title, title_w)
+        v.stack("explanation", at(16.0, body_y)) { mut v =>
+            v.text_box("message", detail, .Fixed { pt: (w - 32.0).to_f32() }, .Hug,
+                text_style(mut v, 13.0, ui.FACE_MEDIUM, LABEL))
+            v.describe_live_polite()
+        }
+        return
+    }
     let wide = w >= 460.0
     let right_x = w - 42.0
     study_button(mut v, "dismiss", right_x, 8.0, 32.0, "×", .Dismiss, 0, false, "Dismiss tip")
@@ -249,6 +524,12 @@ fn coaching_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
             right_x -= prev_w + 4.0
             study_button(mut v, "preview", right_x, 8.0, prev_w, prev_cap,
                 .PreviewLine, 0, false, if previewing { "Stop preview" } else { "Preview refutation" })
+        }
+        if wide && b.retry_attempt.is_some() && right_x >= 180.0 {
+            let why_w = fit_study_w(mut v, "Why not?", 72.0)
+            right_x -= why_w + 4.0
+            study_button(mut v, "why-not", right_x, 8.0, why_w, "Why not?",
+                .Counterfactual, 0, false, "Check why that move fails")
         }
         if has_story && right_x >= 122.0 {
             if has_next {
@@ -311,7 +592,10 @@ fn coaching_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
             } else if b.analyzing && a.kind == .TurningPoint && w >= 400.0 {
                 "Turning point  ·  ${a.title}"
             } else { a.title.clone() }
-            detail = a.detail.clone()
+            detail = if b.display.notation != .San && b.game.position.layout.after(a.suggestion).is_some() {
+                let fmt = b.game.position.layout.format_move(a.suggestion, b.display.notation)
+                "$fmt — ${a.detail}"
+            } else { a.detail.clone() }
             if has_next {
                 let next_cap = if wide { "Next moment ›" } else { "Next ›" }
                 let next_w = fit_study_w(mut v, next_cap, if wide { 102.0 } else { 66.0 })
@@ -373,6 +657,61 @@ fn coaching_strip(mut v: ui.View<Msg>, b: Board, w: f64) {
         v.text_box("message", body, .Fixed { pt: (w - 32.0).to_f32() }, .Hug,
             text_style(mut v, 13.0, ui.FACE_MEDIUM, LABEL))
         v.describe_live_polite()
+    }
+}
+
+priv fn postgame_retry_controls(mut v: ui.View<Msg>, b: Board, w: f64, can_preview: bool) {
+    let before = if b.retry_moment.is_some() || b.advice.is_some() { b.game.position.ply } else { b.game.position.ply.saturating_sub(1) }
+    let number = b.postgame_move_number(before)
+    let color = if b.retry_feedback is .Some(rf) {
+        if rf.accepted { ui_good_color(b.preview().high_contrast) } else { ui_alert_color(b.preview().high_contrast) }
+    } else { ui_accent_color(b.preview().high_contrast) }
+    let title = if b.retry_feedback is .Some(rf) { rf.title.clone() }
+        else if !b.retry_hidden && b.advice is .Some(a) { a.title.clone() }
+        else { "Retry move $number" }
+    let detail = if b.game.panel is .Promotion { .. } { "Choose a promotion piece." }
+        else if b.preview_layout.is_some() && !b.preview_label.is_empty() { b.preview_label.clone() }
+        else if b.retry_feedback is .Some(rf) { rf.detail.clone() }
+        else if b.advice is .Some(a) && !b.retry_hidden { a.detail.clone() }
+        else { "${b.game.position.layout.turn.name()} to move. Find a stronger move." }
+    strip_accent_bar(mut v, color)
+    let font = ui.Font.sized(14.0, ui.FACE_SEMIBOLD)
+    label(mut v, "retry-title", 16.0, 4.0, fit_text_line(mut v, title, font, w - 30.0),
+        text_style(mut v, 14.0, ui.FACE_SEMIBOLD, color), true)
+    let body_font = ui.Font.sized(12.0, ui.FACE_MEDIUM)
+    let body_style = text_style(mut v, 12.0, ui.FACE_MEDIUM, LABEL)
+    let width = w - 28.0
+    let break_at: u64 = 0
+    if v.measure_text(detail, body_font).to_f64() > width {
+        for i in 1..detail.len() {
+            if detail.byte(i) != 32u8 { continue }
+            if v.measure_text(detail[0..i], body_font).to_f64() > width { break }
+            break_at = i
+        }
+    }
+    v.stack("explanation", at(16.0, 25.0)) { mut v =>
+        if break_at > 0 {
+            label(mut v, "message", 0.0, 0.0, detail[0..break_at], body_style)
+            let rest = detail[break_at + 1..detail.len()].clone()
+            label(mut v, "continued", 0.0, 16.0, fit_text_line(mut v, rest, body_font, width), body_style)
+        } else {
+            label(mut v, "message", 0.0, 0.0, fit_text_line(mut v, detail, body_font, width), body_style)
+        }
+        v.describe_label(detail)
+        v.describe_live_polite()
+    }
+    let back_w = fit_study_w(mut v, "Back to result", 104.0)
+    study_button(mut v, "return", w - back_w - 8.0, 62.0, back_w, "Back to result", .Return)
+    if b.game.panel != .Closed { return }
+    if b.retry_hidden {
+        study_button(mut v, "reveal", 12.0, 62.0, 86.0, "Show idea", .RevealIdea)
+    } else {
+        study_button(mut v, "retry-again", 12.0, 62.0, 86.0, "Try again", .RetryGameMoment, 0, true)
+    }
+    if can_preview {
+        let previewing = b.preview_layout.is_some()
+        let caption = if previewing { "Stop" } else if b.retry_hidden { "See reply" } else { "Preview" }
+        study_button(mut v, "preview", 102.0, 62.0, fit_study_w(mut v, caption, 86.0), caption, .PreviewLine)
     }
 }
 
@@ -532,6 +871,37 @@ priv fn mark_circle(mut v: ui.View<Msg>, grid: Grid, square: u64, color: u32, al
     })
     block(mut v, "${key}c", c.x - r, c.y - r, 2.0 * r, 2.0 * r, casing)
     block(mut v, "${key}r", c.x - (r - 1.0), c.y - (r - 1.0), 2.0 * (r - 1.0), 2.0 * (r - 1.0), inner)
+}
+
+priv fn pgn_color_rgb(c: PgnColor) -> u32 {
+    match c {
+        .Green => 0x8CD8A0
+        .Red => 0xFF9792
+        .Yellow => ACCENT
+        .Blue => 0x8ECAE6
+    }
+}
+
+fn study_annotation_marks(mut v: ui.View<Msg>, b: Board, grid: Grid) {
+    let .Some(study) = b.active_story else { return }
+    let ann: Option<PgnAnnotation> = if b.game.position.ply == 0 {
+        if study.root_annotation.is_empty() { .None } else { .Some(study.root_annotation.clone()) }
+    } else if b.game.position.ply - 1 < study.main_line.len() {
+        let nid = study.main_line[b.game.position.ply - 1]
+        if nid < study.nodes.len() && !study.nodes[nid].annotation.is_empty() {
+            .Some(study.nodes[nid].annotation.clone())
+        } else { .None }
+    } else { .None }
+    let .Some(a) = ann else { return }
+    for i in 0..a.squares.len() {
+        let sq = a.squares[i]
+        mark_circle(mut v, grid, sq.square, pgn_color_rgb(sq.color), 0.78, "scsl$i")
+    }
+    for i in 0..a.arrows.len() {
+        let ar = a.arrows[i]
+        coaching_arrow(mut v, grid, Move { origin: ar.origin, target: ar.target },
+            pgn_color_rgb(ar.color), 0.78, "scal$i", 0.14)
+    }
 }
 
 fn user_marks(mut v: ui.View<Msg>, b: Board, grid: Grid) {

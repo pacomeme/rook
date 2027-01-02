@@ -11,6 +11,8 @@ struct Display {
     blunder_guard: bool = false
     blunder_prompted: bool = false
     adaptive: u64 = ADAPTIVE_DEFAULT
+    high_contrast: bool = false
+    notation: NotationStyle = .San
 }
 
 @derive(Copy, Eq)
@@ -22,15 +24,31 @@ enum Setting {
     Animate
     Sounds
     BlunderGuard
+    HighContrast
+    Notation
     Reset
     Cancel
     Done
 }
 
-const CONTROLS: [Setting; 11] = [
+const CONTROLS: [Setting; 13] = [
     .Set { set: .Graphite }, .Set { set: .Prism }, .Set { set: .Atelier },
-    .Coordinates, .Hints, .Animate, .Sounds, .BlunderGuard, .Reset, .Cancel, .Done
+    .Coordinates, .Hints, .Animate, .Sounds, .BlunderGuard,
+    .HighContrast, .Notation,
+    .Reset, .Cancel, .Done
 ]
+
+fn NotationStyle.short_label(n: NotationStyle) -> str {
+    match n {
+        .San => "SAN"
+        .Fan => "FAN"
+        .Plain => "Plain"
+    }
+}
+
+fn Display.palette(d: Display) -> Palette {
+    d.set.effective_palette(d.high_contrast)
+}
 
 @derive(Copy)
 struct Editor {
@@ -82,6 +100,12 @@ fn Board.edit(mut b: Board, control: Setting) {
         .Animate => editor.draft.animate = !editor.draft.animate
         .Sounds => editor.draft.sounds = !editor.draft.sounds
         .BlunderGuard => editor.draft.blunder_guard = !editor.draft.blunder_guard
+        .HighContrast => editor.draft.high_contrast = !editor.draft.high_contrast
+        .Notation => editor.draft.notation = match editor.draft.notation {
+            .San => .Fan
+            .Fan => .Plain
+            .Plain => .San
+        }
         .Reset => {
             let adaptive = editor.draft.adaptive
             let blunder_prompted = editor.draft.blunder_prompted
@@ -201,7 +225,7 @@ priv fn settings_contents(mut v: ui.View<Msg>, p: Point, editor: Editor, preview
             }
         }
         if full {
-            let palette = draft.set.palette()
+            let palette = if draft.high_contrast { okabe_ito_palette() } else { draft.set.palette() }
             label(mut v, "colors", inset, 222.0, "Board colors", heading)
             for i in 0..2 {
                 let x = inset + i.to_f64() * 270.0
@@ -212,7 +236,7 @@ priv fn settings_contents(mut v: ui.View<Msg>, p: Point, editor: Editor, preview
                     text_style(mut v, 13.0, ui.FACE_SEMIBOLD, INK))
             }
         }
-        label(mut v, "play", inset, if full { 312.0 } else { 114.0 }, "Play", heading)
+        label(mut v, "play", inset, if full { 312.0 } else { 112.0 }, "Play", heading)
         let rule = solid(mut v, PANEL_HOVER)
         let prefs = [draft.coordinates, draft.hints, draft.animate, draft.sounds, draft.blunder_guard]
         let titles = ["Show coordinates", "Show legal moves", "Animate moves", "Move sounds", "Blunder guard"]
@@ -232,19 +256,19 @@ priv fn settings_contents(mut v: ui.View<Msg>, p: Point, editor: Editor, preview
                 let x = if full { 24.0 + i.to_f64() * 180.0 } else { 12.0 + i.to_f64() * (card_w + card_gap) }
                 let chosen = draft.set == set
                 let colors = set.palette()
-                v.stack("set$i", at(x, if full { 56.0 } else { 35.0 })) { mut v =>
+                v.stack("set$i", at(x, if full { 56.0 } else { 34.0 })) { mut v =>
                     if chosen {
                         style.border = .Some(ui.Color.from_rgb(ACCENT, 1.0))
                         style.border_w = 2.0
                     }
                     v.button_box("choose", "", .Fixed { pt: card_w.to_f32() },
-                        .Fixed { pt: if full { 140.0 } else { 80.0 } }, v.style(style), msg)
+                        .Fixed { pt: if full { 140.0 } else { 72.0 } }, v.style(style), msg)
                     v.describe_label(set.name())
                     v.describe_radio(chosen)
                     if focused { v.request_a11y_focus(focus) }
                     let half_w: f64 = if full { 80.0 } else { (card_w - 8.0) / 2.0 }
-                    let size: f64 = if full { 80.0 } else if half_w < 44.0 { half_w.floor() } else { 44.0 }
-                    let h: f64 = if full { 100.0 } else { 48.0 }
+                    let size: f64 = if full { 80.0 } else if half_w < 42.0 { half_w.floor() } else { 42.0 }
+                    let h: f64 = if full { 100.0 } else { 44.0 }
                     let y = 4.0 + (h - size) / 2.0
                     let off_x = (half_w - size) / 2.0
                     block(mut v, "light", 4.0, 4.0, half_w, h, solid(mut v, colors.light))
@@ -252,8 +276,8 @@ priv fn settings_contents(mut v: ui.View<Msg>, p: Point, editor: Editor, preview
                     image(mut v, "knight", 4.0 + off_x, y, size, previews[i].0)
                     image(mut v, "rook", half_w + 4.0 + off_x, y, size, previews[i].1)
                     let name = if chosen { if card_w < 84.0 { "${set.name()} ✓" } else { "${set.name()}  ✓" } } else { set.name() }
-                    label(mut v, "name", if full { 12.0 } else if card_w < 84.0 { 4.0 } else { 6.0 }, if full { 112.0 } else { 57.0 }, name,
-                        text_style(mut v, if full { 13.0 } else if card_w < 84.0 { 9.5 } else { 12.0 },
+                    label(mut v, "name", if full { 12.0 } else if card_w < 84.0 { 4.0 } else { 6.0 }, if full { 112.0 } else { 52.0 }, name,
+                        text_style(mut v, if full { 13.0 } else if card_w < 84.0 { 9.5 } else { 11.5 },
                             ui.FACE_SEMIBOLD, if chosen { ACCENT } else { LABEL }))
                     v.decorative()
                 }
@@ -280,6 +304,43 @@ priv fn settings_contents(mut v: ui.View<Msg>, p: Point, editor: Editor, preview
                     block(mut v, "knob", track_x + (if on { 16.0 } else { 2.0 }), top + 2.0, 14.0, 14.0, knob)
                 }
                 if row + 1 < prefs.len() { block(mut v, "line$i", x + pad, y + height - 1.0, width - 2.0 * pad, 1.0, rule) }
+            } else if control == .HighContrast || control == .Notation {
+                let is_hc = control == .HighContrast
+                let pill_w: f64 = if full { 176.0 } else { ((panel_w - 78.0) / 2.0).floor() }
+                let pill_h: f64 = if full { 28.0 } else { 23.0 }
+                let pill_x: f64 = if full {
+                    if is_hc { 188.0 } else { 376.0 }
+                } else {
+                    if is_hc { 64.0 } else { 70.0 + pill_w }
+                }
+                let pill_y: f64 = if full { 307.0 } else { 109.0 }
+                let active_hc = is_hc && draft.high_contrast
+                let active_not = !is_hc && draft.notation != .San
+                let active_bg = if active_hc { okabe_ito_tokens().accent } else if active_not { ACCENT } else { 0x303435 }
+                let fg_rgb = if active_not { INK } else { LABEL }
+                let cap = if is_hc {
+                    if pill_w < 104.0 { if draft.high_contrast { "Okabe-Ito ✓" } else { "Okabe-Ito" } }
+                    else if draft.high_contrast { "High contrast ✓" }
+                    else { "High contrast" }
+                } else {
+                    if pill_w < 104.0 { draft.notation.short_label() }
+                    else { "Notation: ${draft.notation.short_label()}" }
+                }
+                let pill_style = v.style(ui.Style {
+                    bg: .Some(ui.Color.from_rgb(active_bg, 1.0)),
+                    hover_bg: .Some(ui.Color.from_rgb(if active_not { 0xFFC999 } else { PANEL_HOVER }, 1.0)),
+                    color: .Some(ui.Color.from_rgb(fg_rgb, 1.0)),
+                    radius: 5.0,
+                    border: if focused { .Some(ui.Color.from_rgb(ACCENT, 1.0)) } else { .None },
+                    border_w: if focused { 1.5 } else { 0.0 },
+                    font: ui.Font.aligned(if full { 12.0 } else { 10.5 }, ui.FACE_MEDIUM, .Center)
+                })
+                v.stack("extra$i", at(pill_x, pill_y)) { mut v =>
+                    v.button_box("toggle", cap, .Fixed { pt: pill_w.to_f32() }, .Fixed { pt: pill_h.to_f32() }, pill_style, msg)
+                    v.describe_label(if is_hc { "High contrast Okabe-Ito palette" } else { "Move notation style" })
+                    if is_hc { v.describe_switch(draft.high_contrast) }
+                    if focused { v.request_a11y_focus(focus) }
+                }
             } else {
                 let primary = control == .Done
                 let compact_actions = !full && panel_w < 312.0
@@ -467,7 +528,7 @@ fn present_window(mut window: ui.Window, mut scene: ui.Scene<Msg>, frame: ui.eng
 fn native_event(mut scene: ui.Scene<Msg>, mut board: Board, msg: Msg, host: u64)
     needs { ui.WindowHost, Platform, Feedback, Updater, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let event = board.menu_message(msg)
-    if event is .Tool { .. } && (board.editor.is_some() || board.game.panel is .Promotion { .. }) { return }
+    if event is .Tool { tool } && !board.allows_tool(tool) { return }
     let notice = if event is .Update { action } {
         board.update_action(action, host)
     } else {
@@ -483,6 +544,10 @@ fn native_event(mut scene: ui.Scene<Msg>, mut board: Board, msg: Msg, host: u64)
     } else if board.notice.is_empty() && !notice.is_empty() {
         board.notice = notice
     }
+    board.dispatch_pending(mut scene, msg, mut pending)
+}
+
+fn Board.dispatch_pending(board: Board, mut scene: ui.Scene<Msg>, msg: Msg, mut pending: ui.Cmds<Msg>) {
     ui.dispatch_with(mut scene, mut pending, msg,
         |_, mut v| { ui.App.draw(board, mut v) },
         |mut effects, move _raw, move cmds| { std.mem.replace(mut effects, move cmds) })
@@ -500,7 +565,12 @@ fn poll_board(mut window: ui.Window, mut events: [ui.engine.HostEvent], mut scen
                 messages.push(msg)
                 move cmds
             })
-        if !alive { return false }
+        if !alive {
+            // The host has requested close; make one final non-blocking,
+            // revision-checked attempt before the board is released.
+            board.persist_study()
+            return false
+        }
         for msg in pending { native_event(mut scene, mut board, msg, host) }
         pending.clear()
     }

@@ -61,23 +61,118 @@ fn SaveSlot.store(slot: SaveSlot, game: Game, mut previous: Option<std.bytes.Byt
     previous = move next
 }
 
+priv const PROFILE_SAVE_MAX_BYTES: u64 = 262144
+
+// Raw bytes are the revision: old encodings remain readable without rewriting
+// them, and a stale window cannot overwrite another window's changes.
+enum StorageRevision {
+    Unavailable
+    Missing
+    Present { bytes: std.bytes.Bytes }
+}
+
+fn storage_revision(path: str, limit: u64) -> StorageRevision needs { std.sys.Fs } {
+    let entry = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is std.sys.IoKind.NotFound { return .Missing }
+            return .Unavailable
+        }
+    }
+    if entry.kind != .File { return .Unavailable }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, limit) catch {
+        std.sys.IoError { .. } => return .Unavailable
+    }
+    .Present { bytes: move bytes }
+}
+
+fn storage_text(revision: StorageRevision) -> Option<str> {
+    if revision is .Missing { return .Some("") }
+    let .Present { bytes } = revision else { return .None }
+    let text = std.text.from_utf8_slice(bytes.view_of()) catch {
+        std.Malformed { .. } => return .None
+    }
+    .Some(text.clone())
+}
+
+fn storage_equal(a: StorageRevision, b: StorageRevision) -> bool {
+    if a is .Missing && b is .Missing { return true }
+    if a is .Present { bytes: x } && b is .Present { bytes: y } {
+        return std.bytes.eq(x.view_of(), y.view_of())
+    }
+    false
+}
+
+// Caller validates the original revision before allowing replacement. The
+// locked reread is also mandatory: an I/O failure is never an empty file.
+fn store_revision(directory: str, path: str, limit: u64, mut revision: StorageRevision, encoded: str) -> bool needs { std.sys.Fs } {
+    if revision is .Unavailable { return false }
+    let bytes = std.bytes.of_str(encoded)
+    if bytes.len() > limit { return false }
+    std.sys.Fs.make_dir_all(directory) catch { std.sys.IoError { .. } => return false }
+    let lock = std.sys.Fs.try_lock_path(path) catch { std.sys.IoError { .. } => return false }
+    let .Some(lock) = lock else { return false }
+    defer std.sys.Fs.Lock.release(move lock)
+    let current = storage_revision(path, limit)
+    // An identical retry can succeed without touching an already-saved file.
+    if current is .Present { bytes: saved } && std.bytes.eq(saved.view_of(), bytes.view_of()) {
+        revision = move current
+        return true
+    }
+    if !storage_equal(revision, current) { return false }
+    std.sys.Fs.write_atomic(path, bytes.view_of()) catch { std.sys.IoError { .. } => return false }
+    revision = .Present { bytes: std.bytes.Bytes.from_vec(move bytes) }
+    true
+}
+
+priv fn profile_line_count(text: str) -> u64 {
+    let count: u64 = 0
+    for line in text.lines() { if !line.is_empty() { count += 1 } }
+    count
+}
+
 priv fn SaveSlot.display_path(slot: SaveSlot) -> str {
     std.path.join_in(std.path.host_flavor(), slot.directory, "display.save")
 }
 
+priv fn notation_to_u8(n: NotationStyle) -> u8 {
+    match n {
+        .San => 0u8
+        .Fan => 1u8
+        .Plain => 2u8
+    }
+}
+
+priv fn notation_from_u8(b: u8) -> Option<NotationStyle> {
+    match b {
+        0u8 => .Some(.San)
+        1u8 => .Some(.Fan)
+        2u8 => .Some(.Plain)
+        _ => .None
+    }
+}
+
 fn SaveSlot.load_display(slot: SaveSlot) -> Display needs { std.sys.Fs } {
-    let data = std.sys.Fs.read_regular_bounded_nofollow(slot.display_path(), 10) catch {
+    let data = std.sys.Fs.read_regular_bounded_nofollow(slot.display_path(), 12) catch {
         std.sys.IoError { .. } => return Display {}
     }
     let bytes = data.view_of()
     let v = if bytes.is_empty() { 0u8 } else { bytes[0] }
     let valid = (bytes.len() == 5 && v == 1) || (bytes.len() == 6 && v == 2) ||
-        (bytes.len() == 9 && v == 3) || (bytes.len() == 10 && v == 4)
+        (bytes.len() == 9 && v == 3) || (bytes.len() == 10 && v == 4) ||
+        (bytes.len() == 12 && v == 5)
     if !valid { return Display {} }
     if bytes[1].to_u64() >= SETS.len() { return Display {} }
     let bool_end: u64 = if v >= 3 { 7 } else { bytes.len() }
     for i in 2..bool_end { if bytes[i] > 1 { return Display {} } }
-    if v == 4 && bytes[9] > 1 { return Display {} }
+    if v >= 4 && bytes[9] > 1 { return Display {} }
+    let high_contrast = if v >= 5 {
+        if bytes[10] > 1 { return Display {} }
+        bytes[10] == 1
+    } else { false }
+    let notation: NotationStyle = if v >= 5 {
+        let .Some(n) = notation_from_u8(bytes[11]) else { return Display {} }
+        n
+    } else { .San }
     let sounds = if v == 1 { true } else { bytes[5] == 1 }
     let blunder_guard = v >= 3 && bytes[6] == 1
     let adaptive: u64 = if v >= 3 {
@@ -85,20 +180,29 @@ fn SaveSlot.load_display(slot: SaveSlot) -> Display needs { std.sys.Fs } {
         if raw > ADAPTIVE_MAX { return Display {} }
         raw
     } else { ADAPTIVE_DEFAULT }
-    let blunder_prompted = (v == 4 && bytes[9] == 1) || blunder_guard
+    let blunder_prompted = (v >= 4 && bytes[9] == 1) || blunder_guard
     Display { set: SETS[bytes[1].to_u64()], coordinates: bytes[2] == 1, hints: bytes[3] == 1, animate: bytes[4] == 1,
-        sounds, blunder_guard, blunder_prompted, adaptive }
+        sounds, blunder_guard, blunder_prompted, adaptive, high_contrast, notation }
 }
 
 fn SaveSlot.store_display(slot: SaveSlot, prefs: Display) needs { std.sys.Fs } fails { std.sys.IoError } {
     let rating = std.num.min(prefs.adaptive, ADAPTIVE_MAX)
-    let data: [u8; 10] = [4, prefs.set.index().to_u8(), if prefs.coordinates { 1 } else { 0 },
+    let data: [u8; 12] = [5, prefs.set.index().to_u8(), if prefs.coordinates { 1 } else { 0 },
         if prefs.hints { 1 } else { 0 }, if prefs.animate { 1 } else { 0 },
         if prefs.sounds { 1 } else { 0 }, if prefs.blunder_guard { 1 } else { 0 },
         (rating & 0xff).to_u8(), ((rating >> 8) & 0xff).to_u8(),
-        if prefs.blunder_prompted { 1 } else { 0 }]
+        if prefs.blunder_prompted { 1 } else { 0 },
+        if prefs.high_contrast { 1 } else { 0 }, notation_to_u8(prefs.notation)]
     std.sys.Fs.make_dir_all(slot.directory)?
     std.sys.Fs.write_atomic(slot.display_path(), data)?
+}
+
+priv fn SaveSlot.triumphs_path(slot: SaveSlot) -> str {
+    std.path.join_in(std.path.host_flavor(), slot.directory, "triumphs.save")
+}
+
+priv fn SaveSlot.profile_games_path(slot: SaveSlot) -> str {
+    std.path.join_in(std.path.host_flavor(), slot.directory, "profile.save")
 }
 
 priv fn SaveSlot.update_path(slot: SaveSlot) -> str {
@@ -130,12 +234,66 @@ fn Board.load_save(mut b: Board, move slot: SaveSlot) needs { std.sys.Fs } {
     b.display = slot.load_display()
     b.game.adaptive = b.display.adaptive
     b.update.prefs = slot.load_update()
-    let (drills, partial_drills) = slot.read_drills()
-    b.drills = move drills
-    b.partial_drills = partial_drills
+    b.load_drills(slot)
+    b.triumphs_revision = storage_revision(slot.triumphs_path(), PROFILE_SAVE_MAX_BYTES)
+    b.profile_revision = storage_revision(slot.profile_games_path(), PROFILE_SAVE_MAX_BYTES)
+    if storage_text(b.triumphs_revision) is .Some(text) {
+        b.triumphs = decode_triumphs(text)
+        if b.triumphs.len() != profile_line_count(text) { b.triumphs_revision = .Unavailable }
+    } else {
+        b.triumphs = []
+        b.triumphs_revision = .Unavailable
+    }
+    if storage_text(b.profile_revision) is .Some(text) {
+        b.profile_games = decode_game_records(text)
+        if b.profile_games.len() != profile_line_count(text) { b.profile_revision = .Unavailable }
+    } else {
+        b.profile_games = []
+        b.profile_revision = .Unavailable
+    }
+    let rkp_path = std.path.join_in(std.path.host_flavor(), slot.directory, "puzzles.rkp")
+    if (std.sys.Fs.exists(rkp_path) catch { std.sys.IoError { .. } => false }) {
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(rkp_path, 4_194_304) catch {
+            std.sys.IoError { .. } => std.bytes.Bytes.new()
+        }
+        if !bytes.is_empty() { let _ = b.load_puzzle_pack(move bytes) }
+    }
+    let rko_path = std.path.join_in(std.path.host_flavor(), slot.directory, "openings.rko")
+    if (std.sys.Fs.exists(rko_path) catch { std.sys.IoError { .. } => false }) {
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(rko_path, 4_194_304) catch {
+            std.sys.IoError { .. } => std.bytes.Bytes.new()
+        }
+        if !bytes.is_empty() { let _ = b.load_opening_pack(move bytes) }
+    }
     b.pending_resume = slot.load()
     b.game.resume_available = b.can_continue()
     b.save_slot = .Some(move slot)
+}
+
+// These flags remain set after a refused or unavailable revision. They are
+// also the source of the persistent warning, including between host events.
+fn Board.persist_study(mut b: Board) needs { std.sys.Fs } {
+    let .Some(slot) = b.save_slot else { return }
+    if b.drills_dirty {
+        b.persist_drills(slot)
+        if b.drills_dirty { b.harvested_notice = "" }
+    }
+    if b.triumphs_dirty {
+        b.triumphs_dirty = !store_revision(slot.directory, slot.triumphs_path(), PROFILE_SAVE_MAX_BYTES,
+            mut b.triumphs_revision, encode_triumphs(b.triumphs))
+    }
+    if b.profile_dirty {
+        b.profile_dirty = !store_revision(slot.directory, slot.profile_games_path(), PROFILE_SAVE_MAX_BYTES,
+            mut b.profile_revision, encode_game_records(b.profile_games))
+    }
+}
+
+fn Board.study_save_warning(b: Board) -> str {
+    if b.save_slot.is_none() { return "" }
+    if b.drills_dirty && (b.triumphs_dirty || b.profile_dirty) { return "Notebook and profile not saved." }
+    if b.drills_dirty { return "Notebook changes not saved." }
+    if b.triumphs_dirty || b.profile_dirty { return "Profile changes not saved." }
+    ""
 }
 
 priv fn SaveSlot.active_path(slot: SaveSlot) -> str {
@@ -254,22 +412,19 @@ fn Board.update_native(mut b: Board, raw: Msg, mut cmds: ui.Cmds<Msg>) needs { s
         b.recent = move games
         b.partial_history = partial
     }
-    if event is .Tool { tool: .Drills } && b.save_slot is .Some(slot) && !b.drills_dirty {
-        let (drills, partial_drills) = slot.read_drills()
-        b.drills = move drills
-        b.partial_drills = partial_drills
+    if (event is .Tool { tool: .Drills } || event is .Tool { tool: .Learn }) &&
+        b.save_slot is .Some(slot) && !b.drills_dirty {
+        b.load_drills(slot)
     }
     let reviewing = b.review.is_some()
     let opening = if event is .Tool { tool: .Open { index } } { index < b.recent.len() } else { false }
     let before = SavedState.from_game(b.game)
     let display = b.display
     let msg = b.update_realtime(event, mut cmds)
-    if b.drills_dirty && b.save_slot is .Some(slot) {
-        if slot.store_drills(b.drills) {
-            b.drills_dirty = false
-        } else {
-            b.notice = "Couldn’t save mistake notebook on this device."
-        }
+    b.persist_study()
+    if b.drills_dirty && b.save_slot.is_some() && msg is .Tool { tool: .SaveDrill } {
+        // The persistent warning replaces the optimistic bookmark message.
+        b.notice = ""
     }
     if display != b.display && b.save_slot is .Some(slot) {
         // Keep the choice for this session even if the device is read-only.

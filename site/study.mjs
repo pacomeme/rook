@@ -108,6 +108,79 @@ export function createHistory(engine) {
   }
 }
 
+export function moveNumber(moves, ply) {
+  return moves[ply]?.match(/^\d+(?=\.)/)?.[0] ?? String(Math.floor(ply / 2) + 1)
+}
+
+export function isReviewMistake(moment, entry) {
+  if (moment.kind !== 'TurningPoint' && moment.kind !== 'MissedChance') return false
+  // A played mating move may be returned as a fallback highlight.
+  return !entry?.endsWith('#')
+}
+
+function moveSide(entry) {
+  return /^\d+\.\.\./.test(entry) ? 'black' : 'white'
+}
+
+// The engine can include the opponent's moments even with a focus side.
+// Use the actual scoresheet because a FEN can start with Black to play.
+export function postgameMoments(moments, moves, focusSide) {
+  return moments.filter(moment => {
+    const entry = moves[moment.ply]
+    return entry && (!focusSide || moveSide(entry) === focusSide) &&
+      (moment.kind === 'ResourcefulSave' || isReviewMistake(moment, entry))
+  })
+}
+
+export function selectPostgameMoment(moments, moves, focusSide) {
+  let best = null
+  let bestScore = -Infinity
+  for (const moment of postgameMoments(moments, moves, focusSide)) {
+    const entry = moves[moment.ply]
+    const save = moment.kind === 'ResourcefulSave'
+    const mate = moment.title === 'Missed mate' || moment.title === 'Allowed mate'
+    const drop = Math.max(0, (moment.winBefore ?? 50) - (moment.winAfter ?? 50))
+    const score = save ? -1 : drop + (mate ? 100 : 0)
+    if (score > bestScore) {
+      best = { moment, entry, side: moveSide(entry), save, number: moveNumber(moves, moment.ply) }
+      bestScore = score
+    }
+  }
+  return best
+}
+
+// Rematch and New game clear Wasm's review. Finish interrupted games on a
+// separate instance, one ply per frame, without swapping the live position.
+export function createHarvestQueue(drills, openEngine, nextFrame) {
+  const pending = new Map()
+  return async (record, moves, side) => {
+    if (pending.has(record)) return 0
+    if (pending.size >= maxPending) throw Error('Too many pending game reviews')
+    pending.set(record, { moves: moves.slice(), side })
+    if (pending.size > 1) return 0
+    let analysis
+    let added = 0
+    try {
+      analysis = await openEngine()
+      for (const [source, game] of pending) {
+        if (!analysis.loadRecord(source) || !analysis.reviewStart()) throw Error('Could not restart game review')
+        let status = 1
+        while (status === 1) {
+          if (!await nextFrame()) return added
+          status = analysis.reviewStep(1, 8000)
+        }
+        if (status !== 2) throw Error('Interrupted game review failed')
+        added += drills.harvest(source, game.moves, analysis.reviewData().moments, game.side)
+        pending.delete(source)
+      }
+      return added
+    } finally {
+      pending.clear()
+      analysis?.dispose()
+    }
+  }
+}
+
 // The engine holds only the displayed position. Keep both the untouched
 // game and the full review line so stepping backwards never loses the tail.
 export function createStudy(engine) {
@@ -116,15 +189,17 @@ export function createStudy(engine) {
   let practice = false
 
   function snapshot() {
-    return { record: engine.record(), moves: engine.state().moves }
+    const { moves, over } = engine.state()
+    return { record: engine.record(), moves, over }
   }
 
   function seek(ply, main = false) {
     const before = snapshot()
     const source = main ? original : line ?? before
-    if (!source || ply < 0 || ply > source.moves.length) return false
+    if (!source?.record || !Number.isInteger(ply) || ply < 0 || ply > source.moves.length) return false
     if (source !== before && !engine.loadRecord(source.record)) return false
-    if (!engine.seek(ply)) {
+    // Replaying just the moves would lose resignation and agreed draws.
+    if (!(source.over && ply === source.moves.length) && !engine.seek(ply)) {
       if (!engine.loadRecord(before.record)) throw Error('Could not restore the position after review')
       return false
     }
@@ -143,14 +218,44 @@ export function createStudy(engine) {
     return true
   }
 
+  function enterOpening(index, punish) {
+    const before = snapshot()
+    if (!engine.startTabiya(index, punish)) return false
+    if (!engine.practice()) {
+      if (!engine.loadRecord(before.record)) throw Error('Could not restore the position after opening practice')
+      return false
+    }
+    original ??= before
+    line = snapshot()
+    practice = true
+    return true
+  }
+
+  function enterPgn(pgn, targetPly = null) {
+    const before = snapshot()
+    if (!engine.importPgn(pgn)) return false
+    const full = snapshot()
+    if (Number.isInteger(targetPly) && targetPly >= 0 && targetPly <= full.moves.length) {
+      if (!engine.seek(targetPly)) {
+        engine.loadRecord(before.record)
+        return false
+      }
+    }
+    original ??= before
+    line = full
+    practice = false
+    return true
+  }
+
   function reset() {
     original = line = null
     practice = false
   }
 
   return {
-    reset, seek, enterDrill,
+    reset, seek, enterDrill, enterOpening, enterPgn,
     get active() { return !!original },
+    get originalOver() { return original?.over ?? false },
     get practice() { return practice },
     get variation() { return !!original && line !== original },
     get fork() {
@@ -180,8 +285,111 @@ const DRILL_PREVIEW_KEY = 'rook.drills.v1'
 const DRILL_LIMIT = 120
 const DRILL_MAX_BOX = 5
 const DRILL_HARVEST_PER_GAME = 3
+const DRILL_DAILY_CAP = 12
 const DRILL_INTERVALS = [0, 86400, 259200, 604800, 1209600, 2592000]
 const DRILL_INTERVAL_NAMES = ['now', '1 day', '3 days', '7 days', '14 days', '30 days']
+
+// Initialized by createEngine; the synchronous public helper uses the same Wasm
+// scheduler as notebook grading, never a second implementation.
+let fsrsScheduler
+export function setFsrsScheduler(schedule) { fsrsScheduler = schedule }
+
+function clampNum(x, lo, hi) {
+  return Math.max(lo, Math.min(hi, x))
+}
+
+export function fsrsRetrievability(stabilityDays, elapsedDays) {
+  if (!Number.isFinite(stabilityDays) || stabilityDays <= 0) return 0
+  const t = Number.isFinite(elapsedDays) && elapsedDays > 0 ? elapsedDays : 0
+  return 1 / (1 + t / (9 * stabilityDays))
+}
+
+function normalizeGrade(grade) {
+  if (typeof grade === 'string') {
+    const g = grade.trim().toLowerCase()
+    if (g === 'again') return 1
+    if (g === 'hard') return 2
+    if (g === 'good') return 3
+    if (g === 'easy') return 4
+  }
+  if (Number.isInteger(grade)) {
+    if (grade >= 0 && grade <= 3) return grade + 1
+  }
+  return 3
+}
+
+export function fsrsNextState(stability, difficulty, elapsedDays, grade, firstReview = false) {
+  if (!fsrsScheduler) throw Error('Rook engine must be initialized before scheduling drills')
+  const s = Number.isFinite(stability) ? stability : 0
+  const d = Number.isFinite(difficulty) ? clampNum(difficulty, 1, 10) : 5
+  const elapsed = Number.isFinite(elapsedDays) ? elapsedDays * 86400 : 0
+  const result = fsrsScheduler(s, d, elapsed, normalizeGrade(grade) - 1, firstReview)
+  return { stability: result.stability, difficulty: result.difficulty, intervalSec: result.intervalSec }
+}
+
+function initialStabilityFromBox(box) {
+  return [0, 1, 3, 7, 14, 30][Math.max(0, Math.min(DRILL_MAX_BOX, box))]
+}
+
+export function autoGradeDrill({ cleanSolve = true, usedNudge = false, lateLineSlip = false, solveMs = 0 } = {}) {
+  if (!cleanSolve) return 'again'
+  if (usedNudge || lateLineSlip) return 'hard'
+  if (solveMs > 0 && solveMs <= 5000) return 'easy'
+  if (solveMs >= 25000) return 'hard'
+  return 'good'
+}
+
+export function drillRecommendedTransform(drill) {
+  if (!drill || (drill.stability < 14 && drill.box < 3)) return 0
+  if ((drill.solved % 2) === 1) return 1
+  const rights = String(drill.fen || '').trim().split(/\s+/)[2] || '-'
+  if (rights === '-') return 2
+  return 1
+}
+
+export function transformMove(move, modeId) {
+  if (!move || !modeId) return move
+  const mapSq = sq => modeId === 1 ? (sq ^ 56) : modeId === 2 ? (sq ^ 7) : sq
+  return {
+    ...move,
+    from: mapSq(move.from),
+    to: mapSq(move.to),
+  }
+}
+
+export function createWoodpecker(ids = []) {
+  const list = Array.isArray(ids) ? ids.slice() : []
+  let index = 0
+  let cycle = 1
+  let prevCycleSec = 0
+  let elapsedSec = 0
+  let cleanSolves = 0
+  return {
+    get ids() { return list },
+    get index() { return index },
+    get cycle() { return cycle },
+    get prevCycleSec() { return prevCycleSec },
+    get elapsedSec() { return elapsedSec },
+    get cleanSolves() { return cleanSolves },
+    currentId() { return list[index] ?? null },
+    targetSec() { return prevCycleSec === 0 ? 0 : Math.max(Math.floor(prevCycleSec / 2), 1) },
+    advance(solveSec, clean = true) {
+      if (!list.length) return false
+      elapsedSec += Math.max(0, Math.round(Number(solveSec) || 0))
+      if (clean) cleanSolves++
+      index++
+      if (index >= list.length) {
+        prevCycleSec = Math.max(elapsedSec, 1)
+        elapsedSec = 0
+        index = 0
+        cycle++
+        cleanSolves = 0
+        return true
+      }
+      return false
+    },
+  }
+}
 
 function drillKey(fen) {
   return String(fen || '').trim().split(/\s+/).slice(0, 4).join(' ')
@@ -213,6 +421,23 @@ function sanitizeDrill(raw) {
       .slice(0, 4)
       .map(m => ({ from: m.from, to: m.to, promotion: typeof m.promotion === 'string' && /^[QRBN]$/.test(m.promotion) ? m.promotion : null }))
     : [{ from: raw.from, to: raw.to, promotion }]
+  const stability = Number.isFinite(raw.stability) && raw.stability >= 0
+    ? Math.min(3650, raw.stability)
+    : initialStabilityFromBox(box)
+  const difficulty = Number.isFinite(raw.difficulty) && raw.difficulty >= 1 && raw.difficulty <= 10
+    ? raw.difficulty
+    : 5.0
+  const lastReview = Number.isSafeInteger(raw.lastReview) && raw.lastReview >= 0 ? raw.lastReview : 0
+  const setupFen = typeof raw.setupFen === 'string' && raw.setupFen.length <= 256 ? raw.setupFen : ''
+  const setupMove = raw.setupMove && Number.isInteger(raw.setupMove.from) && raw.setupMove.from >= 0 && raw.setupMove.from < 64 &&
+    Number.isInteger(raw.setupMove.to) && raw.setupMove.to >= 0 && raw.setupMove.to < 64
+    ? {
+        from: raw.setupMove.from,
+        to: raw.setupMove.to,
+        promotion: typeof raw.setupMove.promotion === 'string' && /^[QRBN]$/.test(raw.setupMove.promotion) ? raw.setupMove.promotion : null,
+      }
+    : null
+  const drillKind = raw.drillKind === 'Endgame' ? 'Endgame' : 'Tactic'
   return {
     id: raw.id,
     fen: raw.fen,
@@ -233,20 +458,30 @@ function sanitizeDrill(raw) {
     box,
     attempts,
     solved,
+    stability,
+    difficulty,
+    lastReview,
+    setupFen,
+    setupMove,
+    drillKind,
   }
 }
 
-export function recordDrillAttempt(drills, session, id, outcome) {
+export function recordDrillAttempt(drills, session, id, outcome, opts = null) {
   if (session.completed) return false
   // The first miss is durable even if the player never finishes this drill.
   const first = !session.hadMiss
   const solved = outcome === 'solved'
-  const result = first ? drills.record(id, solved) : null
+  const result = first
+    ? (opts?.fsrs ? drills.recordGrade(id, opts.grade ?? (solved ? 'good' : 'again')) : drills.record(id, solved))
+    : null
   if (first && solved) session.cleanCount++
   if (!solved) session.hadMiss = true
   session.completed = outcome !== 'missed'
   session.lastInterval = 'Due again soon'
-  if (solved && result) session.lastInterval = result.mastered ? 'Mastered' : `Next in ${result.interval}`
+  if (solved && result && result.interval !== 'now') {
+    session.lastInterval = result.mastered ? 'Mastered' : `Next in ${result.interval}`
+  }
   return first
 }
 
@@ -373,6 +608,9 @@ export function createDrills(engine) {
         box: Math.max(0, cur.box - 1),
         attempts: cur.attempts,
         solved: cur.solved,
+        stability: cur.stability,
+        difficulty: cur.difficulty,
+        lastReview: cur.lastReview,
       })
     } else {
       stage(entry.id, entry)
@@ -407,6 +645,15 @@ export function createDrills(engine) {
     if (!snap || snap.over) return null
     const id = drillKey(snap.fen)
     if (!id) return null
+    let setupFen = ''
+    let setupMove = null
+    if (moment.ply >= 1 && snap.last && Number.isInteger(snap.last.from) && Number.isInteger(snap.last.to)) {
+      const prevSnap = engine.positionAt(record, moment.ply - 1)
+      if (prevSnap && prevSnap.fen) {
+        setupFen = prevSnap.fen
+        setupMove = { from: snap.last.from, to: snap.last.to, promotion: null }
+      }
+    }
     return sanitizeDrill({
       id,
       fen: snap.fen,
@@ -427,6 +674,8 @@ export function createDrills(engine) {
       box: 0,
       attempts: 0,
       solved: 0,
+      setupFen,
+      setupMove,
     })
   }
 
@@ -471,10 +720,14 @@ export function createDrills(engine) {
   function statusLabel(drill, nowSec = Math.floor(Date.now() / 1000)) {
     if (drill.due <= nowSec) return 'Due now'
     if (drill.box >= DRILL_MAX_BOX) return 'Mastered'
-    const remaining = drill.due - nowSec
-    if (remaining < 3600) return `In ${Math.max(1, Math.floor(remaining / 60))}m`
-    if (remaining < 86400) return `In ${Math.max(1, Math.floor(remaining / 3600))}h`
-    return `In ${Math.max(1, Math.round(remaining / 86400))}d`
+    return `In ${durationLabel(drill.due - nowSec)}`
+  }
+
+  function durationLabel(seconds) {
+    if (seconds <= 0) return 'now'
+    if (seconds < 3600) return `${Math.max(1, Math.floor(seconds / 60))}m`
+    if (seconds < 86400) return `${Math.floor(seconds / 3600)}h`
+    return `${Math.round(seconds / 86400)}d`
   }
 
   function intervalLabel(box) {
@@ -491,7 +744,7 @@ export function createDrills(engine) {
     let added = 0
     for (const moment of moments) {
       if (added >= DRILL_HARVEST_PER_GAME) break
-      if (moment.kind !== 'TurningPoint' && moment.kind !== 'MissedChance') continue
+      if (!isReviewMistake(moment, moves?.[moment.ply])) continue
       const entry = buildEntry(record, moves, moment, nowSec)
       if (!entry) continue
       if (focusSide && entry.side !== focusSide) continue
@@ -505,18 +758,95 @@ export function createDrills(engine) {
     return entry ? upsert(entry, nowSec) : false
   }
 
+  function retrievabilityKey(d, nowSec) {
+    if (!d.stability || d.stability <= 0) return 0
+    const ref = d.lastReview > 0 ? d.lastReview : d.created
+    const elapsedDays = nowSec > ref ? (nowSec - ref) / 86400 : 0
+    return Math.round(clampNum(fsrsRetrievability(d.stability, elapsedDays), 0, 1) * 1e6)
+  }
+
+  function dailyBreath(nowSec = Math.floor(Date.now() / 1000), cap = DRILL_DAILY_CAP) {
+    if (cap <= 0) return []
+    const list = load()
+    const attacking = []
+    const defensive = []
+    const endgame = []
+    for (const d of list) {
+      if (d.due > nowSec) continue
+      if (d.drillKind === 'Endgame') endgame.push(d)
+      else if (d.kind === 'MissedChance') attacking.push(d)
+      else defensive.push(d)
+    }
+    const byR = (a, b) => retrievabilityKey(a, nowSec) - retrievabilityKey(b, nowSec) || a.due - b.due || b.created - a.created
+    attacking.sort(byR)
+    defensive.sort(byR)
+    endgame.sort(byR)
+    const out = []
+    let ia = 0, id = 0, ie = 0
+    while (out.length < cap && (ia < attacking.length || id < defensive.length || ie < endgame.length)) {
+      if (ia < attacking.length && out.length < cap) out.push(attacking[ia++])
+      if (id < defensive.length && out.length < cap) out.push(defensive[id++])
+      if (ie < endgame.length && out.length < cap) out.push(endgame[ie++])
+    }
+    return out
+  }
+
+  function recordGrade(id, grade, nowSec = Math.floor(Date.now() / 1000)) {
+    const list = load()
+    const idx = list.findIndex(d => d.id === id)
+    if (idx < 0) return null
+    const cur = list[idx]
+    const gIdx = normalizeGrade(grade)
+    const { stability, difficulty, intervalSec, box } = scheduleReview(cur, gIdx - 1, nowSec)
+    const nextBox = gIdx === 1 ? 0 : box
+    const cleanSolve = gIdx !== 1
+    const updated = {
+      ...cur,
+      box: nextBox,
+      due: nowSec + intervalSec,
+      attempts: cur.attempts + 1,
+      solved: cur.solved + (cleanSolve ? 1 : 0),
+      stability,
+      difficulty,
+      lastReview: nowSec,
+    }
+    stage(id, updated)
+    persist()
+    return {
+      drill: updated,
+      box: nextBox,
+      mastered: nextBox >= DRILL_MAX_BOX,
+      interval: durationLabel(intervalSec),
+      stability,
+      difficulty,
+      intervalSec,
+    }
+  }
+
+  function scheduleReview(cur, gradeId, nowSec) {
+    // Match native scheduling: a missing review timestamp or a clock rollback
+    // supplies zero elapsed time, even if the drill already has Leitner history.
+    const elapsedSec = cur.lastReview > 0 && nowSec > cur.lastReview ? nowSec - cur.lastReview : 0
+    return engine.fsrsSchedule(cur.stability, cur.difficulty, elapsedSec, gradeId, cur.attempts === 0 || cur.stability <= 0)
+  }
+
   function recordResult(id, cleanSolve, nowSec = Math.floor(Date.now() / 1000)) {
     const list = load()
     const idx = list.findIndex(d => d.id === id)
     if (idx < 0) return null
     const cur = list[idx]
     const nextBox = cleanSolve ? Math.min(cur.box + 1, DRILL_MAX_BOX) : 0
+    // Keep the historical box and due policy while recording the same FSRS state as native.
+    const { stability, difficulty } = scheduleReview(cur, cleanSolve ? 2 : 0, nowSec)
     const updated = {
       ...cur,
       box: nextBox,
       due: nowSec + DRILL_INTERVALS[nextBox],
       attempts: cur.attempts + 1,
       solved: cur.solved + (cleanSolve ? 1 : 0),
+      stability,
+      difficulty,
+      lastReview: nowSec,
     }
     stage(id, updated)
     persist()
@@ -538,9 +868,266 @@ export function createDrills(engine) {
   }
 
   return {
-    entries, counts, topMotifs, practiceQueue, has,
+    entries, counts, topMotifs, practiceQueue, dailyBreath, has,
     statusLabel, intervalLabel, promptDetail,
-    harvest, bookmark, record: recordResult, remove,
+    harvest, bookmark, record: recordResult, recordGrade, remove,
     get message() { return message },
   }
+}
+
+export const REFLECTION_TAGS = [
+  { code: 'MR', label: 'Missed a reply' },
+  { code: 'RA', label: 'Rushed ahead' },
+  { code: 'MM', label: 'Missed the motif' },
+  { code: 'IM', label: 'Lost patience' },
+]
+
+const PROFILE_TRIUMPHS_KEY = 'rook.profile.triumphs.v1'
+const PROFILE_RECORDS_KEY = 'rook.profile.records.v1'
+const PROFILE_MAX_TRIUMPHS = 64
+const PROFILE_MAX_RECORDS = 256
+
+function cleanProfileField(text, maxLen = 64) {
+  return String(text || '')
+    .replace(/[|\n\r\t]/g, ' ')
+    .replace(/!!/g, '')
+    .trim()
+    .slice(0, maxLen)
+}
+
+export function createProfile(engine) {
+  function readJson(key) {
+    try {
+      const raw = localStorage.getItem(key)
+      const parsed = raw ? JSON.parse(raw) : []
+      return Array.isArray(parsed) ? parsed : []
+    } catch {
+      return []
+    }
+  }
+
+  function writeJson(key, value) {
+    try {
+      localStorage.setItem(key, JSON.stringify(value))
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  function triumphs() {
+    return readJson(PROFILE_TRIUMPHS_KEY)
+      .filter(t => t && typeof t.id === 'string' && typeof t.fen === 'string' && typeof t.san === 'string')
+      .slice(0, PROFILE_MAX_TRIUMPHS)
+  }
+
+  function addTriumphs(items) {
+    if (!Array.isArray(items) || !items.length) return 0
+    const list = triumphs()
+    const byId = new Map(list.map(t => [t.id, t]))
+    let added = 0
+    for (const raw of items) {
+      if (!raw || typeof raw.id !== 'string' || !raw.fen || !raw.san) continue
+      const existing = byId.get(raw.id)
+      if (existing) {
+        existing.createdSec = Math.min(existing.createdSec || raw.createdSec || 0, raw.createdSec || 0)
+      } else {
+        byId.set(raw.id, {
+          id: raw.id,
+          fen: cleanProfileField(raw.fen, 128),
+          moveUci: cleanProfileField(raw.moveUci, 8),
+          san: cleanProfileField(raw.san, 16),
+          title: cleanProfileField(raw.title, 48),
+          detail: cleanProfileField(raw.detail, 200),
+          kind: raw.kind === 'ResourcefulSave' ? 'ResourcefulSave' : 'Hint',
+          createdSec: Number.isFinite(raw.createdSec) ? Math.round(raw.createdSec) : 0,
+        })
+        added++
+      }
+    }
+    const next = [...byId.values()]
+      .sort((a, b) => (b.createdSec || 0) - (a.createdSec || 0))
+      .slice(0, PROFILE_MAX_TRIUMPHS)
+    writeJson(PROFILE_TRIUMPHS_KEY, next)
+    return added
+  }
+
+  function records() {
+    return readJson(PROFILE_RECORDS_KEY)
+      .filter(r => r && typeof r.id === 'string' && (r.humanSide === 'W' || r.humanSide === 'B'))
+      .slice(0, PROFILE_MAX_RECORDS)
+  }
+
+  function upsertRecord(rec) {
+    if (!rec || typeof rec.id !== 'string' || !rec.id) return false
+    const list = records()
+    const idx = list.findIndex(r => r.id === rec.id)
+    const normalized = {
+      id: rec.id,
+      eco: cleanProfileField(rec.eco, 8),
+      opening: cleanProfileField(rec.opening, 64),
+      humanSide: rec.humanSide === 'B' ? 'B' : 'W',
+      result: rec.result > 0 ? 1 : rec.result < 0 ? -1 : 0,
+      blunders: Math.max(0, Math.round(Number(rec.blunders) || 0)),
+      saves: Math.max(0, Math.round(Number(rec.saves) || 0)),
+      endgameDrops: Math.max(0, Math.round(Number(rec.endgameDrops) || 0)),
+      convertedLead: Boolean(rec.convertedLead),
+      lostLead: Boolean(rec.lostLead),
+      openingExitPly: Math.max(0, Math.round(Number(rec.openingExitPly) || 0)),
+      motif: cleanProfileField(rec.motif, 48),
+      tags: Array.isArray(rec.tags)
+        ? [...new Set(rec.tags.filter(t => REFLECTION_TAGS.some(x => x.code === t)))]
+        : [],
+      playedSec: Math.max(0, Math.round(Number(rec.playedSec) || 0)),
+    }
+    if (idx >= 0) list[idx] = normalized
+    else list.push(normalized)
+    const trimmed = list.slice(-PROFILE_MAX_RECORDS)
+    return writeJson(PROFILE_RECORDS_KEY, trimmed)
+  }
+
+  function toggleReflectionTag(gameId, tagCode) {
+    if (!REFLECTION_TAGS.some(x => x.code === tagCode)) return null
+    const list = records()
+    const rec = list.find(r => r.id === gameId)
+    if (!rec) return null
+    const tags = Array.isArray(rec.tags) ? rec.tags.slice() : []
+    const pos = tags.indexOf(tagCode)
+    if (pos >= 0) tags.splice(pos, 1)
+    else tags.push(tagCode)
+    rec.tags = tags
+    writeJson(PROFILE_RECORDS_KEY, list)
+    return tags
+  }
+
+  function encodeRecords(list = records()) {
+    return list.map(r => [
+      'G1',
+      cleanProfileField(r.eco, 8),
+      cleanProfileField(r.opening, 64),
+      r.humanSide === 'B' ? 'B' : 'W',
+      r.result > 0 ? '1' : r.result < 0 ? '-1' : '0',
+      Math.max(0, Math.round(Number(r.blunders) || 0)),
+      Math.max(0, Math.round(Number(r.saves) || 0)),
+      Math.max(0, Math.round(Number(r.endgameDrops) || 0)),
+      r.convertedLead ? '1' : '0',
+      r.lostLead ? '1' : '0',
+      Math.max(0, Math.round(Number(r.openingExitPly) || 0)),
+      cleanProfileField(r.motif, 48),
+      (Array.isArray(r.tags) ? r.tags : []).join(','),
+      Math.max(0, Math.round(Number(r.playedSec) || 0)),
+    ].join('|')).join('\n')
+  }
+
+  function summary(nowSec = Math.floor(Date.now() / 1000)) {
+    return engine.profileSummary(encodeRecords(), nowSec)
+  }
+
+  function buildGameRecord({ id, state, reviewData, checkup = null, nowSec = Math.floor(Date.now() / 1000) }) {
+    const humanSide = state.human === 'black' ? 'B' : 'W'
+    const isDraw = state.status.startsWith('Draw')
+    const humanWon = !isDraw && state.status.toLowerCase().startsWith(state.human)
+    const result = isDraw ? 0 : (humanWon ? 1 : -1)
+    const moments = Array.isArray(reviewData?.moments) ? reviewData.moments : []
+    const winPct = Array.isArray(reviewData?.winPct) ? reviewData.winPct : []
+    let blunders = 0
+    let saves = 0
+    let endgameDrops = 0
+    let motif = ''
+    const totalPlies = state.moves?.length ?? 0
+    for (const m of postgameMoments(moments, state.moves ?? [], state.human)) {
+      if (m.kind === 'ResourcefulSave') saves++
+      else {
+        blunders++
+        if (!motif && m.title) motif = m.title
+        if (m.ply >= Math.max(24, Math.floor(totalPlies * 0.65))) endgameDrops++
+      }
+    }
+    let peakLead = 0
+    for (const wp of winPct) {
+      const sideWp = humanSide === 'W' ? wp : 100 - wp
+      if (sideWp > peakLead) peakLead = sideWp
+    }
+    const hadClearLead = peakLead >= 70
+    const convertedLead = hadClearLead && result > 0
+    const lostLead = hadClearLead && result < 0
+    return {
+      id,
+      eco: state.opening?.eco || checkup?.eco || '',
+      opening: state.opening?.name || checkup?.openingName || '',
+      humanSide,
+      result,
+      blunders,
+      saves,
+      endgameDrops,
+      convertedLead,
+      lostLead,
+      openingExitPly: checkup?.exitPly ?? state.opening?.ply ?? 0,
+      motif,
+      tags: [],
+      playedSec: nowSec,
+    }
+  }
+
+  return {
+    triumphs, addTriumphs, records, upsertRecord, toggleReflectionTag,
+    encodeRecords, summary, buildGameRecord,
+  }
+}
+
+const FAN_PIECES = {
+  white: { K: '♔', Q: '♕', R: '♖', B: '♗', N: '♘' },
+  black: { K: '♚', Q: '♛', R: '♜', B: '♝', N: '♞' },
+}
+const PLAIN_NAMES = { K: 'King', Q: 'Queen', R: 'Rook', B: 'Bishop', N: 'Knight' }
+
+export function formatMoveEntry(entry, style = 'San') {
+  if (typeof entry !== 'string' || !entry || style === 'San') return entry
+  const parts = entry.trim().split(/\s+/)
+  const hasPrefix = parts.length >= 2 && /^\d+\./.test(parts[0])
+  const prefix = hasPrefix ? parts[0] : ''
+  const black = hasPrefix ? prefix.endsWith('...') : false
+  let san = hasPrefix ? parts[1] : parts[0]
+  if (!san) return entry
+  if (style === 'Fan') {
+    const map = FAN_PIECES[black ? 'black' : 'white']
+    let out = san
+    if (/^[KQRBN]/.test(out)) out = map[out[0]] + out.slice(1)
+    out = out.replace(/=([QRBN])/, (_, p) => `=${map[p]}`)
+    return hasPrefix ? `${prefix} ${out}` : out
+  }
+  if (style === 'Plain') {
+    const suffix = san.endsWith('#') ? ', checkmate' : san.endsWith('+') ? ', check' : ''
+    const core = san.replace(/[+#!?]+$/, '')
+    let text
+    if (core === 'O-O-O' || core === '0-0-0') {
+      text = `${black ? 'Black' : 'White'} castles queenside`
+    } else if (core === 'O-O' || core === '0-0') {
+      text = `${black ? 'Black' : 'White'} castles kingside`
+    } else {
+      const promoMatch = core.match(/=([QRBN])$/)
+      const promo = promoMatch ? promoMatch[1] : ''
+      const body = promo ? core.slice(0, -2) : core
+      const pieceChar = /^[KQRBN]/.test(body) ? body[0] : ''
+      const rest = pieceChar ? body.slice(1) : body
+      const pieceName = pieceChar ? PLAIN_NAMES[pieceChar] : 'Pawn'
+      const xIdx = rest.indexOf('x')
+      if (xIdx >= 0) {
+        const dest = rest.slice(xIdx + 1)
+        const fromHint = rest.slice(0, xIdx)
+        text = promo
+          ? `${pieceName} captures and promotes to ${PLAIN_NAMES[promo]} on ${dest}`
+          : fromHint && !pieceChar
+          ? `${pieceName} ${fromHint} captures on ${dest}`
+          : `${pieceName} captures on ${dest}`
+      } else {
+        const dest = rest.slice(-2)
+        text = promo
+          ? `${pieceName} promotes to ${PLAIN_NAMES[promo]} on ${dest}`
+          : `${pieceName} to ${dest}`
+      }
+    }
+    return hasPrefix ? `${prefix} ${text}${suffix}` : `${text}${suffix}`
+  }
+  return entry
 }

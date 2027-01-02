@@ -34,6 +34,8 @@ function buildGrid(root) {
 function setPiece(cell, piece, pieces, changedSet) {
   if (!changedSet && cell.dataset.piece === piece) return
   cell.dataset.piece = piece
+  cell.dataset.pieceColor = piece ? color(piece) : ''
+  cell.dataset.pieceKind = piece ? piece.toUpperCase() : ''
   const previous = cell.querySelector('img:not(.ghost):not(.guide-ghost)')
   if (!piece) {
     previous?.remove()
@@ -46,16 +48,33 @@ function setPiece(cell, piece, pieces, changedSet) {
   if (!previous) cell.append(img)
 }
 
+function maskHas(lo, hi, sq) {
+  return sq < 32 ? Boolean((lo >>> sq) & 1) : Boolean((hi >>> (sq - 32)) & 1)
+}
+
 // Only committed moves reach this point. The old board still tells us what
 // disappeared, including the pawn beside an en passant destination.
 function transition(before, after) {
   const { from, to } = after.last
   const piece = before.cells[from]
   const pawn = piece.toUpperCase() === 'P'
-  const victim = before.cells[to] ? to : pawn && file(from) !== file(to)
-    ? row(from) * 8 + file(to) : null
-  const castle = piece.toUpperCase() === 'K' && Math.abs(from - to) === 2
-  return { from, to, piece, victim, castle, promotion: pawn && piece !== after.cells[to] }
+  const isKing = piece.toUpperCase() === 'K'
+  const targetPiece = before.cells[to]
+  const isKxr = isKing && Boolean(targetPiece) && targetPiece.toUpperCase() === 'R' && color(targetPiece) === color(piece)
+  const castle = isKxr || (isKing && Math.abs(from - to) === 2)
+  let kingDest = to
+  let rookFrom = null
+  let rookDest = null
+  if (castle) {
+    const base = row(from) * 8
+    const kingside = to > from
+    kingDest = base + (kingside ? 6 : 2)
+    rookDest = base + (kingside ? 5 : 3)
+    rookFrom = isKxr ? to : base + (kingside ? 7 : 0)
+  }
+  const victim = castle ? null : (targetPiece ? to : pawn && file(from) !== file(to)
+    ? row(from) * 8 + file(to) : null)
+  return { from, to, kingDest, rookFrom, rookDest, piece, victim, castle, promotion: pawn && piece !== after.cells[to] }
 }
 
 // A soft, filtered contact excites several quickly damped, inharmonic modes.
@@ -147,10 +166,23 @@ export function createBoard(root, play) {
   let glide = null
   let userMarks = []
   let markDrag = null
+  let tapHandler = null
+  let fogActive = null
+
+  const paletteColor = (kind) => {
+    const oi = document.body.dataset.contrast === 'okabe-ito'
+    if (kind === 'alert') return oi ? '#D55E00' : '#ff9792'
+    if (kind === 'soft') return oi ? '#56B4E9' : '#8ecae6'
+    if (kind === 'sage') return oi ? '#009E73' : '#8cd8a0'
+    return oi ? '#0072B2' : '#ffb577'
+  }
 
   // A half-turn is its own inverse. DOM order always follows the visible rows.
   const orient = i => flipped ? 63 - i : i
   const guideCheck = guide.querySelector('#guide-check')
+  const guideLens = guide.querySelector('#guide-lens')
+  const guidePlan = guide.querySelector('#guide-plan')
+  const guideStudy = guide.querySelector('#guide-study')
   const guideMarks = guide.querySelector('#guide-marks')
   const guideFocal = guide.querySelector('#guide-focal')
   const guideSuggestion = guide.querySelector('#guide-suggestion')
@@ -200,7 +232,160 @@ export function createBoard(root, play) {
   }
 
   function syncGuideVisibility() {
-    guide.toggleAttribute('hidden', !currentTip && userMarks.length === 0 && !markDrag && !guideCheck.childElementCount)
+    const hasOverlay = Boolean(
+      guideLens?.childElementCount ||
+      guidePlan?.childElementCount ||
+      guideStudy?.childElementCount,
+    )
+    guide.toggleAttribute('hidden', !currentTip && userMarks.length === 0 && !markDrag && !guideCheck.childElementCount && !hasOverlay)
+  }
+
+  function renderLensOverlay(lens) {
+    if (!guideLens) return
+    guideLens.replaceChildren()
+    if (!lens?.active || previewing) return syncGuideVisibility()
+    // 1. Rule of the Square (subtle sky/amber wash around the bounding box)
+    if (Array.isArray(lens.squareOfPawn) && lens.squareOfPawn.length) {
+      let minF = 7, maxF = 0, minR = 7, maxR = 0
+      for (const sq of lens.squareOfPawn) {
+        if (sq < 0 || sq >= 64) continue
+        const s = orient(sq)
+        const f = file(s), r = row(s)
+        if (f < minF) minF = f
+        if (f > maxF) maxF = f
+        if (r < minR) minR = r
+        if (r > maxR) maxR = r
+      }
+      guideLens.append(svgEl('rect', {
+        x: minF * 100 + 4,
+        y: minR * 100 + 4,
+        width: (maxF - minF + 1) * 100 - 8,
+        height: (maxR - minR + 1) * 100 - 8,
+        rx: 8,
+        fill: '#8ecae6',
+        'fill-opacity': 0.11,
+        stroke: '#8ecae6',
+        'stroke-opacity': 0.55,
+        'stroke-width': 3,
+        'stroke-dasharray': '10 8',
+      }))
+    }
+    // 2. Rook Cut-off stripe
+    if (Array.isArray(lens.cutoff) && lens.cutoff.length) {
+      for (const sq of lens.cutoff) {
+        if (sq < 0 || sq >= 64) continue
+        const s = orient(sq)
+        guideLens.append(svgEl('rect', {
+          x: file(s) * 100 + 2,
+          y: row(s) * 100 + 2,
+          width: 96,
+          height: 96,
+          fill: '#58c4c6',
+          'fill-opacity': 0.13,
+          stroke: '#58c4c6',
+          'stroke-opacity': 0.3,
+          'stroke-width': 1.5,
+        }))
+      }
+    }
+    // 3. Key Squares (amber diamonds)
+    if (Array.isArray(lens.keySquares) && lens.keySquares.length) {
+      for (const sq of lens.keySquares) {
+        if (sq < 0 || sq >= 64) continue
+        const s = orient(sq)
+        const cx = file(s) * 100 + 50, cy = row(s) * 100 + 50
+        guideLens.append(svgEl('polygon', {
+          points: `${cx},${cy - 18} ${cx + 18},${cy} ${cx},${cy + 18} ${cx - 18},${cy}`,
+          fill: '#ffb577',
+          'fill-opacity': 0.32,
+          stroke: '#ffb577',
+          'stroke-opacity': 0.85,
+          'stroke-width': 2.5,
+        }))
+      }
+    }
+    // 4. Opposition connecting line
+    if (lens.opposition && Number.isInteger(lens.opposition.attacker) && Number.isInteger(lens.opposition.defender)) {
+      const a = orient(lens.opposition.attacker)
+      const d = orient(lens.opposition.defender)
+      const x1 = file(a) * 100 + 50, y1 = row(a) * 100 + 50
+      const x2 = file(d) * 100 + 50, y2 = row(d) * 100 + 50
+      guideLens.append(
+        svgEl('line', {
+          x1, y1, x2, y2,
+          stroke: '#101316',
+          'stroke-opacity': 0.45,
+          'stroke-width': 8,
+          'stroke-linecap': 'round',
+        }),
+        svgEl('line', {
+          x1, y1, x2, y2,
+          stroke: '#ffb577',
+          'stroke-opacity': 0.85,
+          'stroke-width': 4,
+          'stroke-dasharray': '10 8',
+          'stroke-linecap': 'round',
+        }),
+      )
+    }
+    syncGuideVisibility()
+  }
+
+  function renderPlanOverlay(arrows) {
+    if (!guidePlan) return
+    guidePlan.replaceChildren()
+    if (!Array.isArray(arrows) || !arrows.length || previewing) return syncGuideVisibility()
+    const palette = { PawnBreak: '#ffb577', Maneuver: '#58c4c6', Target: '#ff9792' }
+    for (const a of arrows) {
+      if (!Number.isInteger(a?.from) || !Number.isInteger(a?.to) || a.from === a.to) continue
+      const col = palette[a.kind] || '#ffb577'
+      const { shaft, head } = arrowGeometry(orient(a.from), orient(a.to), 10)
+      const g = svgEl('g', { opacity: 0.72 })
+      const base = { d: shaft, fill: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }
+      g.append(
+        svgEl('path', { ...base, stroke: '#101316', 'stroke-width': 11, 'stroke-opacity': 0.55 }),
+        svgEl('path', { ...base, stroke: col, 'stroke-width': 6.5 }),
+        svgEl('path', { d: head, fill: col, stroke: '#101316', 'stroke-width': 2.2, 'stroke-linejoin': 'round' }),
+      )
+      guidePlan.append(g)
+    }
+    syncGuideVisibility()
+  }
+
+  function renderStudyOverlay(marks) {
+    if (!guideStudy) return
+    guideStudy.replaceChildren()
+    if (!marks || previewing) return syncGuideVisibility()
+    const palette = {
+      G: paletteColor('sage'),
+      R: paletteColor('alert'),
+      Y: paletteColor('accent'),
+      B: paletteColor('soft'),
+    }
+    for (const sq of marks.squares ?? []) {
+      if (!Number.isInteger(sq?.square) || sq.square < 0 || sq.square >= 64) continue
+      const col = palette[sq.color] || palette.G
+      const s = orient(sq.square)
+      const cx = file(s) * 100 + 50, cy = row(s) * 100 + 50
+      guideStudy.append(
+        svgEl('circle', { cx, cy, r: 43, fill: col, 'fill-opacity': 0.16, stroke: '#101316', 'stroke-width': 9, 'stroke-opacity': 0.35 }),
+        svgEl('circle', { cx, cy, r: 42, fill: 'none', stroke: col, 'stroke-width': 5.5, opacity: 0.88 }),
+      )
+    }
+    for (const a of marks.arrows ?? []) {
+      if (!Number.isInteger(a?.from) || !Number.isInteger(a?.to) || a.from === a.to) continue
+      const col = palette[a.color] || palette.G
+      const { shaft, head } = arrowGeometry(orient(a.from), orient(a.to), 8)
+      const g = svgEl('g', { opacity: 0.78 })
+      const base = { d: shaft, fill: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }
+      g.append(
+        svgEl('path', { ...base, stroke: '#101316', 'stroke-width': 11, 'stroke-opacity': 0.5 }),
+        svgEl('path', { ...base, stroke: col, 'stroke-width': 6.8 }),
+        svgEl('path', { d: head, fill: col, stroke: '#101316', 'stroke-width': 2.2, 'stroke-linejoin': 'round' }),
+      )
+      guideStudy.append(g)
+    }
+    syncGuideVisibility()
   }
 
   function attackersOf(cells, targetSq, byWhite, skipSq = -1) {
@@ -497,6 +682,7 @@ export function createBoard(root, play) {
     const b = state.cells[to]
     if (!a || !b || color(a) !== state.turn || color(b) !== state.turn) return null
     if (a.toUpperCase() !== 'K' || b.toUpperCase() !== 'R') return null
+    if (state.legal.some(([orig, dst]) => orig === from && dst === to)) return to
     const dest = to > from ? from + 2 : from - 2
     return state.legal.some(([orig, dst]) => orig === from && dst === dest) ? dest : null
   }
@@ -522,13 +708,16 @@ export function createBoard(root, play) {
     const prePiece = preselect !== null ? state.cells[preselect] : ''
     for (const [slot, cell] of cells.entries()) {
       const i = orient(slot)
-      const target = legal(i)
+      const fogged = Boolean(fogActive && !maskHas(fogActive.lo, fogActive.hi, i))
+      const target = !fogged && selected !== null && legal(i)
       // A legal diagonal pawn move to an empty square is en passant.
-      const capture = target && (state.cells[i] !== '' ||
+      // In Chess960, king-on-own-rook castling is not a capture.
+      const enemyHere = state.cells[i] !== '' && color(state.cells[i]) !== state.turn
+      const capture = target && (enemyHere ||
         (state.cells[selected].toUpperCase() === 'P' && file(i) !== file(selected)))
-      const piece = state.cells[i]
+      const piece = fogged ? '' : state.cells[i]
       const side = color(piece) === 'white' ? 'White' : 'Black'
-      const occupant = piece ? `${side} ${names[piece.toUpperCase()]}` : 'empty'
+      const occupant = fogged ? 'fogged' : (piece ? `${side} ${names[piece.toUpperCase()]}` : 'empty')
       let label = `${square(i)}, ${occupant}`
       if (cell.classList.contains('check')) label += ', in check'
       if (target) label += capture ? ', legal capture' : ', legal destination'
@@ -558,8 +747,9 @@ export function createBoard(root, play) {
     document.removeEventListener('keydown', settle, true)
   }
 
-  function animateMove({ from, to, piece, victim, promotion, castle }, before, pieces, drop) {
-    const img = cellAt(to).querySelector('img:not(.ghost):not(.guide-ghost)')
+  function animateMove({ from, to, kingDest, rookFrom, rookDest, piece, victim, promotion, castle }, before, pieces, drop) {
+    const destSq = castle ? kingDest : to
+    const img = cellAt(destSq).querySelector('img:not(.ghost):not(.guide-ghost)')
     if (!img?.animate || motion.matches || document.hidden) return 0
     glide = { animations: [], extras: [] }
     const weights = {
@@ -612,21 +802,31 @@ export function createBoard(root, play) {
         { opacity: 0, transform: 'scale(.84)' },
       ])
     }
-    if (!drop && castle) {
-      const corner = row(from) * 8 + (to > from ? 7 : 0)
-      const middle = (from + to) / 2
-      run(cellAt(middle).querySelector('img:not(.ghost):not(.guide-ghost)'),
-        path(corner, middle, 0.35, 2, 0.8, 1),
-        { duration: w.d, easing: 'cubic-bezier(.22,.68,.36,1)', fill: 'both' })
+    let rookAnim = null
+    if (!drop && castle && rookFrom !== null && rookDest !== null && rookFrom !== rookDest) {
+      const rookImg = cellAt(rookDest).querySelector('img:not(.ghost):not(.guide-ghost)')
+      if (rookImg) {
+        rookAnim = run(rookImg, path(rookFrom, rookDest, 0.35, 2, 0.8, 1),
+          { duration: w.d, easing: 'cubic-bezier(.22,.68,.36,1)', fill: 'both' })
+      }
     }
-    const frames = drop ? path(from, to, 1, 3) : path(from, to, w.h, 3, w.sh, w.s)
-    // Reveal the reply when settle() clears the attempted move's glide.
-    if (currentTip?.previewReply) run(guideRefutation, [{ opacity: 0 }, { opacity: 0 }])
-    if (promotion) {
-      for (const frame of frames) frame.opacity = Math.max(0, Math.min(1, (frame.offset - 0.74) / 0.24))
-      run(extra(to, piece), frames.map(frame => ({ ...frame, opacity: 1 - frame.opacity })))
+    let primaryAnim = null
+    if (!castle || from !== destSq) {
+      const frames = drop ? path(from, destSq, 1, 3) : path(from, destSq, w.h, 3, w.sh, w.s)
+      // Reveal the reply when settle() clears the attempted move's glide.
+      if (currentTip?.previewReply) run(guideRefutation, [{ opacity: 0 }, { opacity: 0 }])
+      if (promotion) {
+        for (const frame of frames) frame.opacity = Math.max(0, Math.min(1, (frame.offset - 0.74) / 0.24))
+        run(extra(destSq, piece), frames.map(frame => ({ ...frame, opacity: 1 - frame.opacity })))
+      }
+      primaryAnim = run(img, frames)
     }
-    run(img, frames).onfinish = settle
+    const finishTarget = primaryAnim ?? rookAnim
+    if (!finishTarget) {
+      glide = null
+      return 0
+    }
+    finishTarget.onfinish = settle
     motion.addEventListener('change', settle)
     document.addEventListener('visibilitychange', settle)
     document.addEventListener('pointerdown', settle, true)
@@ -666,8 +866,12 @@ export function createBoard(root, play) {
       preselect = null
     }
     if (changed) cursor = state.turn === 'white' ? 52 : 12
-    root.setAttribute('aria-disabled', String(!playable()))
+    root.setAttribute('aria-disabled', String(!playable() && !tapHandler))
     root.classList.toggle('coordinates', options.coordinates)
+    root.classList.toggle('tap-mode', Boolean(tapHandler))
+    root.dataset.visibility = options.peeking ? 'Full' : (options.visibility || 'Full')
+    fogActive = !previewing && options.fogMask ? options.fogMask : null
+    const maze = !previewing ? (options.maze ?? null) : null
     const game = root.parentElement
     const changedSet = game.dataset.set !== options.set
     if (changedSet) game.dataset.set = options.set
@@ -675,20 +879,31 @@ export function createBoard(root, play) {
     for (const [slot, cell] of cells.entries()) {
       const i = orient(slot)
       const name = square(i)
+      const visible = !fogActive || maskHas(fogActive.lo, fogActive.hi, i)
+      const displayPiece = maze
+        ? (i === maze.current ? 'N' : '')
+        : (visible ? state.cells[i] : '')
       cell.dataset.square = name
       if (file(slot) === 0) cell.dataset.rank = name[1]
       if (row(slot) === 7) cell.dataset.file = name[0]
       cell.tabIndex = i === cursor ? 0 : -1
-      cell.classList.toggle('own', playable() && owns(i))
-      cell.classList.toggle('premove-own', canPremove() && ownsHuman(i))
-      cell.classList.toggle('check', state.check && state.cells[i] === king)
-      cell.classList.toggle('origin', state.last?.from === i)
-      cell.classList.toggle('destination', state.last?.to === i)
-      setPiece(cell, state.cells[i], sets[options.set], changedSet)
+      cell.classList.toggle('fogged', !visible)
+      cell.classList.toggle('maze-blocked', Boolean(maze && maskHas(maze.blockedMaskLo, maze.blockedMaskHi, i)))
+      cell.classList.toggle('maze-goal', Boolean(maze && maze.goal === i))
+      cell.classList.toggle('maze-step', Boolean(maze && Array.isArray(maze.path) && maze.path.includes(i)))
+      cell.classList.toggle('own', !tapHandler && playable() && visible && owns(i))
+      cell.classList.toggle('premove-own', !tapHandler && canPremove() && visible && ownsHuman(i))
+      cell.classList.toggle('check', visible && state.check && state.cells[i] === king)
+      cell.classList.toggle('origin', !maze && state.last?.from === i && (!fogActive || visible || maskHas(fogActive.lo, fogActive.hi, state.last.to)))
+      cell.classList.toggle('destination', !maze && state.last?.to === i && visible)
+      setPiece(cell, displayPiece, sets[options.set], changedSet || Boolean(fogActive) || Boolean(maze))
     }
-    if (state.last) cellAt(state.last.to).prepend(underline)
+    if (!maze && state.last && (!fogActive || maskHas(fogActive.lo, fogActive.hi, state.last.to))) cellAt(state.last.to).prepend(underline)
     else underline.remove()
     renderCheckAndMate()
+    renderLensOverlay(options.lens ?? null)
+    renderPlanOverlay(options.planArrows ?? null)
+    renderStudyOverlay(options.studyMarks ?? null)
     pointOut(options.tip, options.set)
     markSelection()
     if (focused && document.activeElement !== cellAt(cursor)) focus()
@@ -787,6 +1002,11 @@ export function createBoard(root, play) {
     const i = hit(event.target)
     if (i === null) return
     event.preventDefault()
+    if (tapHandler) {
+      aim(i)
+      tapHandler(i)
+      return
+    }
     if (userMarks.length) clearMarks()
     if (canPremove()) {
       aim(i)
@@ -964,9 +1184,15 @@ export function createBoard(root, play) {
 
   // Assistive technology can dispatch click without any pointer events.
   root.addEventListener('click', event => {
-    if (event.detail !== 0 || held || !playable() || event.target.closest?.('#blunder-pill')) return
+    if (event.detail !== 0 || held || event.target.closest?.('#blunder-pill')) return
     const i = hit(event.target)
     if (i === null) return
+    if (tapHandler) {
+      aim(i)
+      tapHandler(i)
+      return
+    }
+    if (!playable()) return
     settle()
     aim(i)
     activate(i)
@@ -974,7 +1200,7 @@ export function createBoard(root, play) {
 
   root.addEventListener('keydown', event => {
     if (event.metaKey || event.altKey || event.isComposing || event.target.closest('#blunder-pill')) return
-    if (!playable()) return
+    if (!playable() && !tapHandler) return
     let x = file(orient(cursor))
     let y = row(orient(cursor))
     switch (event.key) {
@@ -985,6 +1211,10 @@ export function createBoard(root, play) {
       case ' ':
       case 'Enter':
         event.preventDefault()
+        if (tapHandler) {
+          if (!event.repeat) tapHandler(cursor)
+          return
+        }
         if (!held && !event.repeat) activate(cursor)
         return
       case 'ArrowLeft': x = Math.max(0, x - 1); break
@@ -1007,5 +1237,6 @@ export function createBoard(root, play) {
     render, cancel, focus, clearMarks, clearPremove, takePremove,
     hasMarks: () => userMarks.length > 0 || markDrag !== null,
     hasPremove: () => queuedPremove !== null || preselect !== null,
+    setTapHandler: fn => { tapHandler = typeof fn === 'function' ? fn : null },
   }
 }

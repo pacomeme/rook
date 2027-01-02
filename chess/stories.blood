@@ -1,0 +1,337 @@
+namespace rook
+
+// Curated offline Master Game Journeys: 4 thematic journeys x 6 timeless games.
+
+@derive(Copy, Eq)
+enum MasterGrade { Exact, EquallyStrong, Miss }
+
+struct StoryMeta {
+    index: u64
+    journey: str
+    title: str
+    players: str
+    year: str
+    summary: str
+    focus_side: Side
+}
+
+struct MasterGuessResult {
+    grade: MasterGrade
+    title: str
+    detail: str
+    master_san: str
+    attempt_san: str
+    refutation: Option<Move> = .None
+}
+
+priv const STORY_COUNT: u64 = 24
+
+fn story_count() -> u64 {
+    STORY_COUNT
+}
+
+fn story_meta(index: u64) -> Option<StoryMeta> {
+    match index {
+        0 => .Some(StoryMeta {
+            index: 0,
+            journey: "Pin & Deflection",
+            title: "The Opera Game",
+            players: "Morphy vs Duke Karl & Count Isouard",
+            year: "1858",
+            summary: "Rapid development turns a pin on the d-file into a royal queen deflection.",
+            focus_side: .White
+        })
+        1 => .Some(StoryMeta {
+            index: 1,
+            journey: "Pin & Deflection",
+            title: "The Evergreen Game",
+            players: "Anderssen vs Dufresne",
+            year: "1852",
+            summary: "A quiet rook centralization sets up a queen sacrifice and mating net.",
+            focus_side: .White
+        })
+        2 => .Some(StoryMeta {
+            index: 2,
+            journey: "Pin & Deflection",
+            title: "Legal's Mate",
+            players: "Kermur Sire de Legal vs Saint Brie",
+            year: "1750",
+            summary: "Ignore the pin on the queen to unleash a three-piece minor checkmate.",
+            focus_side: .White
+        })
+        3 => .Some(StoryMeta {
+            index: 3,
+            journey: "Pin & Deflection",
+            title: "Double-Check Finish",
+            players: "Reti vs Tartakower",
+            year: "1910",
+            summary: "A bold queen sacrifice drags the king onto an open file for a double-check mate.",
+            focus_side: .White
+        })
+        4 => .Some(StoryMeta {
+            index: 4,
+            journey: "Pin & Deflection",
+            title: "The Peruvian Immortal",
+            players: "Canal vs Amateur",
+            year: "1934",
+            summary: "Both rooks fall before a queen deflection sets up Boden's criss-cross bishop mate.",
+            focus_side: .White
+        })
+        5 => .Some(StoryMeta {
+            index: 5,
+            journey: "Pin & Deflection",
+            title: "Back-Rank Deflection",
+            players: "Bernstein vs Capablanca",
+            year: "1914",
+            summary: "Capablanca exploits an overloaded first rank with an unforgettable queen shot.",
+            focus_side: .Black
+        })
+        6 => .Some(StoryMeta {
+            index: 6,
+            journey: "Quiet Domination",
+            title: "The Active King",
+            players: "Capablanca vs Tartakower",
+            year: "1924",
+            summary: "Capablanca gives up two pawns so his king can march decisively into the endgame.",
+            focus_side: .White
+        })
+        7 => .Some(StoryMeta {
+            index: 7,
+            journey: "Quiet Domination",
+            title: "Rubinstein's Immortal",
+            players: "Rotlewi vs Rubinstein",
+            year: "1907",
+            summary: "Harmonious piece placement explodes into a twin rook-and-queen deflection.",
+            focus_side: .Black
+        })
+        8 => .Some(StoryMeta {
+            index: 8,
+            journey: "Quiet Domination",
+            title: "The Quiet 19. Rf6!",
+            players: "Fischer vs Benko",
+            year: "1963",
+            summary: "A silent rook sacrifice blocks Black's only defensive resource before the pawn push.",
+            focus_side: .White
+        })
+        9 => .Some(StoryMeta {
+            index: 9,
+            journey: "Quiet Domination",
+            title: "The Deflection Cascade",
+            players: "Adams vs Torre",
+            year: "1920",
+            summary: "Relentless queen offers overload Black's back-rank defender step by step.",
+            focus_side: .White
+        })
+        10 => .Some(StoryMeta {
+            index: 10,
+            journey: "Quiet Domination",
+            title: "The Immortal Zugzwang",
+            players: "Saemisch vs Nimzowitsch",
+            year: "1923",
+            summary: "Nimzowitsch locks down every white piece until a quiet pawn nudge seals zugzwang.",
+            focus_side: .Black
+        })
+        11 => .Some(StoryMeta {
+            index: 11,
+            journey: "Quiet Domination",
+            title: "The Central Breakthrough",
+            players: "Botvinnik vs Capablanca",
+            year: "1938",
+            summary: "A bishop sacrifice clears the path for a decisive central pawn avalanche.",
+            focus_side: .White
+        })
+        12 => .Some(StoryMeta {
+            index: 12,
+            journey: "Calculated Chaos",
+            title: "Game of the Century",
+            players: "Byrne vs Fischer",
+            year: "1956",
+            summary: "Thirteen-year-old Fischer leaves his queen en prise to trigger a devastating windmill.",
+            focus_side: .Black
+        })
+        13 => .Some(StoryMeta {
+            index: 13,
+            journey: "Calculated Chaos",
+            title: "Kasparov's Immortal",
+            players: "Kasparov vs Topalov",
+            year: "1999",
+            summary: "A thunderbolt rook sacrifice drags Black's king across the entire board.",
+            focus_side: .White
+        })
+        14 => .Some(StoryMeta {
+            index: 14,
+            journey: "Calculated Chaos",
+            title: "The Queen Sacrifice on f3",
+            players: "Paulsen vs Morphy",
+            year: "1857",
+            summary: "Morphy gives up his queen to strip the kingside shelter and coordinate his rooks and bishops.",
+            focus_side: .Black
+        })
+        15 => .Some(StoryMeta {
+            index: 15,
+            journey: "Calculated Chaos",
+            title: "The Immortal Game",
+            players: "Anderssen vs Kieseritzky",
+            year: "1851",
+            summary: "Anderssen sacrifices both rooks and his queen so three minor pieces deliver mate.",
+            focus_side: .White
+        })
+        16 => .Some(StoryMeta {
+            index: 16,
+            journey: "Calculated Chaos",
+            title: "The Gold Coins Game",
+            players: "Lewitzky vs Marshall",
+            year: "1912",
+            summary: "Marshall plants his queen on a doubly attacked square to force instant resignation.",
+            focus_side: .Black
+        })
+        17 => .Some(StoryMeta {
+            index: 17,
+            journey: "Calculated Chaos",
+            title: "The Unstoppable Rook",
+            players: "Steinitz vs Bardeleben",
+            year: "1895",
+            summary: "Steinitz leaves every piece hanging while his rook hunts Black's king down the seventh.",
+            focus_side: .White
+        })
+        18 => .Some(StoryMeta {
+            index: 18,
+            journey: "Endgame Mastery",
+            title: "Reti's Two-Goal King",
+            players: "Richard Reti Study",
+            year: "1921",
+            summary: "One diagonal king march chases a distant passed pawn while supporting White's own.",
+            focus_side: .White
+        })
+        19 => .Some(StoryMeta {
+            index: 19,
+            journey: "Endgame Mastery",
+            title: "Saavedra's Underpromotion",
+            players: "Fernando Saavedra Study",
+            year: "1895",
+            summary: "Avoid a stalemate trap by underpromoting to a rook with a decisive double threat.",
+            focus_side: .White
+        })
+        20 => .Some(StoryMeta {
+            index: 20,
+            journey: "Endgame Mastery",
+            title: "The Lucena Bridge",
+            players: "Lucena Endgame Classic",
+            year: "1497",
+            summary: "Cut off the defending king and build a fourth-rank rook shield to promote.",
+            focus_side: .White
+        })
+        21 => .Some(StoryMeta {
+            index: 21,
+            journey: "Endgame Mastery",
+            title: "Philidor's Third-Rank Defense",
+            players: "Francois-Andre Philidor",
+            year: "1777",
+            summary: "Hold the third rank against the enemy king, then harass from behind after the pawn pushes.",
+            focus_side: .Black
+        })
+        22 => .Some(StoryMeta {
+            index: 22,
+            journey: "Endgame Mastery",
+            title: "Rook Invasion",
+            players: "Rubinstein vs Cohn",
+            year: "1909",
+            summary: "Centralize the king, fix weak pawns, and invade via the h-file to win cleanly.",
+            focus_side: .White
+        })
+        23 => .Some(StoryMeta {
+            index: 23,
+            journey: "Endgame Mastery",
+            title: "Bishop Outclasses Knight",
+            players: "Fischer vs Taimanov",
+            year: "1971",
+            summary: "Use long-range bishop geometry and king penetration to overwhelm a tied-down knight.",
+            focus_side: .White
+        })
+        _ => .None
+    }
+}
+
+priv fn story_pgn(index: u64) -> Option<str> {
+    match index {
+        0 => .Some("[Event \"Paris Opera\"]\n[Date \"1858\"]\n[White \"Morphy\"]\n[Black \"Duke Karl & Count Isouard\"]\n[Result \"1-0\"]\n\n1. e4 e5 2. Nf3 d6 3. d4 Bg4 4. dxe5 Bxf3 5. Qxf3 dxe5 6. Bc4 Nf6 7. Qb3 Qe7 8. Nc3 c6 9. Bg5 b5 10. Nxb5 {Morphy sacrifices a knight to tear open lines against the uncastled king. [%cal Gc3b5,Gb5d7] [%csl Ge8]} cxb5 11. Bxb5+ Nbd7 12. O-O-O Rd8 13. Rxd7 {Exchanging off the defender keeps the d-file pin deadly and brings the last rook into the attack. [%cal Gd1d7,Gh1d1] [%csl Gd7]} Rxd7 14. Rd1 Qe6 15. Bxd7+ Nxd7 16. Qb8+ {A classic deflection sacrifice: the knight on d7 must leave the back rank. [%cal Gb3b8,Gd7b8] [%csl Gd8]} Nxb8 17. Rd8# {The rook lands on d8 protected by the g5 bishop for a pure pin-and-deflection checkmate. [%cal Gd1d8,Gg5d8] [%csl Ge8]} 1-0")
+        1 => .Some("[Event \"Berlin\"]\n[Date \"1852\"]\n[White \"Anderssen\"]\n[Black \"Dufresne\"]\n[Result \"1-0\"]\n\n1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 4. b4 Bxb4 5. c3 Ba5 6. d4 exd4 7. O-O d3 8. Qb3 Qf6 9. e5 Qg6 10. Re1 Nge7 11. Ba3 b5 12. Qxb5 Rb8 13. Qa4 Bb6 14. Nbd2 Bb7 15. Ne4 Qf5 16. Bxd3 Qh5 17. Nf6+ gxf6 18. exf6 Rg8 19. Rad1 {Calm under fire: instead of defending g2, Anderssen pins the d7 square and prepares a decisive sacrifice. [%cal Ga1d1,Gd1d7] [%csl Gd7]} Qxf3 20. Rxe7+ {Eliminating the knight clears the e-file while keeping Black's king trapped in the center. [%cal Ge1e7] [%csl Ge8]} Nxe7 21. Qxd7+ {The famous Evergreen queen sacrifice lures the king onto d7 for a forced mating net. [%cal Ga4d7,Ge8d7] [%csl Gd7]} Kxd7 22. Bf5+ Ke8 23. Bd7+ Kf8 24. Bxe7# {Both bishops seal every escape square in a textbook double-bishop finish. [%cal Ga3e7,Gd7e7] [%csl Gf8]} 1-0")
+        2 => .Some("[Event \"Paris\"]\n[Date \"1750\"]\n[White \"Kermur Sire de Legal\"]\n[Black \"Saint Brie\"]\n[Result \"1-0\"]\n\n1. e4 e5 2. Nf3 d6 3. Bc4 Bg4 4. Nc3 g6 5. Nxe5 {Legal breaks the pin on his queen! Taking on d1 walks straight into a forced mate in two. [%cal Gf3e5,Gg4d1] [%csl Gf7]} Bxd1 6. Bxf7+ {The bishop strips the king's shelter and forces it onto the exposed e7 square. [%cal Gc4f7,Ge8e7] [%csl Ge7]} Ke7 7. Nd5# {Three minor pieces weave an inescapable net around the stranded king. [%cal Gc3d5,Ge5d7] [%csl Ge7]} 1-0")
+        3 => .Some("[Event \"Vienna\"]\n[Date \"1910\"]\n[White \"Reti\"]\n[Black \"Tartakower\"]\n[Result \"1-0\"]\n\n1. e4 c6 2. d4 d5 3. Nc3 dxe4 4. Nxe4 Nf6 5. Qd3 e5 6. dxe5 Qa5+ 7. Bd2 Qxe5 8. O-O-O {White offers the e4 knight to line up the rook directly against Black's uncastled king. [%cal Gd1d8] [%csl Ge8]} Nxe4 9. Qd8+ {A bolt from the blue: sacrificing the queen drags the king onto the d-file for a deadly discovered check. [%cal Gd3d8,Ge8d8] [%csl Gd8]} Kxd8 10. Bg5+ {Double check from both bishop and rook leaves the king no capture and no block. [%cal Gd2g5,Gd1d8] [%csl Gd8]} Kc7 (10... Ke8 11. Rd8#) 11. Bd8# {The rook guards the d-file while the bishop delivers checkmate on d8. [%cal Gg5d8,Gd1d8] [%csl Gc7]} 1-0")
+        4 => .Some("[Event \"Budapest\"]\n[Date \"1934\"]\n[White \"Canal\"]\n[Black \"Amateur\"]\n[Result \"1-0\"]\n\n1. e4 d5 2. exd5 Qxd5 3. Nc3 Qa5 4. d4 c6 5. Nf3 Bg4 6. Bf4 e6 7. h3 Bxf3 8. Qxf3 Bb4 9. Be2 Nd7 10. a3 O-O-O 11. axb4 {Canal invites Black's queen to gobble both rooks so the dark squares around c8 collapse. [%cal Ga3b4,Ga5a1] [%csl Gc8]} Qxa1+ 12. Kd2 Qxh1 13. Qxc6+ {A pure deflection sacrifice strips the b7 shield off the a6-c8 diagonal. [%cal Gf3c6,Gb7c6] [%csl Gc6]} bxc6 14. Ba6# {Boden's mate lands cleanly with both bishops sealing the king. [%cal Ge2a6,Gf4c7] [%csl Gc8]} 1-0")
+        5 => .Some("[Event \"Moscow\"]\n[Date \"1914\"]\n[White \"Bernstein\"]\n[Black \"Capablanca\"]\n[Result \"0-1\"]\n\n1. d4 d5 2. c4 e6 3. Nc3 Nf6 4. Nf3 Be7 5. Bg5 O-O 6. e3 Nbd7 7. Rc1 b6 8. cxd5 exd5 9. Qa4 Bb7 10. Ba6 Bxa6 11. Qxa6 c5 12. Bxf6 Nxf6 13. dxc5 bxc5 14. O-O Qb6 15. Qe2 c4 16. Rfd1 Rfd8 17. Nd4 Bb4 18. b3 Rac8 19. bxc4 dxc4 20. Rc2 Bxc3 21. Rxc3 Nd5 22. Rc2 c3 {Capablanca anchors a protected passed pawn on c3 while tying White's rooks to the c-file. [%cal Gc4c3,Gc8c3] [%csl Gc3]} 23. Rdc1 Rc5 24. Nb3 Rc6 25. Nd4 Rc7 26. Nb5 Rc5 27. Nxc3 Nxc3 {Simplifying on c3 lures White's rooks into an awkward alignment along the c-file and back rank. [%cal Gd5c3,Gc2c3] [%csl Gc3,Ge2]} 28. Rxc3 Rxc3 29. Rxc3 Qb2 {Capablanca strikes with an unforgettable back-rank deflection: both the e2 queen and c3 rook are overloaded. [%cal Gb6b2,Gb2e2,Gb2c1] [%csl Gc3,Ge2]} 0-1")
+        6 => .Some("[Event \"New York\"]\n[Date \"1924\"]\n[White \"Capablanca\"]\n[Black \"Tartakower\"]\n[Result \"1-0\"]\n[SetUp \"1\"]\n[FEN \"5k2/p1p4R/1pr5/3p1pP1/P2P1P2/2P2K2/8/8 w - - 0 35\"]\n\n35. Kg3 {Capablanca lets the c3 pawn fall without hesitation: king activity outweighs material in rook endings. [%cal Gf3g3,Gg3h4] [%csl Gg5]} Rxc3+ 36. Kh4 Rf3 37. g6 Rxf4+ 38. Kg5 Re4 39. Kf6 {Even two pawns down, White's king and g-pawn create unstoppable mating threats on the back rank. [%cal Gg5f6,Gh7h8] [%csl Gf6,Gg6]} Kg8 40. Rg7+ Kh8 41. Rxc7 Re8 42. Kxf5 Re4 43. Kf6 Rf4+ 44. Ke5 Rg4 45. g7+ {The passed pawn ties Black's king down while White sweeps up the central pawns. [%cal Gg6g7,Ge5d5] [%csl Gg7]} Kg8 46. Rxa7 Rg1 47. Kxd5 Rc1 48. Kd6 Rc2 49. d5 Rc1 50. Rc7 Ra1 51. Kc6 Rxa4 52. d6 {The connected king, rook, and d-pawn decide effortlessly. [%cal Gd5d6,Gc7c8] [%csl Gd6]} 1-0")
+        7 => .Some("[Event \"Lodz\"]\n[Date \"1907\"]\n[White \"Rotlewi\"]\n[Black \"Rubinstein\"]\n[Result \"0-1\"]\n\n1. d4 d5 2. Nf3 e6 3. e3 c5 4. c4 Nc6 5. Nc3 Nf6 6. dxc5 Bxc5 7. a3 a6 8. b4 Bd6 9. Bb2 O-O 10. Qd2 Qe7 11. Bd3 dxc4 12. Bxc4 b5 13. Bd3 Rd8 14. Qe2 Bb7 15. O-O Ne5 16. Nxe5 Bxe5 17. f4 Bc7 18. e4 Rac8 19. e5 Bb6+ 20. Kh1 Ng4 {Rubinstein leaves the knight untouchable and aims every piece at the white king. [%cal Gf6g4,Gb6g1] [%csl Gh2]} 21. Be4 Qh4 22. g3 Rxc3 {A stunning exchange sacrifice: White cannot take the queen without falling to a mating net on e4 and h2. [%cal Gc8c3,Gc3g3] [%csl Gc3,Ge4]} 23. gxh4 Rd2 {The signature move of Rubinstein's Immortal, deflecting the queen from guarding both e4 and h2. [%cal Gd8d2,Gd2e2] [%csl Gd2]} 24. Qxd2 Bxe4+ 25. Qg2 Rh3 {Quiet and lethal: the rook threatens Rxh2# with the g2 queen pinned to the king. [%cal Gc3h3,Gh3h2] [%csl Gg2,Gh1]} 0-1")
+        8 => .Some("[Event \"US Championship\"]\n[Date \"1963\"]\n[White \"Fischer\"]\n[Black \"Benko\"]\n[Result \"1-0\"]\n\n1. e4 g6 2. d4 Bg7 3. Nc3 d6 4. f4 Nf6 5. Nf3 O-O 6. Bd3 Bg4 7. h3 Bxf3 8. Qxf3 Nc6 9. Be3 e5 10. dxe5 dxe5 11. f5 gxf5 12. Qxf5 Nd4 13. Qf2 Ne8 14. O-O Nd6 15. Qg3 Kh8 16. Qg4 c6 17. Qh5 Qe8 18. Bxd4 exd4 19. Rf6 {A masterpiece of prophylaxis: before pushing e5, Fischer blocks Black's saving move f5. [%cal Gf1f6,Ge4e5] [%csl Gf6,Gf5]} Kg8 (19... Bxf6 20. e5) 20. e5 {Now the d6 knight is attacked and Qxh7# is threatened at the same time. [%cal Ge4e5,Gd3h7] [%csl Gh7]} h6 21. Ne2 {Calmly saving the knight leaves Black defenseless against the kingside attack. [%cal Gc3e2,Gf6h6] [%csl Gg7]} 1-0")
+        9 => .Some("[Event \"New Orleans\"]\n[Date \"1920\"]\n[White \"Adams\"]\n[Black \"Torre\"]\n[Result \"1-0\"]\n\n1. e4 e5 2. Nf3 d6 3. d4 exd4 4. Qxd4 Nc6 5. Bb5 Bd7 6. Bxc6 Bxc6 7. Nc3 Nf6 8. O-O Be7 9. Nd5 Bxd5 10. exd5 O-O 11. Bg5 c6 12. c4 cxd5 13. cxd5 Re8 14. Rfe1 a5 15. Re2 Rc8 16. Rae1 Qd7 17. Bxf6 Bxf6 18. Qg4 {The first deflection: Black's queen is overloaded guarding both c8 and e8. [%cal Gd4g4,Ge1e8] [%csl Gd7,Ge8]} Qb5 19. Qc4 {Offering the queen again to chase Black's defender off the back rank. [%cal Gg4c4,Gc4c8] [%csl Gc8]} Qd7 20. Qc7 {A third queen offer! Every square the black queen flees to leaves a rook undefended. [%cal Gc4c7,Gc7c8] [%csl Gc8,Ge8]} Qb5 21. a4 Qxa4 22. Re4 Qb5 23. Qxb7 {Finally winning a rook because 23... Qxb7 24. Rxe8+ leads to back-rank mate. [%cal Gc7b7,Ge4e8] [%csl Ge8]} 1-0")
+        10 => .Some("[Event \"Copenhagen\"]\n[Date \"1923\"]\n[White \"Saemisch\"]\n[Black \"Nimzowitsch\"]\n[Result \"0-1\"]\n\n1. d4 Nf6 2. c4 e6 3. Nf3 b6 4. g3 Bb7 5. Bg2 Be7 6. Nc3 O-O 7. O-O d5 8. Ne5 c6 9. cxd5 cxd5 10. Bf4 a6 11. Rc1 b5 12. Qb3 Nc6 13. Nxc6 Bxc6 14. h3 Qd7 15. Kh2 Nh5 16. Bd2 f5 17. Qd1 b4 18. Nb1 Bb5 19. Rg1 Bd6 20. e4 fxe4 21. Qxh5 Rxf2 {Nimzowitsch crashes through on f2 while tying White's rooks and bishop to passive squares. [%cal Gf8f2,Gd6g3] [%csl Gf2,Gg1]} 22. Qg5 Raf8 23. Kh1 R8f5 24. Qe3 Bd3 25. Rce1 h6 {The Immortal Zugzwang move: Black threatens nothing directly, yet every white move loses material. [%cal Gh7h6,Gf2e2] [%csl Gh1,Gf2]} 0-1")
+        11 => .Some("[Event \"AVRO\"]\n[Date \"1938\"]\n[White \"Botvinnik\"]\n[Black \"Capablanca\"]\n[Result \"1-0\"]\n\n1. d4 Nf6 2. c4 e6 3. Nc3 Bb4 4. e3 d5 5. a3 Bxc3+ 6. bxc3 c5 7. cxd5 exd5 8. Bd3 O-O 9. Ne2 b6 10. O-O Ba6 11. Bxa6 Nxa6 12. Bb2 Qd7 13. a4 Rfe8 14. Qd3 c4 15. Qc2 Nb8 16. Rae1 Nc6 17. Ng3 Na5 18. f3 Nb3 19. e4 Qxa4 20. e5 Nd7 21. Qf2 g6 22. f4 f5 23. exf6 Nxf6 24. f5 Rxe1 25. Rxe1 Re8 26. Re6 Rxe6 27. fxe6 Kg7 28. Qf4 Qe8 29. Qe5 Qe7 30. Ba3 {Botvinnik sacrifices the bishop to deflect Black's queen from blockading the e6 passer. [%cal Gb2a3,Ge6e7] [%csl Ga3,Ge6]} Qxa3 31. Nh5+ {Clearing the kingside with check forces Black's king out into the open. [%cal Gg3h5,Ge5f6] [%csl Gg7]} gxh5 32. Qg5+ Kf8 33. Qxf6+ Kg8 34. e7 {Now the passed pawn decides, even with Black's queen chasing checks. [%cal Ge6e7,Gf6f8] [%csl Ge7]} Qc1+ 35. Kf2 Qc2+ 36. Kg3 Qd3+ 37. Kh4 Qe4+ 38. Kxh5 Qe2+ 39. Kh4 Qe4+ 40. g4 Qe1+ 41. Kh5 {All checks are exhausted and mate or promotion is unstoppable. [%cal Gh4h5,Ge7e8] [%csl Ge8]} 1-0")
+        12 => .Some("[Event \"Rosenwald Memorial\"]\n[Date \"1956\"]\n[White \"Byrne\"]\n[Black \"Fischer\"]\n[Result \"0-1\"]\n[SetUp \"1\"]\n[FEN \"r2q1rk1/pp2ppbp/1np2np1/2Q3B1/3PP1b1/2N2N2/PP3PPP/3RKB1R b K - 6 11\"]\n\n11... Na4 {Fischer initiates a sharp tactical sequence to disrupt White's uncastled king in the center. [%cal Gb6a4,Gf6e4] [%csl Ge4]} 12. Qa3 Nxc3 13. bxc3 Nxe4 14. Bxe7 Qb6 15. Bc4 Nxc3 16. Bc5 Rfe8+ 17. Kf1 Be6 {The immortal move: thirteen-year-old Fischer leaves his queen hanging to unleash a crushing counterattack. [%cal Gg4e6,Ge6c4] [%csl Gd8,Gf1]} 18. Bxb6 Bxc4+ 19. Kg1 Ne2+ {Now the famous windmill begins, sweeping up material with discovered checks. [%cal Gc3e2,Gc4f1] [%csl Gg1]} 20. Kf1 Nxd4+ 21. Kg1 Ne2+ 22. Kf1 Nc3+ 23. Kg1 axb6 24. Qb4 Ra4 25. Qxb6 Nxd1 {After the smoke clears, Fischer has a rook, two bishops, and a relentless attack for the queen. [%cal Gc3d1] [%csl Gd1]} 26. h3 Rxa2 27. Kh2 Nxf2 28. Re1 Rxe1 29. Qd8+ Bf8 30. Nxe1 Bd5 31. Nf3 Ne4 32. Qb8 b5 33. h4 h5 34. Ne5 Kg7 35. Kg1 Bc5+ 36. Kf1 Ng3+ 37. Ke1 Bb4+ 38. Kd1 Bb3+ 39. Kc1 Ne2+ 40. Kb1 Nc3+ 41. Kc1 Rc2# {The minor pieces and rook coordinate to checkmate White's king on the back rank. [%cal Ga2c2,Gc3b1] [%csl Gc1]} 0-1")
+        13 => .Some("[Event \"Wijk aan Zee\"]\n[Date \"1999\"]\n[White \"Kasparov\"]\n[Black \"Topalov\"]\n[Result \"1-0\"]\n[SetUp \"1\"]\n[FEN \"b2r3r/k4p1p/p2q1np1/NppP4/3p1Q2/P4PPB/1PP4P/1K1RR3 w - - 1 24\"]\n\n24. Rxd4 {Kasparov launches one of chess history's deepest king hunts with a rook sacrifice on d4. [%cal Gd1d4,Ge1e7] [%csl Gd4,Ga7]} cxd4 25. Re7+ {Sacrificing the second rook lures Black's king out into the open board. [%cal Ge1e7,Ga7b6] [%csl Gb6]} Kb6 26. Qxd4+ Kxa5 27. b4+ Ka4 28. Qc3 Qxd5 29. Ra7 Bb7 30. Rxb7 Qc4 31. Qxf6 Kxa3 32. Qxa6+ Kxb4 33. c3+ {Every check drives Black's king deeper into White's camp while opening lines. [%cal Gc2c3,Ga6a1] [%csl Gb4]} Kxc3 34. Qa1+ Kd2 35. Qb2+ Kd1 36. Bf1 {Pinning the queen to the exposed king forces decisive material gain. [%cal Gh3f1,Gf1c4] [%csl Gc4,Gd1]} Rd2 37. Rd7 Rxd7 38. Bxc4 bxc4 39. Qxh8 Rd3 40. Qa8 c3 41. Qa4+ Ke1 42. f4 f5 43. Kc1 Rd2 44. Qa7 {With Black's king cut off and the queen dominating the board, Topalov resigned. [%cal Ga4a7,Ga7g1] [%csl Ge1]} 1-0")
+        14 => .Some("[Event \"First American Chess Congress\"]\n[Date \"1857\"]\n[White \"Paulsen\"]\n[Black \"Morphy\"]\n[Result \"0-1\"]\n\n1. e4 e5 2. Nf3 Nc6 3. Nc3 Nf6 4. Bb5 Bc5 5. O-O O-O 6. Nxe5 Re8 7. Nxc6 dxc6 8. Bc4 b5 9. Be2 Nxe4 10. Nxe4 Rxe4 11. Bf3 Re6 12. c3 Qd3 13. b4 Bb6 14. a4 bxa4 15. Qxa4 Bd7 16. Ra2 Rae8 17. Qa6 Qxf3 {Morphy sacrifices his queen to rip open the g-file and strip every pawn in front of White's king. [%cal Gd3f3,Ge6g6] [%csl Gf3,Gg1]} 18. gxf3 Rg6+ 19. Kh1 Bh3 {Threatening Bg2+ followed by Bxf3+ and mate while White's queen sits stranded on a6. [%cal Gd7h3,Gh3g2] [%csl Gg2]} 20. Rd1 Bg2+ 21. Kg1 Bxf3+ 22. Kf1 Bg2+ 23. Kg1 Bh3+ 24. Kh1 Bxf2 {Calmly bringing the dark-squared bishop into the mating net seals White's fate. [%cal Gb6f2,Gh3g2] [%csl Gf2]} 25. Qf1 Bxf1 26. Rxf1 Re2 27. Ra1 Rh6 28. d4 Be3 {Mate on h2 is unavoidable, so Paulsen resigned. [%cal Gf2e3,Gh6h2] [%csl Gh2]} 0-1")
+        15 => .Some("[Event \"London\"]\n[Date \"1851\"]\n[White \"Anderssen\"]\n[Black \"Kieseritzky\"]\n[Result \"1-0\"]\n\n1. e4 e5 2. f4 exf4 3. Bc4 Qh4+ 4. Kf1 b5 5. Bxb5 Nf6 6. Nf3 Qh6 7. d3 Nh5 8. Nh4 Qg5 9. Nf5 c6 10. g4 Nf6 11. Rg1 cxb5 12. h4 Qg6 13. h5 Qg5 14. Qf3 Ng8 15. Bxf4 Qf6 16. Nc3 Bc5 17. Nd5 Qxb2 18. Bd6 {Anderssen offers both rooks to keep Black's queen far away from the kingside defense. [%cal Gf4d6,Gb2a1] [%csl Gf8,Gg7]} Bxg1 19. e5 {Cutting off the queen from g7 seals Black's king inside a mating cage. [%cal Ge4e5,Gb2g7] [%csl Gg7]} Qxa1+ 20. Ke2 Na6 21. Nxg7+ Kd8 22. Qf6+ {The crowning queen sacrifice deflects the knight from guarding e7. [%cal Gf3f6,Gg8f6] [%csl Ge7]} Nxf6 23. Be7# {Two knights and a bishop deliver one of the most famous checkmates ever played. [%cal Gd6e7,Gd5f6] [%csl Gd8]} 1-0")
+        16 => .Some("[Event \"Breslau\"]\n[Date \"1912\"]\n[White \"Lewitzky\"]\n[Black \"Marshall\"]\n[Result \"0-1\"]\n\n1. d4 e6 2. e4 d5 3. Nc3 c5 4. Nf3 Nc6 5. exd5 exd5 6. Be2 Nf6 7. O-O Be7 8. Bg5 O-O 9. dxc5 Be6 10. Nd4 Bxc5 11. Nxe6 fxe6 12. Bg4 Qd6 13. Bh3 Rae8 14. Qd2 Bb4 15. Bxf6 Rxf6 16. Rad1 Qc5 17. Qe2 Bxc3 18. bxc3 Qxc3 19. Rxd5 Nd4 {Marshall ignites complications with an intermediate knight leap attacking both queen and c2. [%cal Gc6d4,Gd4e2] [%csl Gd4,Gc2]} 20. Qh5 Ref8 21. Re5 Rh6 22. Qg5 Rxh3 {Eliminating the defender opens the kingside for an unforgettable finale. [%cal Gh6h3,Gd4f3] [%csl Gh3,Gf3]} 23. Rc5 Qg3 {Black's queen lands where three white pieces can capture it, yet every capture loses to mate or a royal fork! [%cal Gh5g3,Gg3h2,Gd4e2] [%csl Gg3,Gg1]} 0-1")
+        17 => .Some("[Event \"Hastings\"]\n[Date \"1895\"]\n[White \"Steinitz\"]\n[Black \"Bardeleben\"]\n[Result \"1-0\"]\n\n1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 4. c3 Nf6 5. d4 exd4 6. cxd4 Bb4+ 7. Nc3 d5 8. exd5 Nxd5 9. O-O Be6 10. Bg5 Be7 11. Bxd5 Bxd5 12. Nxd5 Qxd5 13. Bxe7 Nxe7 14. Re1 f6 15. Qe2 Qd7 16. Rac1 c6 17. d5 cxd5 18. Nd4 Kf7 19. Ne6 Rhc8 20. Qg4 g6 21. Ng5+ Ke8 22. Rxe7+ {Steinitz unleashes an audacious rook sacrifice while his queen, bishop-line, and c1 rook all sit untouchable. [%cal Ge1e7,Gg4d7] [%csl Ge7,Ge8]} Kf8 (22... Qxe7 23. Rxc8+ Rxc8 24. Qxc8+) 23. Rf7+ {Driving the king into the corner keeps the back rank helpless. [%cal Ge7f7,Gf7h7] [%csl Gf8]} Kg8 24. Rg7+ Kh8 25. Rxh7+ {Check after check on the seventh rank leaves Black with a forced mate in ten, so Bardeleben walked out. [%cal Gg7h7,Gg4h4] [%csl Gh8]} 1-0")
+        18 => .Some("[Event \"Endgame Study\"]\n[Date \"1921\"]\n[White \"Reti\"]\n[Black \"Study\"]\n[Result \"1/2-1/2\"]\n[SetUp \"1\"]\n[FEN \"7K/8/k1P5/7p/8/8/8/8 w - - 0 1\"]\n\n1. Kg7 {It looks impossible to catch the h-pawn, yet the king marches diagonally toward both flanks at once. [%cal Gh8g7,Gg7e5] [%csl Gh5,Gc6]} h4 2. Kf6 Kb6 (2... h3 3. Ke7 h2 4. c7 Kb7 5. Kd7 h1=Q 6. c8=Q+) 3. Ke5 {Reti's geometric miracle: threatening both Kd6 to support c7 and Kf4 to enter the h-pawn's square. [%cal Gf6e5,Ge5d6,Ge5f4] [%csl Ge5]} Kxc6 (3... h3 4. Kd6 h2 5. c7 Kb7 6. Kd7) 4. Kf4 {White catches the h-pawn just in time for a theoretical draw. [%cal Ge5f4,Gf4g4] [%csl Gh4]} 1/2-1/2")
+        19 => .Some("[Event \"Glasgow\"]\n[Date \"1895\"]\n[White \"Saavedra\"]\n[Black \"Study\"]\n[Result \"1-0\"]\n[SetUp \"1\"]\n[FEN \"8/8/1KP5/3r4/8/8/8/k7 w - - 0 1\"]\n\n1. c7 Rd6+ 2. Kb5 {Stepping away from the c-file without allowing Black's rook to check endlessly from behind. [%cal Gb6b5,Gc7c8] [%csl Gb5]} Rd5+ 3. Kb4 Rd4+ 4. Kb3 Rd3+ 5. Kc2 {Now Black cannot check safely, and the rook seems forced to sacrifice on c3 or d1. [%cal Gb3c2,Gc7c8] [%csl Gd3]} Rd4 6. c8=R {Brilliant underpromotion! Promoting to a queen walks into 6... Rc4+ 7. Qxc4 stalemate! [%cal Gc7c8,Gc8a8] [%csl Gc8,Ga1]} (6. c8=Q Rc4+ 7. Qxc4) Ra4 7. Kb3 {Attacking the rook and threatening Rc1# forces Black to surrender the rook. [%cal Gc2b3,Gc8c1] [%csl Ga4,Ga1]} 1-0")
+        20 => .Some("[Event \"Lucena Position\"]\n[Date \"1497\"]\n[White \"Lucena\"]\n[Black \"Theory\"]\n[Result \"1-0\"]\n[SetUp \"1\"]\n[FEN \"3K4/3P1k2/8/8/8/8/r7/4R3 w - - 0 1\"]\n\n1. Re4 {Building the bridge: White brings the rook to the fourth rank first, cutting off Black's king on the e-file. [%cal Ge1e4,Ge4e8] [%csl Ge4,Gf7]} Rd2 2. Kc7 Rc2+ 3. Kd6 Rd2+ 4. Kc6 Rc2+ 5. Kd5 Rd2+ 6. Rd4 {The bridge is complete! White's rook blocks the checks and frees d8=Q next move. [%cal Ge4d4,Gd7d8] [%csl Gd4,Gd8]} 1-0")
+        21 => .Some("[Event \"Philidor Position\"]\n[Date \"1777\"]\n[White \"Theory\"]\n[Black \"Philidor\"]\n[Result \"1/2-1/2\"]\n[SetUp \"1\"]\n[FEN \"8/4k3/8/4P3/4K3/8/r7/7R b - - 0 1\"]\n\n1... Ra6 {Philidor's Golden Rule: hold the third rank so the attacking king can never cross in front of its pawn. [%cal Ga2a6,Ga6h6] [%csl Ga6,Ge4]} 2. Kf5 Rb6 3. e6 Rb1 {Once the pawn advances to e6, the king loses shelter, so Black drops back to check from behind. [%cal Gb6b1,Gb1f1] [%csl Gb1,Gf5]} 4. Rh7+ Ke8 5. Kf6 Rf1+ {Relentless vertical checks prevent White's king from hiding on the seventh rank. [%cal Gb1f1,Gf1f6] [%csl Gf6]} 6. Ke5 Re1+ {White makes zero progress without losing the e6 pawn. [%cal Gf1e1,Ge1e5] [%csl Ge6]} 1/2-1/2")
+        22 => .Some("[Event \"St. Petersburg\"]\n[Date \"1909\"]\n[White \"Rubinstein\"]\n[Black \"Cohn\"]\n[Result \"1-0\"]\n[SetUp \"1\"]\n[FEN \"r5k1/3b1ppp/prp5/2Rp4/1P1P4/P4PP1/2R4P/5BK1 w - - 3 29\"]\n\n29. Kf2 {Rubinstein starts by activating his king toward the center while holding Black's queenside pawns frozen. [%cal Gg1f2,Gf2e3] [%csl Gf2,Gc6]} Kf8 30. Ke3 Ke7 31. Kf4 Kd6 32. h4 f6 33. Bd3 g6 34. g4 Rbb8 35. R5c3 Rb7 36. h5 Rg8 37. hxg6 hxg6 38. Rh2 Rbb8 39. Rh6 {With the h-file open, Rubinstein targets the g6 pawn and forces Black's pieces into total passivity. [%cal Gh2h6,Gh6g6] [%csl Gg6]} g5+ 40. Kg3 Rgf8 41. Rc5 Rb6 42. Ra5 Bc8 43. Rh7 Rb7 44. Rxb7 Bxb7 45. Bxa6 {Cash in the blockade: White wins a clean outside passed pawn on the a-file. [%cal Gd3a6,Ga3a4] [%csl Ga6]} Bxa6 46. Rxa6 Rc8 47. b5 {Pinning the c6 pawn to the rook ensures a decisive queenside breakthrough. [%cal Gb4b5,Ga6c6] [%csl Gc6]} 1-0")
+        23 => .Some("[Event \"Vancouver Candidates\"]\n[Date \"1971\"]\n[White \"Fischer\"]\n[Black \"Taimanov\"]\n[Result \"1-0\"]\n[SetUp \"1\"]\n[FEN \"8/8/1pnk2p1/pBp2p1p/P4P1P/2P3P1/1P2K3/8 w - - 0 45\"]\n\n45. Kd3 Ne7 46. Be8 {Fischer locks Black's kingside pawns onto light squares before shifting his attention to the queenside. [%cal Gb5e8,Ge8g6] [%csl Gg6,Gf7]} Kd5 47. Bf7+ Kd6 48. Kc4 Kc6 49. Be8+ Kb7 50. Kb5 Nc8 51. Bc6+ Kc7 52. Bd5 Ne7 53. Bf7 Kb7 54. Bb3 Ka7 55. Bd1 Kb7 56. Bf3+ {Triangulation and checks drive Black's king away from the a6 entry square. [%cal Gd1f3,Gb5a6] [%csl Ga6]} Kc7 57. Ka6 Ng8 58. Bd5 Ne7 59. Bc4 Nc6 60. Bf7 Ne7 61. Be8 {Zugzwang! Black's knight cannot guard g6 and stop White's king from infiltrating. [%cal Gf7e8,Ge8g6] [%csl Ge7,Gg6]} Kd8 62. Bxg6 Nxg6 63. Kxb6 Kd7 64. Kxc5 {White's connected passed pawns march forward effortlessly against the single knight. [%cal Gb6c5,Gb2b4] [%csl Ga4,Gb2]} 1-0")
+        _ => .None
+    }
+}
+
+fn story_study(index: u64) -> Option<PgnStudy> {
+    let .Some(pgn) = story_pgn(index) else { return .None }
+    parse_pgn_study(pgn)
+}
+
+fn story_key_plies(study: PgnStudy) -> Vec<u64> {
+    let keys = Vec.with_capacity<u64>(8)
+    for i in 0..study.main_line.len() {
+        let nid = study.main_line[i]
+        if nid < study.nodes.len() && !study.nodes[nid].annotation.is_empty() {
+            keys.push(i)
+        }
+    }
+    keys
+}
+
+priv fn story_san(before: Layout, m: Move) -> str {
+    before.san_or_algebraic(m)
+}
+
+fn grade_master_guess(pos: Position, attempt: Move, master_move: Move) -> MasterGuessResult {
+    let master_san = story_san(pos.layout, master_move)
+    let attempt_san = story_san(pos.layout, attempt)
+    let outcome = pos.check_retry(attempt, master_move)
+    if attempt == master_move && outcome.accepted {
+        return MasterGuessResult {
+            grade: .Exact,
+            title: "Master's move!",
+            detail: "$attempt_san matches the master game.",
+            master_san,
+            attempt_san,
+            refutation: .None
+        }
+    }
+    if outcome.accepted {
+        return MasterGuessResult {
+            grade: .EquallyStrong,
+            title: "Equally strong",
+            detail: "$attempt_san is just as strong; the master played $master_san.",
+            master_san,
+            attempt_san,
+            refutation: .None
+        }
+    }
+    MasterGuessResult {
+        grade: .Miss,
+        title: outcome.title,
+        detail: outcome.detail,
+        master_san,
+        attempt_san,
+        refutation: outcome.refutation
+    }
+}

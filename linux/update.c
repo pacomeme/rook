@@ -284,7 +284,8 @@ int64_t rook_update_poll(uint8_t *out, size_t capacity) {
         return 0;
     }
     int64_t result = -1;
-    if (g_update_len <= capacity) {
+    /* Zero means pending to Blood, never a completed response. */
+    if (g_update_len > 0 && g_update_len <= capacity) {
         if (g_update_len > 0 && out && g_update_buf) {
             memcpy(out, g_update_buf, g_update_len);
         }

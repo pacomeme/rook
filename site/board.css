@@ -1,6 +1,14 @@
 [data-set="Graphite"] { --light: #e3dfd2; --dark: #81908f; --strip: #1d201f; --sheen: rgb(255 252 244 / 7%); --shade: rgb(16 19 22 / 7%); }
 [data-set="Prism"] { --light: #d8cdfa; --dark: #9382ba; --strip: #1c1237; --sheen: rgb(245 238 255 / 9%); --shade: rgb(18 10 38 / 9%); }
 [data-set="Atelier"] { --light: #e9d1a8; --dark: #b58662; --strip: #35241c; --sheen: rgb(255 244 222 / 9%); --shade: rgb(28 16 8 / 9%); }
+body[data-contrast="okabe-ito"] [data-set],
+body[data-contrast="okabe-ito"] {
+  --light: #F5F4EE;
+  --dark: #758A9B;
+  --strip: #14181D;
+  --sheen: rgb(255 255 255 / 4%);
+  --shade: rgb(16 19 22 / 6%);
+}
 
 #board {
   position: relative;
@@ -39,6 +47,7 @@
 }
 
 #guide { position: absolute; inset: 0; width: 100%; z-index: 3; pointer-events: none; }
+#guide-lens, #guide-plan, #guide-study { pointer-events: none; }
 #guide [hidden],
 #board.dragging #guide,
 #board.dragging #blunder-pill,
@@ -332,4 +341,89 @@
   cursor: grab;
   touch-action: pinch-zoom;
 }
+
+#board.tap-mode [role="gridcell"] {
+  cursor: pointer;
+}
+
+/* Progressive Piece Fade */
+#board[data-visibility="HidePawns"] [data-piece-kind="P"] img:not(.ghost):not(.guide-ghost) {
+  opacity: 0;
+}
+#board[data-visibility="Ghost"] img:not(.ghost):not(.guide-ghost) {
+  opacity: 0.14;
+}
+#board[data-visibility="Blank"] img:not(.ghost):not(.guide-ghost) {
+  opacity: 0;
+}
+#board[data-visibility="Disks"] [data-piece]:not([data-piece=""]) img:not(.ghost):not(.guide-ghost) {
+  opacity: 0;
+}
+#board[data-visibility="Disks"] [data-piece-color="white"] > span::after,
+#board[data-visibility="Disks"] [data-piece-color="black"] > span::after {
+  content: "";
+  position: absolute;
+  width: 56%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  box-shadow: 0 2px 4px rgb(16 19 22 / 35%);
+}
+#board[data-visibility="Disks"] [data-piece-color="white"] > span::after {
+  background: #fffcf4;
+  border: 2.5px solid #101316;
+}
+#board[data-visibility="Disks"] [data-piece-color="black"] > span::after {
+  background: #14181d;
+  border: 2.5px solid #fffcf4;
+}
+
+/* Fog of War */
+#board .fogged {
+  background-image:
+    repeating-linear-gradient(135deg, rgb(16 19 22 / 14%) 0 4px, transparent 4px 8px),
+    linear-gradient(rgb(20 24 29 / 68%), rgb(20 24 29 / 68%));
+}
+#board .fogged::after {
+  content: "";
+  inset: 0;
+  box-shadow: inset 0 0 0 1px rgb(255 252 244 / 5%);
+}
+
+/* Knight Obstacle Course */
+#board .maze-blocked {
+  background-image:
+    repeating-linear-gradient(45deg, rgb(16 19 22 / 48%) 0 4px, rgb(16 19 22 / 22%) 4px 8px);
+}
+#board .maze-step > span::after {
+  content: "";
+  width: 22%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: #8ecae6;
+  opacity: 0.72;
+}
+#board .maze-goal > span::after {
+  content: "";
+  width: 66%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  border: 3px solid #ffb577;
+  background: rgb(255 181 119 / 20%);
+}
+
+/* Okabe-Ito High Contrast board & guide overrides */
+body[data-contrast="okabe-ito"] #guide-focal { stroke: #0072B2; }
+body[data-contrast="okabe-ito"] #guide-suggestion rect { fill: #0072B2; }
+body[data-contrast="okabe-ito"] #guide-suggestion .shaft { stroke: #0072B2; }
+body[data-contrast="okabe-ito"] #guide-suggestion .head { fill: #0072B2; }
+body[data-contrast="okabe-ito"] #guide-refutation .shaft { stroke: #D55E00; }
+body[data-contrast="okabe-ito"] #guide-refutation .head { fill: #D55E00; }
+body[data-contrast="okabe-ito"] #board .check > span::after { color: #D55E00; }
+body[data-contrast="okabe-ito"] #board :is(.premove-from, .premove-to, .premove-selected) > span::before { border-color: #56B4E9; }
+body[data-contrast="okabe-ito"] #board .pretarget > span::before { background: rgb(86 180 233 / 78%); }
+body[data-contrast="okabe-ito"] #board .maze-goal > span::after { border-color: #0072B2; background: rgb(0 114 178 / 22%); }
+body[data-contrast="okabe-ito"] #board .maze-step > span::after { background: #56B4E9; }
+body[data-contrast="okabe-ito"] #blunder-pill { border-color: #D55E00; }
+body[data-contrast="okabe-ito"] #bp-title { color: #D55E00; }
+body[data-contrast="okabe-ito"] #blunder-pill .tool.primary { background: #0072B2; color: #fffcf4; }
 

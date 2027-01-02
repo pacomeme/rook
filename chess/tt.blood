@@ -50,10 +50,27 @@ struct TTEntry {
     quiet: u8 = 0
 }
 
+// Each TTEntry occupies 16 bytes:
+// key32 (4) + score (4) + best_move (2) + depth (1) + bound_age (1) + quiet (1) + 3 bytes padding.
+const TT_ENTRY_BYTES: u64 = 16
+priv const TT_MIN_ENTRIES: u64 = 1024
+priv const TT_MAX_BYTES: u64 = 67_108_864
+
 struct TranspositionTable {
     entries: Vec<TTEntry>
     mask: u64
     age: u8 = 0
+}
+
+priv fn tt_entries_for_bytes(max_bytes: u64) -> u64 {
+    let capped_bytes = std.num.min(max_bytes, TT_MAX_BYTES)
+    let raw_entries = capped_bytes / TT_ENTRY_BYTES
+    if raw_entries <= TT_MIN_ENTRIES { return TT_MIN_ENTRIES }
+    let cap: u64 = TT_MIN_ENTRIES
+    while cap <= raw_entries / 2 {
+        cap *= 2
+    }
+    cap
 }
 
 fn TranspositionTable.with_entries(size: u64) -> TranspositionTable {
@@ -64,6 +81,34 @@ fn TranspositionTable.with_entries(size: u64) -> TranspositionTable {
         entries: Vec.filled(cap, TTEntry {})
         mask: cap - 1
     }
+}
+
+fn TranspositionTable.with_bytes(max_bytes: u64) -> TranspositionTable {
+    let cap = tt_entries_for_bytes(max_bytes)
+    TranspositionTable {
+        entries: Vec.filled(cap, TTEntry {})
+        mask: cap - 1
+    }
+}
+
+fn TranspositionTable.shrink_to_bytes(mut tt: TranspositionTable, max_bytes: u64) {
+    if tt.entries.is_empty() {
+        tt.mask = 0
+        tt.age = 0u8
+        return
+    }
+    let target = tt_entries_for_bytes(max_bytes)
+    if tt.entries.len() > target {
+        tt.entries = Vec.filled(target, TTEntry {})
+        tt.mask = target - 1
+        tt.age = 0u8
+    } else {
+        tt.clear()
+    }
+}
+
+fn TranspositionTable.byte_size(tt: TranspositionTable) -> u64 {
+    tt.entries.len() * TT_ENTRY_BYTES
 }
 
 fn TranspositionTable.new_search(mut tt: TranspositionTable) {

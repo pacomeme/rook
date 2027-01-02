@@ -8,6 +8,7 @@ const settings = {
   animate: 'Animate moves',
   sounds: 'Move sounds',
   blunderGuard: 'Blunder guard',
+  highContrast: 'High contrast',
 }
 const styleSummaries = {
   Balanced: 'Mixes tactics, structure and steady play.',
@@ -136,11 +137,11 @@ export function scoreMoves(list, moves, ply, action) {
     if (!paired) {
       if (entry.textContent !== move) entry.textContent = move
     } else if (entry.getAttribute('aria-label') !== move) {
-      const [number, san] = move.split(' ')
+      const [number, ...words] = move.split(' ')
       const black = number.endsWith('...')
       entry.setAttribute('aria-label', move)
       entry.parentNode.style.gridColumn = black ? '2' : '1'
-      entry.textContent = san
+      entry.textContent = words.join(' ')
       if (!black || i === 0) entry.prepend(element('span', 'number', number))
     }
   }
@@ -260,7 +261,8 @@ export function createStrip(root, action, preview) {
     node.setAttribute('aria-expanded', 'false')
   }
 
-  function open(name, source) {
+  function open(name, source = view === 'Closed' ? document.activeElement : opener) {
+    if (!source || source === document.body || board.contains(source)) source = board
     if (prefs.study && name === 'Options') name = 'More'
     if (name === view) return cancel()
     fromMore = name === 'More'
@@ -289,27 +291,45 @@ export function createStrip(root, action, preview) {
   }
 
   function moreItems() {
+    function group(title, ...actions) {
+      const heading = element('h3', 'more-heading', title)
+      heading.id = `more-${title.toLowerCase().replaceAll(' ', '-')}`
+      const section = element('div', 'more-group')
+      section.setAttribute('role', 'group')
+      section.setAttribute('aria-labelledby', heading.id)
+      section.append(heading, ...actions)
+      items.append(section)
+    }
+
+    // Keep each engine choice tied to its original index, even when grouped.
+    const gameActions = prefs.study ? [] : game.choices.flatMap((text, index) => {
+      if (index === 0 || text === 'New game') return []
+      return [button(text, () => action('choose', index), text === 'Resign…' ? 'danger' : '')]
+    })
+    if (game.offered && gameActions.length) group('Game actions', ...gameActions.splice(0))
+
     const moves = button('Moves', () => navigate('Moves'), 'next')
-    const history = button('Game history', () => action('history'), 'next')
-    history.setAttribute('aria-haspopup', 'dialog')
-    const drillsBtn = button(prefs.drillsDue ? `Mistake notebook (${prefs.drillsDue} due)` : 'Mistake notebook',
-      () => action('drills'), 'next')
-    drillsBtn.setAttribute('aria-haspopup', 'dialog')
     moves.dataset.link = 'Moves'
     moves.disabled = !prefs.moves.length
-    items.append(moves)
-    if (!game.over && !game.bot) {
-      if (prefs.study) items.append(button('Hint', () => action('hint')))
-      items.append(button('Show threat', () => action('threat')))
+    const boardActions = prefs.retry || prefs.postgame || prefs.resultStudy ? [] : [moves]
+    if (!prefs.retry && !game.over && !game.bot) {
+      if (prefs.study) boardActions.push(button('Hint', () => action('hint')))
+      boardActions.push(button('Show threat', () => action('threat')))
     }
-    if (prefs.study) items.append(button('Flip board', () => action('flip')))
-    if (game.over && game.moves.length) items.append(button('Turning point', () => action('turning')))
-    if (!game.over && !prefs.practice) items.append(button('Play Rook from here', () => action('practice')))
-    if (prefs.study) items.append(button('Return to game', () => action('return')))
-    history.classList.add('separate')
-    items.append(history, drillsBtn, saveGame, openGame,
+    if (!prefs.retry && !prefs.resultStudy && !game.over && !prefs.practice) {
+      boardActions.push(button('Play Rook from here', () => action('practice')))
+    }
+    if (prefs.study) {
+      const settings = button('Settings', () => navigate('Settings'), 'next')
+      settings.dataset.link = 'Settings'
+      if (!prefs.resultStudy) boardActions.unshift(button('Return to game', () => action('return')))
+      boardActions.push(button('Flip board', () => action('flip')), settings)
+    }
+    if (boardActions.length) group('Board', ...boardActions)
+    group('Game files', openGame, saveGame,
       button('Export PGN', () => action('pgn')),
-      button('Copy FEN', () => action('fen')), saveMessage)
+      button('Copy FEN', event => action('fen', event.currentTarget)), saveMessage)
+    if (gameActions.length) group('Game actions', ...gameActions)
   }
 
   const adaptivePct = () => `${Math.max(0, Math.min(100, Math.round((game?.adaptive ?? 500) / 10)))}%`
@@ -393,43 +413,41 @@ export function createStrip(root, action, preview) {
 
   function choices() {
     if (view === 'Options') return playOptions()
-    if (view === 'More') moreItems()
+    if (view === 'More') return moreItems()
     for (const [index, text] of game.choices.entries()) {
-      // Play options already has a dedicated trigger. Keep the original
-      // indices for draw offers, claims, New game and Resign.
-      if (view === 'More' && (prefs.study || index === 0)) continue
       const item = button(text, () => action('choose', index))
       if (view === 'Promotion') {
         const art = image(30)
         const piece = promotions[text]
         art.src = sets[prefs.set][game.turn === 'white' ? piece : piece.toLowerCase()]
         item.prepend(art)
-      } else if (view === 'More') {
-        if (text === 'New game' || (index === 1 && !game.offered)) item.className = 'separate'
-        if (text === 'Resign…') item.className = 'danger'
       } else if (index > 0) {
         item.className = view === 'ConfirmResign' ? 'danger' : 'primary'
       }
-      if (view === 'More' && game.offered && (text === 'Accept draw' || text === 'Decline draw')) {
-        items.insertBefore(item, items.querySelector('[data-link="Moves"]'))
-      } else items.append(item)
+      items.append(item)
     }
   }
 
   function switches() {
     // Only Done persists a preview. Escape, Back and outside clicks restore
     // the last saved settings as the panel closes.
-    const draft = { set: prefs.set }
+    const draft = { set: prefs.set, notation: prefs.notation }
+    const notationGroup = element('div', 'segments')
+    notationGroup.setAttribute('role', 'group')
+    notationGroup.setAttribute('aria-label', 'Move notation')
     const picker = setPicker(set => {
       draft.set = set
       update()
     })
     picker.select(draft.set)
-    items.append(picker.group, element('h3', 'play-heading', 'Play'))
+    items.append(element('h3', 'play-heading', 'Chess set'), picker.group, element('h3', 'play-heading', 'Play'))
     function update() {
       picker.select(draft.set)
       for (const item of items.querySelectorAll('[data-pref]')) {
         item.setAttribute('aria-checked', String(draft[item.dataset.pref]))
+      }
+      for (const item of notationGroup.children) {
+        item.setAttribute('aria-pressed', String(item.dataset.style === draft.notation))
       }
       preview(draft)
     }
@@ -444,10 +462,21 @@ export function createStrip(root, action, preview) {
       item.dataset.pref = key
       items.append(item)
     }
+    for (const [style, label] of [['San', 'SAN'], ['Fan', 'FAN'], ['Plain', 'Plain']]) {
+      const item = button(label, () => {
+        draft.notation = style
+        update()
+      })
+      item.dataset.style = style
+      item.setAttribute('aria-pressed', String(style === draft.notation))
+      notationGroup.append(item)
+    }
+    items.append(element('h3', 'play-heading', 'Move notation'), notationGroup)
     actions.replaceChildren(
       button('Restore defaults', () => {
         draft.set = 'Graphite'
-        for (const key of Object.keys(settings)) draft[key] = key !== 'blunderGuard'
+        draft.notation = 'San'
+        for (const key of Object.keys(settings)) draft[key] = key !== 'blunderGuard' && key !== 'highContrast'
         update()
       }),
       button('Cancel', cancel),
@@ -488,7 +517,7 @@ export function createStrip(root, action, preview) {
     if (panel.hidden) {
       for (const node of tools) node.setAttribute('aria-expanded', 'false')
       if (prefs.study) last.setAttribute('aria-expanded', 'false')
-      const target = opener?.offsetWidth ? opener : prefs.study ? options : more
+      const target = opener?.offsetWidth && !opener.disabled ? opener : board
       opener = null
       subview = ''
       target.focus({ preventScroll: true })
@@ -505,12 +534,8 @@ export function createStrip(root, action, preview) {
     if (view === 'Promotion') {
       opener = board
       title = `Promote on ${'abcdefgh'[game.promotion % 8]}${8 - Math.floor(game.promotion / 8)}`
-    } else if (view === 'More') {
-      title = prefs.study ? 'Review' : game.level === 'Local' ? 'Local game' : 'Computer game'
     } else if (view === 'Options') {
       title = 'Play options'
-    } else if (view === 'Settings') {
-      title = 'Chess set'
     }
     heading.textContent = title
     if (view === 'Moves') {
@@ -544,17 +569,20 @@ export function createStrip(root, action, preview) {
     root.classList.toggle('animate', prefs.animate)
     bar.classList.toggle('over', game.over)
     root.classList.toggle('study', prefs.study)
-    takeBack.disabled = game.panel === 'Promotion' ||
+    root.classList.toggle('postgame', prefs.postgame)
+    root.classList.toggle('retry', prefs.retry)
+    takeBack.disabled = prefs.retry || game.panel === 'Promotion' ||
       (prefs.study && !prefs.practice ? !game.moves.length : !game.undo)
     hint.disabled = game.bot || game.over
     status.classList.toggle('check', game.check && !game.over)
-    status.textContent = game.status
+    status.textContent = prefs.postgame ? 'Final position' : prefs.retry ? 'Retry position' : game.status
     offer.hidden = !game.offered
     more.setAttribute('aria-label', game.offered ? 'More: draw offered' : 'More')
-    notation.textContent = game.moves.at(-1) || 'Start'
-    last.hidden = !prefs.moves.length
+    const entry = prefs.moves[game.moves.length - 1]
+    notation.textContent = prefs.notation === 'Plain' ? game.moves.at(-1) || 'Start' : entry || 'Start'
+    last.hidden = !prefs.moves.length || prefs.postgame || prefs.retry || prefs.resultStudy
     last.disabled = !prefs.moves.length
-    last.title = last.disabled ? 'No moves yet' : `${prefs.study ? 'Moves' : 'Review moves'}: ${notation.textContent}`
+    last.title = last.disabled ? 'No moves yet' : `${prefs.study ? 'Moves' : 'Review moves'}: ${entry || 'Start'}`
     last.setAttribute('aria-label', last.title)
     if (prefs.study) {
       last.setAttribute('aria-haspopup', 'dialog')
@@ -621,10 +649,10 @@ export function createStrip(root, action, preview) {
       drawCue.textContent = ''
       drawCue.classList.remove('urgent')
     }
-    const review = prefs.study && !prefs.practice
+    const review = prefs.study
     mode.textContent = review ? 'More' : local ? 'Two players' : `Rook · ${game.level}`
     compactMode.textContent = review ? 'More' : local ? '2 players' : `Rook · ${game.level[0]}`
-    const label = `${prefs.study ? 'Review options' : 'Play options'}: ${mode.textContent}, ${right}`
+    const label = prefs.study ? 'More review tools' : `Play options: ${mode.textContent}, ${right}`
     options.setAttribute('aria-label', label)
     options.title = `${label} (P)`
     marker.hidden = game.over
@@ -670,10 +698,8 @@ export function createStrip(root, action, preview) {
     if (event.metaKey || event.ctrlKey) {
       if (key !== 'z' || event.shiftKey) return
       if (!event.repeat) undo()
-    } else if (key === 'm' || key === 'p' || key === ',') {
-      const source = view === 'Closed' ? document.activeElement : opener
-      if (!event.repeat) open(key === ',' ? 'Settings' : key === 'm' ? 'More' : 'Options',
-        source === document.body || board.contains(source) ? board : source)
+    } else if (view !== 'Promotion' && (key === 'm' || key === 'p' || key === ',')) {
+      if (!event.repeat) open(key === ',' ? 'Settings' : key === 'm' ? 'More' : 'Options')
     } else if (view === 'Closed' || !panelKey(event)) {
       return
     }
@@ -689,5 +715,5 @@ export function createStrip(root, action, preview) {
   }, true)
   const resize = new ResizeObserver(positionPanel)
   for (const node of [root, ...tools, last]) resize.observe(node)
-  return { render, renderGameSave }
+  return { render, renderGameSave, open }
 }

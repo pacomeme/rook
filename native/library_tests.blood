@@ -1,5 +1,30 @@
 namespace rook
 
+test "history envelope keeps autosave strict and recovery independent" {
+    provide { std.sys.MemFs } {
+        let slot = SaveSlot.in_directory("/rook")
+        let game = Game.opening()
+        assert slot.save_revision(game, 1, 10, "", 1) == .Some(1)
+        let path = std.path.join_in(std.path.host_flavor(), slot.directory, "history.save")
+        let record = game.record()
+        let malformed = "1\t10\t$record\n03\t8\t$record\n4\t07\t$record\n5\t18446744073709551616\t$record\n2\t5\t$record\n"
+        let out_of_order = "2\t5\t$record\n1\t10\t$record\n"
+        for (raw, expected_warning) in [(malformed, true), (out_of_order, false)] {
+            std.sys.Fs.write_atomic(path, std.bytes.of_str(raw)) catch { std.sys.IoError { .. } => { assert false; return } }
+            let (games, warning) = slot.read_recent()
+            assert warning == expected_warning
+            assert games.len() == 2
+            assert games[0].id == 1 && games[0].timestamp == 10 && games[1].id == 2
+            assert slot.save_revision(game, 6, 12, "", 6).is_none()
+            let after = std.sys.Fs.read_text(path) catch {
+                std.sys.IoError { .. } => { assert false; return }
+                std.Malformed { .. } => { assert false; return }
+            }
+            assert after == raw
+        }
+    }
+}
+
 test "history replaces game ids and sorts timestamps" {
     provide { std.sys.MemFs } {
         let slot = SaveSlot.in_directory("/rook")
@@ -36,7 +61,10 @@ test "autosave copies old records without replaying them" {
         let slot = SaveSlot.in_directory("/rook")
         std.sys.Fs.make_dir_all("/rook") catch { std.sys.IoError { .. } => { assert false; return } }
         let path = std.path.join_in(std.path.host_flavor(), slot.directory, "history.save")
-        let old = "1\t10\tR2|not-a-fen|L|N|W|-|P|\n"
+        let game = Game.opening()
+        assert game.position.play(52, 36)
+        let noncanonical = game.record().replace("52,36,0", "52,036,0")
+        let old = "1\t10\tR2|not-a-fen|L|N|W|-|P|\n3\t5\t$noncanonical\n"
         std.sys.Fs.write_atomic(path, std.bytes.of_str(old)) catch { std.sys.IoError { .. } => { assert false; return } }
         assert slot.save_revision(Game.opening(), 1, 20, "R2|not-a-fen|L|N|W|-|P|", 2).is_none()
         assert slot.save_revision(Game.opening(), 2, 20, "", 2) == .Some(2)
@@ -45,6 +73,8 @@ test "autosave copies old records without replaying them" {
             std.Malformed { .. } => { assert false; return }
         }
         assert data.ends_with(old)
+        let (recent, warning) = slot.read_recent()
+        assert warning && recent.len() == 1 && recent[0].id == 2
     }
 }
 

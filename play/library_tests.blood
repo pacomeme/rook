@@ -1,5 +1,21 @@
 namespace rook
 
+test "record move codec preserves promotions and rejects malformed triples" {
+    let promotions: [Option<Promotion>; 5] = [.None, .Some(.Queen), .Some(.Rook), .Some(.Bishop), .Some(.Knight)]
+    let texts: [str; 5] = ["8,0,0", "8,0,1", "8,0,2", "8,0,3", "8,0,4"]
+    for i in 0..5 {
+        let .Some(m) = Move.from_indices(8, 0, promotions[i]) else { assert false; return }
+        assert encode_record_move(m) == texts[i]
+        assert decode_record_move(texts[i]) == .Some(m)
+    }
+    for text in ["", "8,0", "8,0,5", "8,0,01", "64,0,0", "8,0,0,0", "-1,0,0"] {
+        assert decode_record_move(text).is_none()
+    }
+    let opening = Game.opening()
+    assert opening.position.play(52, 36)
+    assert Game.load_record(opening.record().replace("52,36,0", "052,36,0")).is_none()
+}
+
 test "archive records round trip and reject noncanonical data" {
     let g = Game.computer_opening()
     assert g.position.play(52, 36)
@@ -10,6 +26,18 @@ test "archive records round trip and reject noncanonical data" {
     assert Game.load_record("$text;").is_none()
     assert Game.load_record("R3|||||||").is_none()
     assert Game.load_record(Game.opening().record()).is_some()
+}
+
+test "older R2 promotion records retain their exact pieces" {
+    let prefix = "R2|4k2r/P7/8/8/8/8/8/4K3 w - - 0 1|L|N|W|-|P|8,0,"
+    let kinds = [Kind.Queen, .Rook, .Bishop, .Knight]
+    for i in 0..4 {
+        let code = i + 1
+        let text = "$prefix$code"
+        let .Some(restored) = Game.load_record(text) else { assert false; return }
+        assert restored.position.layout.cells[0] == .Some(Piece { side: .White, kind: kinds[i] })
+        assert restored.record() == text
+    }
 }
 
 test "undo returns to human turn and seek enters local analysis" {

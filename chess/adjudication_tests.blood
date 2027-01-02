@@ -9,7 +9,9 @@ fn shuffle(mut p: Position) {
 
 test "claim threefold now or by intention, continue to automatic fivefold" {
     let p = Position.opening()
+    assert p.repetition_count() == 1
     shuffle(mut p)
+    assert p.repetition_count() == 2
     assert !p.claim(.None)
     assert p.play(62, 45)
     assert p.play(6, 21)
@@ -21,6 +23,7 @@ test "claim threefold now or by intention, continue to automatic fivefold" {
     assert q.layout == p.layout
     assert q.outcome == .Drawn { reason: .Threefold }
     assert p.play(21, 6)
+    assert p.repetition_count() == 3
     let r = p.clone()
     assert r.claim(.None)
     assert r.outcome == .Drawn { reason: .Threefold }
@@ -29,8 +32,76 @@ test "claim threefold now or by intention, continue to automatic fivefold" {
     assert p.outcome == .Playing
     shuffle(mut p)
     assert p.outcome == .Drawn { reason: .Fivefold }
+    assert p.repetition_count() == 5
     assert !p.claim(.None)
     assert !p.play(62, 45)
+}
+
+test "repetition count checks exact identity after hash and tolerates missing hashes" {
+    let p = Position.opening()
+    let other = p.layout.clone()
+    other.turn = .Black
+    p.history.push(other.identity())
+    p.history_hashes.push(p.layout.zobrist())
+    assert p.repetition_count() == 1
+    p.history.push(p.layout.identity())
+    assert p.repetition_count() == 2
+    p.history_hashes.push(p.layout.zobrist() ^ 1)
+    assert p.repetition_count() == 1
+}
+
+test "legacy repetition history stays aligned after play" {
+    for keep_first_hash in [false, true] {
+        let p = Position.opening()
+        shuffle(mut p)
+        let first_hash = p.history_hashes[0]
+        p.history_hashes.clear()
+        if keep_first_hash { p.history_hashes.push(first_hash) }
+        assert p.repetition_count() == 2
+        assert p.play(62, 45)
+        assert p.history_hashes.len() == p.history.len()
+        assert p.repetition_count() == 2
+        assert p.play(6, 21)
+        assert p.play(45, 62)
+        assert p.claimable(.Some(Move { origin: 21, target: 6 })) == .Some(.Threefold)
+        assert p.play(21, 6)
+        assert p.claimable(.None) == .Some(.Threefold)
+        shuffle(mut p)
+        shuffle(mut p)
+        assert p.outcome == .Drawn { reason: .Fivefold }
+    }
+}
+
+test "repetition count respects legal en passant and lost castling rights" {
+    let .Some(legal) = Position.from_fen("4k3/8/8/3pP3/8/8/8/4K2R w K d6 0 1") else { assert false; return }
+    assert legal.allows(28, 19)
+    let without_ep = legal.layout.clone()
+    without_ep.ep = .None
+    assert legal.layout.identity() != without_ep.identity()
+    assert legal.history[0] == legal.layout.identity()
+    assert legal.history_hashes[0] == legal.layout.zobrist()
+    assert legal.history_hashes[0] != without_ep.zobrist()
+    legal.history.push(without_ep.identity())
+    legal.history_hashes.push(legal.layout.zobrist())
+    assert legal.repetition_count() == 1
+
+    let .Some(pinned) = Position.from_fen("k3r3/8/8/3pP3/8/8/8/4K2R w K d6 0 1") else { assert false; return }
+    assert !pinned.allows(28, 19)
+    let no_ep = pinned.layout.clone()
+    no_ep.ep = .None
+    assert pinned.layout.identity() == no_ep.identity()
+    assert pinned.layout.zobrist() == no_ep.zobrist()
+    pinned.history.push(no_ep.identity())
+    pinned.history_hashes.push(no_ep.zobrist())
+    assert pinned.repetition_count() == 2
+
+    let .Some(rights) = Position.from_fen("4k3/8/8/8/8/8/8/4K2R w K - 0 1") else { assert false; return }
+    assert rights.play(63, 55)
+    assert rights.quiet == 1
+    assert !rights.layout.rights[3]
+    assert rights.history.len() == 1
+    assert rights.history_hashes.len() == 1
+    assert rights.repetition_count() == 1
 }
 
 test "castling rights and turn matter even with an identical diagram" {

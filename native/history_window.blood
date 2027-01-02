@@ -37,13 +37,7 @@ priv fn status_cue_color(entry: Recent) -> u32 {
 
 priv fn history_archive_card(mut v: ui.View<Msg>, b: Board, images: Pieces, entry: Recent, i: u64, x: f64, y: f64) {
     let p = entry.game.position
-    let title = if entry.game.mode == .Local { "Two players" } else { "Rook · ${entry.game.level.label()}" }
-    if entry.id == b.game_id { title.push(" · Current") }
-    let last = if p.ply == 0 { "Start" } else { p.notation() }
-    let date = if entry.timestamp <= 9223372036 {
-        std.time.format_date(std.time.utc(std.time.Timestamp { ns: entry.timestamp.to_i64() * 1000000000 }).date)
-    } else { "" }
-    let info = if date.is_empty() { last } else { "$date · $last" }
+    let (title, info) = recent_metadata(entry, b.game_id)
     let selected = b.study_focus(i)
     let card_w: f64 = 292.0
     let card_h: f64 = 136.0

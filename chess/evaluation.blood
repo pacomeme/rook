@@ -266,6 +266,10 @@ struct Personality {
     structure_pct: i64 = 100
     knight_bonus: i64 = 0
     bishop_bonus: i64 = 0
+    own_attack: i64 = 100
+    opp_attack: i64 = 100
+    keep_queen: i64 = 0
+    keep_minor: i64 = 0
 }
 
 fn Personality.balanced() -> Personality {
@@ -280,7 +284,11 @@ fn Personality.tactician() -> Personality {
         mobility_pct: 115,
         structure_pct: 90,
         knight_bonus: 5,
-        bishop_bonus: 10
+        bishop_bonus: 10,
+        own_attack: 135,
+        opp_attack: 85,
+        keep_queen: 18,
+        keep_minor: 4
     }
 }
 
@@ -292,7 +300,11 @@ fn Personality.positional() -> Personality {
         mobility_pct: 105,
         structure_pct: 130,
         knight_bonus: 5,
-        bishop_bonus: 10
+        bishop_bonus: 10,
+        own_attack: 95,
+        opp_attack: 115,
+        keep_queen: -8,
+        keep_minor: 6
     }
 }
 
@@ -304,7 +316,11 @@ fn Personality.greedy() -> Personality {
         mobility_pct: 85,
         structure_pct: 85,
         knight_bonus: 0,
-        bishop_bonus: 0
+        bishop_bonus: 0,
+        own_attack: 80,
+        opp_attack: 120,
+        keep_queen: -15,
+        keep_minor: -4
     }
 }
 
@@ -392,7 +408,7 @@ priv fn taper(mg: i64, eg: i64, mg_w: i64, eg_w: i64, eg_scale_pct: i64) -> i64 
 }
 
 @budget(max_heap_allocs: 0)
-priv fn eval_core(b: FastBoard, p: Personality) -> EvalBreakdown {
+priv fn eval_core(b: FastBoard, p: Personality, root_turn: u8) -> EvalBreakdown {
     let occ = b.occ()
     let wp = b.pieces[BB_PAWN] & b.colors[WHITE_IDX]
     let bp = b.pieces[BB_PAWN] & b.colors[BLACK_IDX]
@@ -621,6 +637,7 @@ priv fn eval_core(b: FastBoard, p: Personality) -> EvalBreakdown {
     }
 
     // King safety (pawn shield + open files near king + quadratic king-ring attackers) and threats.
+    let root_idx = root_turn.to_u64() & 1
     for s in 0u64..2 {
         let enemy = 1 - s
         let sign: i64 = if s == WHITE_IDX { 1 } else { -1 }
@@ -647,7 +664,9 @@ priv fn eval_core(b: FastBoard, p: Personality) -> EvalBreakdown {
                 }
             }
             if king_att_cnt[s] >= 2 {
-                let penalty = std.num.min(king_att_units[s] * king_att_units[s] * 2, 420)
+                let base_penalty = std.num.min(king_att_units[s] * king_att_units[s] * 2, 420)
+                let att_scale = if enemy == root_idx { p.own_attack } else { p.opp_attack }
+                let penalty = base_penalty * att_scale / 100
                 ks_mg -= sign * penalty
             }
         }
@@ -735,7 +754,7 @@ priv fn eval_core(b: FastBoard, p: Personality) -> EvalBreakdown {
 
 @budget(max_heap_allocs: 0)
 fn FastBoard.eval_breakdown(b: FastBoard) -> EvalBreakdown {
-    eval_core(b, Personality.balanced())
+    eval_core(b, Personality.balanced(), b.turn)
 }
 
 // Tempo-free static evaluation from the side to move's perspective.
@@ -744,15 +763,23 @@ fn FastBoard.evaluate(b: FastBoard) -> i64 {
     b.eval_breakdown().total
 }
 
-// Search evaluation adds tapered tempo (+14 MG / +8 EG) and root-relative contempt.
+// Search evaluation adds tapered tempo (+14 MG / +8 EG) and root-relative
+// contempt, king-attack asymmetry, and piece-retention preferences.
 @budget(max_heap_allocs: 0)
 fn FastBoard.evaluate_for(b: FastBoard, personality: Personality, root_turn: u8) -> i64 {
-    let bd = eval_core(b, personality)
+    let bd = eval_core(b, personality, root_turn)
     let mg_w = bd.phase
     let eg_w = FULL_PHASE - mg_w
     let tempo = (mg_w * 14 + eg_w * 8) / FULL_PHASE
-    let contempt = if b.turn == root_turn { personality.contempt } else { -personality.contempt }
-    bd.total + tempo + contempt
+    let root_idx = root_turn.to_u64() & 1
+    let root_occ = b.colors[root_idx]
+    let root_queens = (b.pieces[BB_QUEEN] & root_occ).popcount()
+    let root_minors = ((b.pieces[BB_KNIGHT] | b.pieces[BB_BISHOP]) & root_occ).popcount().to_i64()
+    let queen_bonus = if root_queens > 0 { personality.keep_queen } else { 0 }
+    let minor_bonus = personality.keep_minor * root_minors
+    let root_bias = personality.contempt + queen_bonus + minor_bonus
+    let signed_bias = if b.turn.to_u64() == root_idx { root_bias } else { -root_bias }
+    bd.total + tempo + signed_bias
 }
 
 @budget(max_heap_allocs: 0)

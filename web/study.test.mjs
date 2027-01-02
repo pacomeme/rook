@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createEngine, threatPreviewFen } from '../site/engine.mjs';
-import { createHistory, createStudy, createDrills } from '../site/study.mjs';
+import { createHistory, createStudy, createDrills, createProfile, createHarvestQueue, postgameMoments, selectPostgameMoment } from '../site/study.mjs';
 
 const bytes = readFileSync('build/rook.wasm');
 const mate = '1. f3 e5 2. g4 Qh4# 0-1';
@@ -45,6 +45,155 @@ test('review analysis survives navigating and restoring study records', async t 
   assert.equal(game.reviewData().total, 0);
 });
 
+test('quiet adjudicated games retain their result at both the end of review and on return', async t => {
+  const { game, study } = await tab(t);
+  assert.ok(game.importPgn('1. e4 e5 1/2-1/2'));
+  const result = game.record();
+  const { status } = game.state();
+  assert.equal(game.state().over, true);
+  assert.ok(game.reviewStart());
+  assert.equal(game.reviewStep(4, 8000), 2);
+  assert.deepEqual(postgameMoments(game.reviewData().moments, game.state().moves, null), []);
+  assert.ok(study.seek(2));
+  assert.equal(game.state().status, status);
+  assert.ok(study.seek(0));
+  assert.equal(game.state().over, false);
+  assert.ok(study.seek(2));
+  assert.equal(game.state().status, status);
+  assert.ok(study.leave());
+  assert.equal(game.record(), result);
+});
+
+test('result, chart and notebook skip the opponent’s mistake and the played mate fallback', async t => {
+  storage(t);
+  const { game } = await tab(t);
+  const drills = createDrills(game);
+  assert.ok(game.importPgn(mate));
+  const final = game.record().replace('|L|A|W|', '|C|A|B|');
+  assert.ok(game.loadRecord(final));
+  assert.equal(game.state().human, 'black');
+  assert.equal(game.state().level, 'Adaptive');
+  const beforeMate = game.positionAt(final, 3);
+  for (const expectedTitle of ['Allowed mate', 'Mate in one']) {
+    if (expectedTitle === 'Mate in one') {
+      assert.ok(game.importFen(beforeMate.fen));
+      assert.ok(game.move(3, 39));
+    }
+    const { moves } = game.state();
+    assert.ok(game.reviewStart());
+    assert.equal(game.reviewStep(8, 8000), 2);
+    const { moments } = game.reviewData();
+    assert.equal(moments[0]?.title, expectedTitle);
+    assert.deepEqual(postgameMoments(moments, moves, 'black'), []);
+    assert.equal(selectPostgameMoment(moments, moves, 'black'), null);
+    assert.equal(drills.harvest(game.record(), moves, moments, 'black'), 0);
+  }
+});
+
+test('the result prioritizes a human turning point, with a save only as a fallback', () => {
+  const moves = ['12... Qf5', '13. f4', '13... Qd3', '14. a3', '14... Qh1#'];
+  const local = { ply: 0, kind: 'TurningPoint', winBefore: 90, winAfter: 10 };
+  const save = { ply: 1, kind: 'ResourcefulSave' };
+  const mistake = { ply: 3, kind: 'TurningPoint', title: 'Allowed mate', winBefore: 30, winAfter: 0 };
+  const playedMate = { ply: 4, kind: 'TurningPoint', title: 'Mate in one', winBefore: 80, winAfter: 100 };
+  assert.equal(selectPostgameMoment([local, save, mistake, playedMate], moves, 'white')?.moment, mistake);
+  assert.equal(selectPostgameMoment([save, playedMate], moves, 'white')?.save, true);
+  assert.equal(selectPostgameMoment([local, save], moves, 'black')?.number, '12');
+  assert.equal(selectPostgameMoment([playedMate], moves, 'white'), null);
+  assert.equal(selectPostgameMoment([playedMate], moves, 'black'), null);
+  assert.equal(selectPostgameMoment([{ ...playedMate, title: 'Checkmate' }], moves, 'black'), null);
+  assert.equal(selectPostgameMoment([], moves, null), null);
+});
+
+test('Black-start review attributes the mistake and played mate to the correct sides', async t => {
+  const { game, study } = await tab(t);
+  assert.ok(game.importPgn('[SetUp "1"]\n[FEN "rnbqkbnr/pppppppp/8/8/8/5P2/PPPPP1PP/RNBQKBNR b KQkq - 0 23"]\n\n23... e5 24. g4 Qh4# 0-1'));
+  const original = game.record();
+  const state = game.state();
+  assert.ok(game.reviewStart());
+  assert.equal(game.reviewStep(8, 8000), 2);
+  const reviewData = game.reviewData();
+  const pick = selectPostgameMoment(reviewData.moments, state.moves, 'white');
+  assert.equal(pick?.number, '24');
+  assert.equal(selectPostgameMoment(reviewData.moments, state.moves, 'black'), null);
+  const profile = createProfile(game);
+  for (const human of ['white', 'black']) {
+    const record = profile.buildGameRecord({ state: { ...state, human }, reviewData });
+    assert.equal(record.blunders, human === 'white' ? 1 : 0);
+  }
+  assert.ok(study.seek(pick.moment.ply));
+  const before = game.record();
+  const repeat = game.checkRetry({ from: 54, to: 38 }, pick.moment);
+  assert.equal(repeat.accepted, false);
+  const preview = game.previewLine([{ from: 54, to: 38 }, repeat.refutation]);
+  assert.deepEqual(preview.at(-1).moves, ['24. g4', '24... Qh4#']);
+  assert.equal(game.record(), before);
+  const alternative = game.checkRetry({ from: 52, to: 44 }, pick.moment);
+  assert.equal(alternative.accepted, true);
+  assert.equal(alternative.title, 'Strong alternative');
+  assert.ok(game.move(52, 44));
+  study.advance();
+  assert.ok(study.leave());
+  assert.equal(game.record(), original);
+});
+
+test('retrying the turning point keeps both the timeline and original result recoverable', async t => {
+  const { game, study } = await tab(t);
+  assert.ok(game.importPgn(mate));
+  const result = game.record();
+  const { moves, status } = game.state();
+  assert.ok(game.reviewStart());
+  assert.equal(game.reviewStep(8, 100000), 2);
+  const picked = selectPostgameMoment(game.reviewData().moments, moves, 'white');
+  assert.equal(picked?.number, '2');
+  assert.ok(study.seek(picked.moment.ply));
+  const before = game.record();
+  assert.equal(game.checkRetry({ from: 54, to: 38 }, picked.moment).accepted, false);
+  assert.equal(game.record(), before);
+  const { from, to } = picked.moment;
+  assert.equal(game.checkRetry({ from, to }, picked.moment).accepted, true);
+  assert.ok(game.move(from, to));
+  study.advance();
+  assert.equal(study.variation, true);
+  assert.ok(study.seek(moves.length, true));
+  assert.equal(game.state().status, status);
+  assert.ok(study.leave());
+  assert.equal(game.record(), result);
+});
+
+test('rematching before review finishes still saves the mistake without touching the next game', async t => {
+  storage(t);
+  const { game } = await tab(t);
+  const drills = createDrills(game);
+  assert.ok(game.importPgn(mate));
+  const record = game.record().replace('|L|A|W|', '|C|A|W|');
+  assert.ok(game.loadRecord(record));
+  const { moves, human } = game.state();
+  assert.ok(game.reviewStart());
+  assert.equal(game.reviewStep(1, 8000), 1);
+  assert.ok(game.rematch());
+  const next = game.record();
+  let frames = 0;
+  const queue = createHarvestQueue(drills, () => createEngine(bytes), async () => {
+    assert.ok(++frames <= 10);
+    return true;
+  });
+  const done = queue(record, moves, human);
+  await queue(record, moves, human);
+  assert.equal(await done, 1);
+  assert.ok(frames >= moves.length);
+  assert.deepEqual(drills.entries().map(d => d.playedSan), ['g4']);
+  assert.equal(game.record(), next);
+  assert.equal(game.reviewData().total, 0);
+
+  // A page teardown between instantiation and the first frame cannot touch
+  // the disposed game or record another attempt.
+  const probe = await createEngine(bytes);
+  const cancel = createHarvestQueue(drills, async () => probe, async () => false);
+  assert.equal(await cancel(record, moves, human), 0);
+  assert.throws(() => probe.state(), /disposed/);
+});
+
 test('retry evaluates legal alternatives without changing the position', async t => {
   const { game } = await tab(t);
   assert.ok(game.importPgn('1. f3 e5 *'));
@@ -63,6 +212,7 @@ test('retry distinguishes promotion choices without committing them', async t =>
   const move = { from: 8, to: 0, promotion: 'N' };
   const result = game.checkRetry(move, move);
   assert.equal(result.title, 'Found the idea');
+  assert.equal(result.refutation, null);
   assert.equal(game.checkRetry({ ...move, promotion: 'n' }, move).accepted, true);
   assert.equal(game.checkRetry({ from: 8, to: 0 }, { from: 8, to: 0 }).accepted, true);
   assert.equal(game.record(), record);
@@ -104,6 +254,7 @@ test('async hints, blunder guard line, and promotion refutation serialize cleanl
   assert.equal(game.hintStart(), 2);
   const bookHint = game.hintResult();
   assert.equal(bookHint.title, 'Take the center');
+  assert.equal(bookHint.promotion, null);
   assert.match(bookHint.detail, /center/);
   assert.doesNotMatch(bookHint.nudge, /\b[de]4\b/);
   assert.ok(game.state().legal.some(([a, b]) => a === bookHint.from && b === bookHint.to));
@@ -147,6 +298,7 @@ test('async hints, blunder guard line, and promotion refutation serialize cleanl
   assert.equal(warn.refutation?.from, 55);
   assert.equal(warn.refutation?.to, 63);
   assert.equal(warn.refutation?.promotion, 'Q');
+  assert.deepEqual(warn.line[0], { from: 48, to: 40, promotion: null });
   const before = game.fen();
   const frames = game.previewLine(warn.line);
   assert.equal(frames[1].cells[63], 'q');
@@ -371,6 +523,26 @@ test('review retains the tail of each line and returns to the original checkmate
   assert.equal(study.active, false);
 });
 
+test('opening practice from review preserves the original game and always seats the player to move', async t => {
+  const { game, study } = await tab(t);
+  assert.ok(game.importPgn(mate));
+  const original = game.record();
+  const originalPlan = game.openingPlan();
+  assert.ok(study.seek(1));
+  const before = game.record();
+  assert.equal(study.enterOpening(999, false), false);
+  assert.equal(game.record(), before);
+  for (const plan of game.openingPlans()) {
+    assert.ok(study.enterOpening(plan.index, true), plan.family);
+    assert.ok(study.practice);
+    assert.equal(game.state().human, game.state().turn);
+    assert.equal(game.openingPlan().family, plan.family);
+  }
+  assert.ok(study.leave());
+  assert.equal(game.record(), original);
+  assert.deepEqual(game.openingPlan(), originalPlan);
+});
+
 test('practice as Black can be reviewed and discarded without changing the saved game', async t => {
   storage(t);
   const { game, history, study } = await tab(t);
@@ -526,4 +698,33 @@ test('review returns comparative reasoning for a positional move', async t => {
   const moment = game.reviewData().moments.find(m => m.ply === 10);
   assert.match(moment?.detail, /^g4 weakens king shelter; Nc3 keeps more pawns/);
   assert.doesNotMatch(moment.nudge, /\b(?:c3|Nc3)\b/);
+});
+
+test('enterPgn preserves live game on leave and harvested drills capture Move-Before-Blunder setup', async t => {
+  storage(t);
+  const { game, study } = await tab(t);
+  const drills = createDrills(game);
+
+  // Start a live game, then enter a Master Story via enterPgn and leave -> original live game survives.
+  assert.ok(game.importPgn('1. d4 d5 2. c4 *'));
+  const liveRecord = game.record();
+  const opera = game.storyStudy(0);
+  assert.ok(opera && opera.keyPlies.length >= 1);
+  assert.ok(study.enterPgn(opera.pgn, opera.keyPlies[0]));
+  assert.equal(game.state().moves.length, opera.keyPlies[0]);
+  assert.ok(study.leave());
+  assert.equal(game.record(), liveRecord);
+
+  // Harvest from Fool's Mate -> White's ply-2 blunder captures ply-1 setupFen & setupMove (1... e5).
+  assert.ok(game.importPgn(mate));
+  const rec = game.record();
+  const moves = game.state().moves;
+  assert.ok(game.reviewStart());
+  let steps = 0;
+  while (game.reviewStep(1, 8000) === 1 && steps < 20) steps++;
+  const added = drills.harvest(rec, moves, game.reviewData().moments, 'white', 20000);
+  assert.ok(added >= 1);
+  const harvested = drills.entries()[0];
+  assert.ok(harvested.setupFen.length > 10);
+  assert.deepEqual(harvested.setupMove, { from: 12, to: 28, promotion: null });
 });

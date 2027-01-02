@@ -1,0 +1,181 @@
+namespace rook
+
+priv const GOLDEN_RKP1: [u8; 112] = [
+    82u8, 75u8, 80u8, 49u8, 1u8, 0u8, 0u8, 0u8, 2u8, 0u8, 0u8, 0u8, 48u8, 0u8, 0u8, 0u8,
+    16u8, 0u8, 0u8, 24u8, 0u8, 0u8, 0u8, 16u8, 158u8, 97u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 32u8, 19u8, 76u8, 4u8, 0u8, 0u8, 0u8, 4u8,
+    0u8, 0u8, 0u8, 0u8, 220u8, 4u8, 1u8, 0u8, 68u8, 3u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    0u8, 212u8, 0u8, 0u8, 0u8, 0u8, 0u8, 64u8, 29u8, 158u8, 6u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 255u8, 240u8, 5u8, 8u8, 8u8, 0u8, 8u8,
+    0u8, 0u8, 0u8, 0u8, 207u8, 5u8, 3u8, 0u8, 12u8, 65u8, 78u8, 3u8, 132u8, 2u8, 0u8, 0u8
+]
+
+priv const GOLDEN_RKO1: [u8; 114] = [
+    82u8, 75u8, 79u8, 49u8, 1u8, 0u8, 0u8, 0u8, 2u8, 0u8, 0u8, 0u8, 80u8, 0u8, 0u8, 0u8,
+    222u8, 75u8, 113u8, 209u8, 234u8, 242u8, 140u8, 63u8, 0u8, 0u8, 0u8, 0u8, 3u8, 0u8, 0u8, 0u8,
+    12u8, 0u8, 133u8, 6u8, 170u8, 55u8, 0u8, 0u8, 32u8, 244u8, 14u8, 0u8, 54u8, 52u8, 0u8, 0u8,
+    42u8, 111u8, 79u8, 244u8, 244u8, 49u8, 170u8, 199u8, 15u8, 0u8, 0u8, 0u8, 18u8, 0u8, 0u8, 0u8,
+    16u8, 0u8, 126u8, 11u8, 236u8, 19u8, 0u8, 0u8, 192u8, 212u8, 1u8, 0u8, 53u8, 49u8, 0u8, 0u8,
+    67u8, 53u8, 48u8, 73u8, 116u8, 97u8, 108u8, 105u8, 97u8, 110u8, 32u8, 71u8, 97u8, 109u8, 101u8, 66u8,
+    50u8, 48u8, 83u8, 105u8, 99u8, 105u8, 108u8, 105u8, 97u8, 110u8, 32u8, 68u8, 101u8, 102u8, 101u8, 110u8,
+    115u8, 101u8
+]
+
+priv fn pack_bytes_from(raw: [u8]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(raw.len())
+    b.push_bytes(raw)
+    b
+}
+
+test "RKP1 decodes golden Python-packed puzzles with EP, underpromotion, and queries" {
+    let buf = pack_bytes_from(GOLDEN_RKP1)
+    let data = buf.view_of()
+    assert puzzle_pack_count(data) == .Some(2)
+    assert decode_puzzle_pack_entry(data, 2).is_none()
+
+    // Entry 0: 1100 Elo en passant puzzle (4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1; e5d6 e8f7)
+    let .Some(p0) = decode_puzzle_pack_entry(data, 0) else { assert false; return }
+    assert p0.index == 0
+    assert p0.rating == 1100
+    assert p0.themes == THEME_EN_PASSANT
+    let .Some(ep_pos) = Position.from_fen("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1") else { assert false; return }
+    assert p0.layout == ep_pos.layout
+    assert p0.setup == (Move { origin: 28, target: 19 })
+    assert p0.line.len() == 1
+    assert p0.line[0] == (Move { origin: 4, target: 13 })
+
+    // Replay entry 0 legally
+    let pos0 = Position.start(p0.layout)
+    assert pos0.commit(p0.setup)
+    for m in p0.line { assert pos0.commit(m) }
+
+    // Entry 1: 1520 Elo underpromotion fork (8/2q1P1kp/8/8/8/8/8/6K1 b - - 0 1; h7h6 e7e8n g7f7 e8c7)
+    let .Some(p1) = decode_puzzle_pack_entry(data, 1) else { assert false; return }
+    assert p1.index == 1
+    assert p1.rating == 1520
+    assert p1.themes == (THEME_ENDGAME | THEME_FORK | THEME_UNDERPROMOTION)
+    let .Some(promo_pos) = Position.from_fen("8/2q1P1kp/8/8/8/8/8/6K1 b - - 0 1") else { assert false; return }
+    assert p1.layout == promo_pos.layout
+    assert p1.setup == (Move { origin: 15, target: 23 })
+    assert p1.line.len() == 3
+    assert p1.line[0] == (Move { origin: 12, target: 4, promotion: .Some(.Knight) })
+    assert p1.line[1] == (Move { origin: 14, target: 13 })
+    assert p1.line[2] == (Move { origin: 4, target: 10 })
+
+    let pos1 = Position.start(p1.layout)
+    assert pos1.commit(p1.setup)
+    for m in p1.line { assert pos1.commit(m) }
+
+    // Fast header+entry queries
+    assert query_puzzle_pack(data, 600, 2800, 0, 10) == [0, 1]
+    assert query_puzzle_pack(data, 600, 2800, 0, 1) == [0]
+    assert query_puzzle_pack(data, 1200, 2000, THEME_FORK, 10) == [1]
+    assert query_puzzle_pack(data, 600, 1200, THEME_EN_PASSANT, 10) == [0]
+    assert query_puzzle_pack(data, 1600, 2000, 0, 10).is_empty()
+    assert query_puzzle_pack(data, 1500, 1000, 0, 10).is_empty()
+    assert query_puzzle_pack(data, 600, 2800, 0, 0).is_empty()
+}
+
+test "RKP1 rejects truncated, malformed, and illegal puzzle records" {
+    let buf = pack_bytes_from(GOLDEN_RKP1)
+    for len in 0..buf.len() {
+        assert puzzle_pack_count(buf.view_range(0, len)).is_none()
+        assert decode_puzzle_pack_entry(buf.view_range(0, len), 0).is_none()
+    }
+
+    // Corrupt magic, version, flags, stride
+    for (idx, val) in [(0u64, 88u8), (4u64, 2u8), (6u64, 1u8), (12u64, 47u8)] {
+        let bad = buf.clone()
+        bad.set(idx, val)
+        assert puzzle_pack_count(bad.view_of()).is_none()
+        assert decode_puzzle_pack_entry(bad.view_of(), 0).is_none()
+        assert query_puzzle_pack(bad.view_of(), 0, 3000, 0, 10).is_empty()
+    }
+
+    // Corrupt entry 0: invalid piece nibble, nonzero unused nibble, bad EP, nonzero reserved, illegal setup
+    let bad_piece = buf.clone()
+    bad_piece.set(16 + 8, 0u8)
+    assert decode_puzzle_pack_entry(bad_piece.view_of(), 0).is_none()
+
+    let bad_unused = buf.clone()
+    bad_unused.set(16 + 15, 1u8)
+    assert decode_puzzle_pack_entry(bad_unused.view_of(), 0).is_none()
+
+    let bad_ep = buf.clone()
+    bad_ep.set(16 + 25, 255u8)
+    assert decode_puzzle_pack_entry(bad_ep.view_of(), 0).is_none()
+
+    let bad_reserved = buf.clone()
+    bad_reserved.set(16 + 39, 1u8)
+    assert decode_puzzle_pack_entry(bad_reserved.view_of(), 0).is_none()
+
+    let bad_setup = buf.clone()
+    bad_setup.set(16 + 36, 0u8)
+    bad_setup.set(16 + 37, 0u8)
+    assert decode_puzzle_pack_entry(bad_setup.view_of(), 0).is_none()
+}
+
+test "RKO1 binary search matches Rook Zobrist keys and rejects corrupt buffers" {
+    let buf = pack_bytes_from(GOLDEN_RKO1)
+    let data = buf.view_of()
+    assert opening_pack_count(data) == .Some(2)
+
+    // Replay 1. e4 e5 2. Nf3 Nc6 3. Bc4 (C50 Italian Game)
+    let c50 = Position.opening()
+    assert c50.play(52, 36)
+    assert c50.play(12, 28)
+    assert c50.play(62, 45)
+    assert c50.play(1, 18)
+    assert c50.play(61, 34)
+    let .Some(e_c50) = lookup_opening_pack(data, c50.layout.zobrist()) else { assert false; return }
+    assert e_c50.eco == "C50"
+    assert e_c50.name == "Italian Game"
+    assert e_c50.top_move == .Some(Move { origin: 5, target: 26 })
+    assert e_c50.master_games == 14250
+    assert e_c50.club_games == 980000
+    assert e_c50.master_white_pct == 54
+    assert e_c50.club_white_pct == 52
+
+    // Replay 1. e4 c5 (B20 Sicilian Defense)
+    let b20 = Position.opening()
+    assert b20.play(52, 36)
+    assert b20.play(10, 26)
+    let .Some(e_b20) = lookup_opening_pack(data, b20.layout.zobrist()) else { assert false; return }
+    assert e_b20.eco == "B20"
+    assert e_b20.name == "Sicilian Defense"
+    assert e_b20.top_move == .Some(Move { origin: 62, target: 45 })
+    assert e_b20.master_games == 5100
+    assert e_b20.club_games == 120000
+    assert e_b20.master_white_pct == 53
+    assert e_b20.club_white_pct == 49
+
+    // Miss lookup
+    assert lookup_opening_pack(data, Position.opening().layout.zobrist()).is_none()
+
+    // Truncation and header corruption checks
+    for len in 0..buf.len() {
+        let trunc = buf.view_range(0, len)
+        if len < 80 {
+            assert opening_pack_count(trunc).is_none()
+            assert lookup_opening_pack(trunc, c50.layout.zobrist()).is_none()
+        } else {
+            assert lookup_opening_pack(trunc, b20.layout.zobrist()).is_none()
+        }
+    }
+
+    for (idx, val) in [(0u64, 88u8), (4u64, 2u8), (6u64, 1u8), (12u64, 79u8)] {
+        let bad = buf.clone()
+        bad.set(idx, val)
+        assert opening_pack_count(bad.view_of()).is_none()
+        assert lookup_opening_pack(bad.view_of(), c50.layout.zobrist()).is_none()
+    }
+
+    // Invalid white_pct (> 100) and invalid UTF-8 in string table
+    let bad_pct = buf.clone()
+    bad_pct.set(16 + 28, 101u8)
+    assert lookup_opening_pack(bad_pct.view_of(), c50.layout.zobrist()).is_none()
+
+    let bad_utf8 = buf.clone()
+    bad_utf8.set(80, 0xFFu8)
+    assert lookup_opening_pack(bad_utf8.view_of(), c50.layout.zobrist()).is_none()
+}

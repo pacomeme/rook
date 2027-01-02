@@ -422,6 +422,45 @@ test "engine solves mate in 3 with full PV and Search.start_bounded personality"
     }
 }
 
+test "engine adaptive search limits agree at every threshold" {
+    for (rating, depth, duration, q) in [
+        (0u64, 2u64, 110_000_000u64, 0u64),
+        (199, 2, 110_000_000, 0),
+        (200, 3, 160_000_000, 2),
+        (419, 3, 160_000_000, 2),
+        (420, 5, 340_000_000, 5),
+        (679, 5, 340_000_000, 5),
+        (680, 7, 550_000_000, 6),
+        (859, 7, 550_000_000, 6),
+        (860, 16, 850_000_000, 8),
+        (std.u64.MAX, 16, 850_000_000, 8)
+    ] {
+        assert Level.Adaptive.limits_for(rating) == (depth, duration)
+        let s = Search.start_styled(Position.opening(), .Adaptive, .Balanced, rating, 0, 1)
+        assert (s.depth_limit, s.deadline, s.q_limit) == (depth, duration, q)
+    }
+}
+
+test "engine MultiPV keeps the last completed pair during a deeper second pass" {
+    let .Some(p) = Position.from_fen("r3k2r/pppq1ppp/2n1bn2/4p3/3P4/2N1BN2/PPP2PPP/R2QK2R w KQkq - 0 1") else {
+        assert false
+        return
+    }
+    let s = Search.start(p, .Easy, std.u64.MAX)
+    s.enable_multipv()
+    assert !s.advance(std.u64.MAX, 100)
+    assert s.metrics() == (100u64, 1u64)
+    let pair = s.top_two()
+    assert pair.1.is_some()
+    let first_pv = s.pv()
+    let second_pv = s.second_pv()
+    assert !s.advance(std.u64.MAX, 200)
+    assert s.metrics() == (300u64, 1u64)
+    assert s.mpv_pass == 1
+    assert s.top_two() == pair
+    assert s.pv() == first_pv && s.second_pv() == second_pv
+}
+
 test "engine true 2-pass MultiPV returns exact second-best score even when #1 is mate" {
     let p = Position.opening()
     assert p.play(53, 45)
@@ -511,4 +550,105 @@ test "engine Beginner, Adaptive, and start_styled produce legal replies and adap
     assert adaptive_next(500, .RookWin) == 425
     assert adaptive_next(980, .HumanWin) == 1000
     assert adaptive_next(30, .RookWin) == 0
+}
+
+test "TT byte-budget sizing rounds down to power of two and shrink_to_bytes safely downsizes" {
+    assert TT_ENTRY_BYTES == 16
+
+    let min_tt = TranspositionTable.with_bytes(0)
+    assert min_tt.byte_size() == 16_384
+    assert min_tt.mask == 1023
+
+    let mid_tt = TranspositionTable.with_bytes(5_000_000)
+    assert mid_tt.byte_size() == 4_194_304
+    assert mid_tt.mask == 262_143
+
+    let max_tt = TranspositionTable.with_bytes(std.u64.MAX)
+    assert max_tt.byte_size() == 67_108_864
+
+    let big_tt = TranspositionTable.with_bytes(16_777_216)
+    assert big_tt.byte_size() == 16_777_216
+    let key = FastBoard.from_layout(Layout.opening()).key()
+    big_tt.store(key, 42, 4, TT_EXACT, .Some(Move { origin: 52, target: 36 }), 0)
+    assert big_tt.probe(key, 0).is_some()
+
+    big_tt.shrink_to_bytes(4_194_304)
+    assert big_tt.byte_size() == 4_194_304
+    assert big_tt.mask == 262_143
+    assert big_tt.probe(key, 0).is_none()
+
+    big_tt.store(key, 55, 3, TT_EXACT, .Some(Move { origin: 51, target: 35 }), 0)
+    let .Some((sc, d, b, _)) = big_tt.probe(key, 0) else { assert false; return }
+    assert sc == 55 && d == 3 && b == TT_EXACT
+}
+
+test "engine think_delay_ms produces deterministic human cadence across position complexities" {
+    let open = Position.opening()
+    let open_search = Search.start_bounded(open, 3, 4, std.u64.MAX, std.u64.MAX, Personality.balanced(), true)
+    engine_finish(mut open_search, 256)
+
+    // Book moves and obvious recaptures stay crisp in 120..=240 ms and deterministic per seed.
+    let d_book = open_search.think_delay_ms(.Book, 42)
+    assert d_book == open_search.think_delay_ms(.Book, 42)
+    assert d_book >= 120 && d_book <= 240
+    let d_recap = open_search.think_delay_ms(.ObviousRecapture, 99)
+    assert d_recap >= 120 && d_recap <= 240
+
+    // Tight critical choices (top_two within <= 35 cp) contemplate in 1500..=3200 ms.
+    let crit = Search.start_bounded(open, 2, 4, std.u64.MAX, std.u64.MAX, Personality.balanced(), true)
+    engine_finish(mut crit, 256)
+    let (c1, c2) = crit.top_two()
+    let .Some((_, cs1)) = c1 else { assert false; return }
+    let .Some((_, cs2)) = c2 else { assert false; return }
+    assert (cs1 - cs2).abs() <= 35
+    let d_crit = crit.think_delay_ms(.Normal, 7)
+    assert d_crit >= 1500 && d_crit <= 3200
+
+    // Clear-gap positions (free queen capture vs non-captures) settle in 450..=1200 ms.
+    let clear = Position.start(diagram("6k1/8/5K2/8/4q3/8/4R3/8", .White))
+    let clear_search = Search.start_bounded(clear, 2, 4, std.u64.MAX, std.u64.MAX, Personality.balanced(), true)
+    engine_finish(mut clear_search, 256)
+    let (g1, g2) = clear_search.top_two()
+    let .Some((_, gs1)) = g1 else { assert false; return }
+    let .Some((_, gs2)) = g2 else { assert false; return }
+    assert (gs1 - gs2).abs() > 35
+    let d_clear = clear_search.think_delay_ms(.Normal, 13)
+    assert d_clear >= 450 && d_clear <= 1200
+
+    // Forced single legal move replies in 140..=220 ms.
+    let forced = Position.start(diagram("6k1/5R2/6K1/8/8/8/8/8", .Black))
+    let forced_search = Search.start(forced, .Normal, std.u64.MAX)
+    engine_finish(mut forced_search, 128)
+    let d_forced = forced_search.think_delay_ms(.Normal, 5)
+    assert d_forced >= 140 && d_forced <= 220
+}
+
+test "engine Beginner/Easy human horizon deprioritizes unattacked quiet retreats without dropping mate defense" {
+    let p = Position.start(diagram("4k3/8/8/8/4N3/8/8/4K3", .White))
+    let s_easy = Search.start(p, .Easy, std.u64.MAX)
+    let s_beg = Search.start(p, .Beginner, std.u64.MAX)
+    let fb = FastBoard.from_layout(p.layout)
+    // Quiet non-forcing backward retreat (Ne4-g3) is deprioritized in root ordering.
+    let retreat = Move { origin: 36, target: 46 }
+    assert is_quiet_retreat(fb, retreat)
+    assert s_easy.best() != .Some(retreat)
+    assert s_beg.best() != .Some(retreat)
+
+    // Forced mate defense on Beginner still finds a defense against Qxf7#.
+    let threat = Position.opening()
+    for pair in [(52u64, 36u64), (12, 28), (61, 34), (1, 18), (59, 31)] {
+        assert threat.play(pair.0, pair.1)
+    }
+    for seed in 0..8 {
+        let s = Search.start_styled(threat, .Beginner, .Balanced, ADAPTIVE_DEFAULT, std.u64.MAX, seed)
+        engine_finish(mut s, 128)
+        let .Some(m) = s.best() else { assert false; return }
+        let next = threat.clone()
+        assert next.commit(m)
+        for reply in next.layout.moves() {
+            let after = next.clone()
+            assert after.commit(reply)
+            assert after.outcome != .Won { side: .White, reason: .Mate }
+        }
+    }
 }

@@ -181,8 +181,9 @@ int64_t rook_update_poll(uint8_t *out, size_t capacity) {
         return 0;
     }
     int64_t result = -1;
-    if (g_update_len <= capacity) {
-        if (g_update_len > 0 && out && g_update_buf) {
+    // Zero is reserved for pending polls, including after a result is consumed.
+    if (g_update_len > 0 && g_update_len <= capacity) {
+        if (out && g_update_buf) {
             memcpy(out, g_update_buf, g_update_len);
         }
         result = (int64_t)g_update_len;

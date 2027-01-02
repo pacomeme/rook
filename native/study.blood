@@ -3,10 +3,17 @@ namespace rook
 // The board owns one live game. A study borrows its position and keeps the
 // original game intact until Return, including any draw offer and the opponent.
 @derive(Copy, Eq)
-enum Shelf { Closed, Moves, History, Tools, Shortcuts, Drills, Palette }
+enum Shelf { Closed, Learn, Puzzles, Moves, History, Tools, Shortcuts, Drills, Palette, Dojo, Stories, Plans, Etudes, Variations, Profile }
+
+@derive(Copy, Eq)
+enum EtudeMode { None, BlindTactic, CctRadar, KnightMaze, TouchCoords, DeGrootSnapshot }
 
 @derive(Copy, Eq)
 enum Tool {
+    Play
+    Learn
+    Puzzles
+    StartPuzzle { index: u64 }
     Moves
     History
     Tools
@@ -16,6 +23,7 @@ enum Tool {
     Undo
     Flip
     Review
+    RetryGameMoment
     Return
     Practice
     MainLine
@@ -50,14 +58,87 @@ enum Tool {
     Palette
     Options
     SetTheme { set: ChessSet }
+    Chess960
+    AccuracyStreak
+    Woodpecker
+    SimilarPuzzles
+    EndgameDojo
+    StartEndgame { index: u64 }
+    MirrorEndgame
+    ToggleEndgameLens
+    ResistanceMode
+    Stories
+    StartStory { index: u64 }
+    NextStoryMoment
+    ExportStudyPgn
+    Plans
+    StartTabiya { index: u64 }
+    TogglePlanArrows
+    ToggleDeviations
+    Counterfactual
+    InspectPiece
+    InspectSquare { square: Square }
+    Profile
+    GutCheck { ply: u64 }
+    TagReflection { tag: ReflectionTag }
+    ReplayTriumph { index: u64 }
+    DismissCooldown
+    CycleVisibility
+    TogglePeek
+    Etudes
+    BlindTactic
+    CctRadar
+    KnightMaze
+    TouchCoords
+    DeGrootSnapshot
+    CheckEtude
+    Variations
+    StartVariant { variant: ChessVariant }
+    StartHandicap { preset: HandicapPreset }
+    StartShortGame { kind: ShortGame }
+    BoardSandbox
+    ValidateSandbox
+    SandboxCycleBrush
+    SandboxToggleTurn
+    ToggleHighContrast
+    CycleNotation
 }
 
 const QUICK: [Tool; 3] = [.Moves, .History, .Tools]
-const STUDY_TOOLS: [Tool; 11] = [.Undo, .Flip, .Hint, .Analyze, .ImportPgn, .ExportPgn, .CopyFen, .PasteFen,
-    .Drills, .Shortcuts, .Threat]
+const STUDY_TOOLS: [Tool; 14] = [.Hint, .Threat, .Analyze, .InspectPiece, .Undo, .Flip,
+    .ImportPgn, .ExportPgn, .CopyFen, .PasteFen, .Variations, .Profile, .Palette, .Shortcuts]
+const LEARN_TOPICS: [Tool; 6] = [.Puzzles, .Etudes, .EndgameDojo, .Stories, .Plans, .Drills]
+const STARTER_PUZZLE: u64 = 5 // The first back-rank mate in the bundled set.
+
+fn Shelf.learn_topic(shelf: Shelf) -> bool {
+    shelf == .Puzzles || shelf == .Etudes || shelf == .Dojo || shelf == .Stories || shelf == .Plans || shelf == .Drills
+}
+
+fn Board.learn_warmup(b: Board) -> Tool {
+    let (_, due, _) = drill_counts(b.drills, b.clock_sec)
+    if due > 0 { .PracticeDrills } else { .StartPuzzle { index: STARTER_PUZZLE } }
+}
+
+const VARIANT_CHOICES: [ChessVariant; 4] = [.Chess960, .KingOfTheHill, .ThreeCheck, .FogOfWar]
+const HANDICAP_CHOICES: [HandicapPreset; 4] = [.PawnF7, .KnightOdds, .RookOdds, .QueenOdds]
+const SHORT_GAME_CHOICES: [ShortGame; 2] = [.PawnRace, .RookVsFivePawns]
+const ETUDE_CHOICES: [Tool; 5] = [.BlindTactic, .CctRadar, .KnightMaze, .TouchCoords, .DeGrootSnapshot]
+
+fn dojo_ordered_indices() -> Vec<u64> {
+    let out = Vec.with_capacity<u64>(endgame_dojo_count())
+    for tier in [EndgameTier.Foundations, .Essential, .Club, .Curiosity] {
+        for idx in endgame_dojo_by_tier(tier) {
+            out.push(idx)
+        }
+    }
+    out
+}
 
 fn Tool.caption(tool: Tool) -> str {
     match tool {
+        .Play => "Play"
+        .Learn => "Learn"
+        .Puzzles => "Puzzles"
         .Moves => "Moves"
         .History => "Games"
         .Tools => "Tools"
@@ -72,6 +153,7 @@ fn Tool.caption(tool: Tool) -> str {
         .ExportPgn => "Export PGN…"
         .Window => "New window"
         .Review => "Review"
+        .RetryGameMoment => "Retry turning point"
         .Return => "Return"
         .Practice => "Play Rook"
         .MainLine => "Main line"
@@ -94,7 +176,49 @@ fn Tool.caption(tool: Tool) -> str {
         .Palette => "Command palette"
         .Options => "Play options"
         .SetTheme { set } => "Theme: ${set.name()}"
-        .Seek { .. } | .Open { .. } | .Focus { .. } | .Quick { .. } | .JumpMoment { .. } | .StartDrill { .. } | .RemoveDrill { .. } => ""
+        .Chess960 => "Chess960 (Fischer Random)"
+        .AccuracyStreak => "Accuracy streak"
+        .Woodpecker => "Woodpecker cycle"
+        .SimilarPuzzles => "Practice similar puzzles"
+        .EndgameDojo => "Endgame dojo"
+        .MirrorEndgame => "Mirror endgame (Prove it twice)"
+        .ToggleEndgameLens => "Toggle endgame geometry lens"
+        .ResistanceMode => "Resistance mode"
+        .Stories => "Master stories"
+        .NextStoryMoment => "Next story moment"
+        .ExportStudyPgn => "Export study PGN"
+        .Plans => "Opening plans"
+        .TogglePlanArrows => "Toggle opening plan arrows"
+        .ToggleDeviations => "Toggle club deviations"
+        .Counterfactual => "Why not this move?"
+        .InspectPiece => "Inspect piece role"
+        .Profile => "Profile & triumphs"
+        .GutCheck { .. } => "Gut check turning point"
+        .TagReflection { tag } => tag.label()
+        .DismissCooldown => "Dismiss"
+        .CycleVisibility => "Cycle piece fade"
+        .TogglePeek => "Peek pieces"
+        .Etudes => "Vision etudes"
+        .BlindTactic => "Blind tactic"
+        .CctRadar => "CCT radar"
+        .KnightMaze => "Knight maze"
+        .TouchCoords => "Touch coordinates"
+        .DeGrootSnapshot => "De Groot snapshot"
+        .CheckEtude => "Check etude"
+        .Variations => "Variants & handicaps"
+        .StartVariant { variant } => variant.label()
+        .StartHandicap { preset } => preset.label()
+        .StartShortGame { kind } => kind.label()
+        .BoardSandbox => "Board setup sandbox"
+        .ValidateSandbox => "Play from setup"
+        .SandboxCycleBrush => "Cycle piece brush"
+        .SandboxToggleTurn => "Switch side to move"
+        .ToggleHighContrast => "Toggle high contrast"
+        .CycleNotation => "Cycle notation style"
+        .Seek { .. } | .Open { .. } | .Focus { .. } | .Quick { .. } | .JumpMoment { .. } |
+        .StartDrill { .. } | .RemoveDrill { .. } | .StartEndgame { .. } |
+        .StartStory { .. } | .StartTabiya { .. } | .StartPuzzle { .. } | .InspectSquare { .. } |
+        .ReplayTriumph { .. } => ""
     }
 }
 
@@ -116,16 +240,23 @@ fn Board.close_shelf(mut b: Board) {
     b.stop_preview()
     b.quick = .None
     b.shelf = .Closed
+    b.learn_browsing = false
     b.advice = .None
     b.threat = .Inactive
     b.hint_nudged = false
     b.hint_search = .None
     b.hint_generation += 1
     b.blunder = .None
+    b.counterfactual = .None
+    b.inspected_piece = .None
+    b.inspected_summary = ""
+    b.inspect_mode = false
+    b.gut_check = .None
     b.retry_moment = .None
     b.retry_feedback = .None
     b.retry_attempt = .None
     b.retry_hidden = false
+    b.postgame_retry = false
     b.story_index = .None
     b.solved_base = .None
     b.solved_line = []
@@ -138,6 +269,11 @@ fn Board.dismiss(mut b: Board) {
 }
 
 priv fn Board.show_shelf(mut b: Board, shelf: Shelf, index: u64) {
+    // Shelves replace the coaching strip, so restore the game before clearing
+    // the prompt. Otherwise the puzzle remains on the board without grading.
+    if b.guided_exercise() || (b.review_overlays.training && (shelf == .Learn || shelf == .History)) {
+        b.leave_review()
+    }
     b.stop_preview()
     b.game.open_panel(.More)
     b.advice = .None
@@ -146,6 +282,11 @@ priv fn Board.show_shelf(mut b: Board, shelf: Shelf, index: u64) {
     b.hint_search = .None
     b.hint_generation += 1
     b.blunder = .None
+    b.counterfactual = .None
+    b.inspected_piece = .None
+    b.inspected_summary = ""
+    b.inspect_mode = false
+    b.gut_check = .None
     b.retry_moment = .None
     b.retry_feedback = .None
     b.retry_attempt = .None
@@ -153,8 +294,60 @@ priv fn Board.show_shelf(mut b: Board, shelf: Shelf, index: u64) {
     b.story_index = .None
     b.solved_line = []
     b.quick = .None
+    b.learn_browsing = shelf.learn_topic() && (b.shelf == .Learn || b.learn_browsing)
     b.shelf = shelf
-    b.tool_cursor = index
+    b.tool_cursor = if shelf == .Moves { std.num.min(b.game.position.ply, b.line().position.ply) } else { index }
+}
+
+priv fn Board.clear_etude_state(mut b: Board) {
+    b.etude_mode = .None
+    b.blind_tactic = .None
+    b.blind_feedback = ""
+    b.cct_active_radar = .None
+    b.cct_taps = []
+    b.cct_score = .None
+    b.knight_maze = .None
+    b.knight_cursor = .None
+    b.knight_steps = 0
+    b.knight_done = false
+    b.coord_prompt = .None
+    b.coord_hide_labels = false
+    b.degroot_expected = .None
+    b.degroot_revealed = false
+    b.degroot_score = .None
+    b.sandbox_active = false
+    b.sandbox_validation = .None
+}
+
+struct ReviewOverlays {
+    training: bool = false
+    rotated: bool = false
+    lens: bool = false
+    arrows: bool = false
+    marks: Vec<BoardMark> = []
+    premove: Option<(Square, Square)> = .None
+    annotations: Option<PgnStudy> = .None
+    resistance: Option<ResistanceState> = .None
+    start_win: u64 = 50
+}
+
+priv fn Board.save_review_overlays(mut b: Board) {
+    b.review_overlays = ReviewOverlays {
+        rotated: b.rotated,
+        lens: b.endgame_lens_on, arrows: b.plan_arrows_on,
+        marks: std.mem.replace(mut b.marks, []), premove: b.premove.take(),
+        resistance: b.resistance.take(), start_win: b.resistance_start_win,
+    }
+}
+
+priv fn Board.clear_practice_overlays(mut b: Board) {
+    b.endgame_lens_on = false
+    b.dojo_mirror_fen = .None
+    b.resistance = .None
+    if b.active_tabiya.is_some() {
+        b.active_tabiya = .None
+        b.plan_arrows_on = false
+    }
 }
 
 fn Board.leave_review(mut b: Board) {
@@ -168,7 +361,27 @@ fn Board.leave_review(mut b: Board) {
     b.clear_marks()
     b.clear_premove()
     b.drill_session = .None
-    b.rotated = b.review_rotated
+    b.woodpecker = .None
+    b.streak_active = false
+    b.ephemeral_drills = []
+    b.drill_transform = .None
+    // Imported annotations belong to the document, unlike a guided master story.
+    if b.active_story_idx.is_some() { b.active_story = .None }
+    if b.review_overlays.annotations.is_some() { b.active_story = b.review_overlays.annotations.take() }
+    b.story_key_list = []
+    b.story_cursor = 0
+    b.active_story_idx = .None
+    b.story_feedback = .None
+    b.clear_practice_overlays()
+    b.clear_etude_state()
+    b.rotated = b.review_overlays.rotated
+    b.endgame_lens_on = b.review_overlays.lens
+    b.plan_arrows_on = b.review_overlays.arrows
+    b.marks = std.mem.replace(mut b.review_overlays.marks, [])
+    b.premove = b.review_overlays.premove.take()
+    b.resistance = b.review_overlays.resistance.take()
+    b.resistance_start_win = b.review_overlays.start_win
+    b.review_overlays = ReviewOverlays {}
     b.variation = .None
     b.game = move game
     b.game.gesture = .Idle
@@ -177,17 +390,25 @@ fn Board.leave_review(mut b: Board) {
     b.dismiss()
 }
 
+fn Board.guided_exercise(b: Board) -> bool {
+    b.drill_session.is_some() || b.etude_mode != .None || b.active_story_idx.is_some()
+}
+
 priv fn Board.seek_review(mut b: Board, ply: u64) {
-    if b.drill_session.is_some() { return }
+    if b.guided_exercise() { return }
     if ply > b.line().position.ply { return }
     let flipped = b.flipped()
     let trial = b.line().to_owned()
     if !trial.seek(ply) { return }
+    // Replaying the moves alone cannot reproduce resignation or an agreed draw.
+    if ply == b.line().position.ply && b.line().position.outcome != .Playing {
+        trial.position = b.line().position.clone()
+    }
+    if b.review.is_none() { b.save_review_overlays() }
     b.clear_marks()
     b.clear_premove()
     b.dismiss()
     if b.review.is_none() {
-        b.review_rotated = b.rotated
         b.review = .Some(std.mem.replace(mut b.game, move trial))
     } else {
         b.game = move trial
@@ -199,10 +420,40 @@ fn Board.palette_tools(b: Board) -> Vec<Tool> {
     let tools: Vec<Tool> = []
     let (_, due, _) = if b.drills.is_empty() { (0u64, 0u64, 0u64) } else { drill_counts(b.drills, b.clock_sec) }
     if due > 0 { tools.push(.PracticeDrills) }
+    if b.review.is_none() { tools.push(.Learn) }
+    tools.push(.Puzzles)
     tools.push(.Drills)
+    tools.push(.Profile)
+    tools.push(.Etudes)
+    tools.push(.Variations)
+    tools.push(.EndgameDojo)
+    tools.push(.Stories)
+    tools.push(.Plans)
+    tools.push(.AccuracyStreak)
+    tools.push(.Woodpecker)
+    tools.push(.SimilarPuzzles)
+    tools.push(.Chess960)
     if !b.game.bot_turn() && b.game.position.outcome == .Playing {
         tools.push(.Threat)
         tools.push(.Hint)
+    }
+    tools.push(.InspectPiece)
+    if b.game.mode == .Local && b.variation.is_some() && b.game.position.last.is_some() { tools.push(.Counterfactual) }
+    if b.story_arc.is_some() {
+        tools.push(.GutCheck { ply: b.game.position.ply })
+    }
+    tools.push(.CycleVisibility)
+    tools.push(.TogglePeek)
+    tools.push(.ToggleHighContrast)
+    tools.push(.CycleNotation)
+    tools.push(.ToggleEndgameLens)
+    tools.push(.TogglePlanArrows)
+    tools.push(.ToggleDeviations)
+    tools.push(.ResistanceMode)
+    tools.push(.MirrorEndgame)
+    if b.active_story.is_some() {
+        tools.push(.NextStoryMoment)
+        tools.push(.ExportStudyPgn)
     }
     tools.push(.Analyze)
     tools.push(.Options)
@@ -218,11 +469,19 @@ fn Board.palette_tools(b: Board) -> Vec<Tool> {
 
 fn Board.study_count(b: Board) -> u64 {
     match b.shelf {
+        .Learn => LEARN_TOPICS.len() + 1
+        .Puzzles => offline_puzzle_count() + 1
         .Moves => b.line().position.ply + 1
         .History => b.recent.len()
         .Tools => STUDY_TOOLS.len()
-        .Drills => b.drills.len()
+        .Drills => std.num.max(1u64, b.drills.len())
         .Palette => b.palette_tools().len()
+        .Dojo => endgame_dojo_count()
+        .Stories => story_count()
+        .Plans => opening_plan_count()
+        .Etudes => ETUDE_CHOICES.len()
+        .Variations => VARIANT_CHOICES.len() + SHORT_GAME_CHOICES.len() + 1 + HANDICAP_CHOICES.len()
+        .Profile => if b.triumphs.is_empty() { 1 } else { 3 + b.triumphs.len() }
         .Shortcuts => 0
         .Closed => 0
     }
@@ -242,6 +501,35 @@ fn Board.review_arc(b: Board) -> str {
     ""
 }
 
+fn Board.postgame_moment(b: Board) -> Option<Advice> {
+    let source = b.source()
+    if source.position.outcome == .Playing || b.guided_exercise() { return .None }
+    if b.variant_game is .Some(vg) && vg.variant != .Standard && vg.variant != .Chess960 { return .None }
+    let moments = b.story_moments()
+    if moments.is_empty() { return .None }
+    let pos = source.position
+    let human_at_end = pos.layout.turn == source.human
+    let pick: Option<Advice> = .None
+    let best: u64 = 0
+    for a in moments {
+        if a.ply >= pos.played.len() { continue }
+        if source.mode == .Computer && ((pos.ply - a.ply) % 2 == 0) != human_at_end { continue }
+        if (a.kind != .TurningPoint && a.kind != .MissedChance) || a.suggestion == pos.played[a.ply] { continue }
+        let drop = a.win_before.saturating_sub(a.win_after)
+        if pick.is_none() || drop > best {
+            pick = .Some(a.clone())
+            best = drop
+        }
+    }
+    pick
+}
+
+fn Board.postgame_move_number(b: Board, ply: u64) -> str {
+    let sheet = b.source().position.scoresheet
+    if ply < sheet.len() { return sheet[ply].split(".")[0].clone() }
+    "${ply / 2 + 1}"
+}
+
 fn Board.story_count(b: Board) -> u64 {
     b.story_moments().len()
 }
@@ -257,6 +545,15 @@ fn Board.story_solved_count(b: Board) -> u64 {
 
 fn Board.preview_source_moves(b: Board) -> Vec<Move> {
     if b.threat is .Found { info } { return info.line.clone() }
+    if b.counterfactual is .Some(cf) && !cf.refutation_pv.is_empty() {
+        if b.game.position.layout.after(cf.attempt).is_some() {
+            let out = Vec.with_capacity<Move>(1 + cf.refutation_pv.len())
+            out.push(cf.attempt)
+            for m in cf.refutation_pv { out.push(m) }
+            return out
+        }
+        return cf.refutation_pv.clone()
+    }
     if b.blunder is .Some(bw) {
         if bw.line.len() >= 2 { return bw.line.clone() }
         let out = Vec.with_capacity<Move>(2)
@@ -295,27 +592,35 @@ fn Board.dismiss_threat(mut b: Board) {
 }
 
 fn Board.study_key(b: Board, action: Action) -> Option<Tool> {
+    if (b.postgame_retry || b.guided_exercise()) && b.game.panel == .Closed && action == .Cancel {
+        return .Some(.Return)
+    }
     if b.threat.is_active() && action == .Cancel && b.game.panel == .Closed {
         return .Some(.Threat)
     }
     if b.preview_layout.is_some() && action == .Cancel && b.game.panel == .Closed {
         return .Some(.PreviewLine)
     }
-    if (b.advice.is_some() || b.hint_search.is_some() || b.retry_feedback.is_some() || b.blunder.is_some()) && action == .Cancel && b.game.panel == .Closed {
-        return .Some(if b.drill_session.is_some() { .Return } else { .Dismiss })
+    if (b.advice.is_some() || b.hint_search.is_some() || b.retry_feedback.is_some() || b.blunder.is_some() ||
+        b.counterfactual.is_some() || b.inspected_piece.is_some() || !b.inspected_summary.is_empty() ||
+        b.inspect_mode || b.gut_check.is_some() || b.etude_mode != .None || b.sandbox_active) &&
+        action == .Cancel && b.game.panel == .Closed {
+        return .Some(if b.drill_session.is_some() || b.etude_mode != .None || b.sandbox_active { .Return } else { .Dismiss })
     }
     if b.guard_prompt && action == .Cancel && b.game.panel == .Closed && b.review.is_none() {
         return .Some(.DismissGuard)
     }
     let left = action == .Left || action == .UpArrow
     let right = action == .Right || action == .DownArrow || action == .Tab
-    if b.game.panel == .Closed && b.review.is_some() && b.game.focus.is_none() && b.game.selected().is_none() {
+    if b.game.panel == .Closed && b.review.is_some() && !b.postgame_retry && b.game.focus.is_none() && b.game.selected().is_none() {
         let ply = b.game.position.ply
         let end = b.line().position.ply
         if action == .Cancel {
             if !b.marks.is_empty() || b.mark_drag.is_some() { return .None }
             return .Some(.Return)
         }
+        // A guided exercise has its own position. Arrows move keyboard focus on it.
+        if b.guided_exercise() { return .None }
         if action == .Left { return .Some(.Seek { ply: std.num.min(ply.saturating_sub(1), end) }) }
         if action == .Right { return .Some(.Seek { ply: std.num.min(ply + 1, end) }) }
         if action == .UpArrow { return .Some(.Seek { ply: 0 }) }
@@ -334,19 +639,41 @@ fn Board.study_key(b: Board, action: Action) -> Option<Tool> {
         }
         return .None
     }
-    if action == .Cancel { return .Some(.Dismiss) }
+    if action == .Cancel { return .Some(if b.learn_browsing { .Learn } else { .Dismiss }) }
     let n = b.study_count()
     if n == 0 { return if action == .Confirm { .Some(.Dismiss) } else { .None } }
     let i = if b.tool_cursor < n { b.tool_cursor } else { 0 }
     if action == .Confirm {
         return .Some(match b.shelf {
+            .Learn => if i == 0 { b.learn_warmup() } else { LEARN_TOPICS[i - 1] }
+            .Puzzles => if i == 0 { .AccuracyStreak } else { .StartPuzzle { index: i - 1 } }
             .Moves => if i == 0 && b.variation.is_some() { .MainLine } else { .Seek { ply: i } }
             .History => .Open { index: i }
             .Tools => STUDY_TOOLS[i]
-            .Drills => if i < b.drills.len() { .StartDrill { id: b.drills[i].id } } else { .Dismiss }
+            .Drills => if b.drills.is_empty() { .Puzzles } else { .StartDrill { id: b.drills[i].id } }
             .Palette => {
                 let tools = b.palette_tools()
                 if i < tools.len() { tools[i] } else { .Dismiss }
+            }
+            .Dojo => {
+                let order = dojo_ordered_indices()
+                if i < order.len() { .StartEndgame { index: order[i] } } else { .Dismiss }
+            }
+            .Stories => if i < story_count() { .StartStory { index: i } } else { .Dismiss }
+            .Plans => if i < opening_plan_count() { .StartTabiya { index: i } } else { .Dismiss }
+            .Etudes => if i < ETUDE_CHOICES.len() { ETUDE_CHOICES[i] } else { .Dismiss }
+            .Variations => {
+                let vn = VARIANT_CHOICES.len()
+                let sn = SHORT_GAME_CHOICES.len()
+                if i < vn { .StartVariant { variant: VARIANT_CHOICES[i] } }
+                else if i < vn + sn { .StartShortGame { kind: SHORT_GAME_CHOICES[i - vn] } }
+                else if i == vn + sn { .BoardSandbox }
+                else if i - vn - sn - 1 < HANDICAP_CHOICES.len() { .StartHandicap { preset: HANDICAP_CHOICES[i - vn - sn - 1] } }
+                else { .Dismiss }
+            }
+            .Profile => {
+                if i >= 3 && i - 3 < b.triumphs.len() { .ReplayTriumph { index: i - 3 } }
+                else { .Dismiss }
             }
             .Shortcuts | .Closed => .Dismiss
         })
@@ -359,9 +686,38 @@ fn Board.study_key(b: Board, action: Action) -> Option<Tool> {
     .None
 }
 
+// Native file dialogs and clipboard actions run before the controller update.
+fn Board.allows_tool(b: Board, tool: Tool) -> bool {
+    if b.editor.is_some() { return false }
+    if b.game.panel is .Promotion { .. } { return b.postgame_retry && tool == .Return }
+    !b.postgame_retry || tool == .Return || tool == .RetryGameMoment || tool == .RevealIdea ||
+        tool == .Flip || tool == .PreviewLine
+}
+
 fn Board.study(mut b: Board, tool: Tool) {
-    if b.editor.is_some() || b.game.panel is .Promotion { .. } { return }
+    if !b.allows_tool(tool) { return }
+    if b.guided_exercise() && (tool == .Undo || tool == .Analyze || tool == .RetryGameMoment) { return }
     match tool {
+        .Play => {
+            if b.review.is_some() { b.leave_review() }
+            else if b.game.panel != .Closed { b.dismiss() }
+        }
+        .Learn => {
+            if b.review.is_some() && !b.review_overlays.training { return }
+            let topic = b.shelf
+            let index: u64 = match topic {
+                .Puzzles => 1
+                .Etudes => 2
+                .Dojo => 3
+                .Stories => 4
+                .Plans => 5
+                .Drills => 6
+                _ => 0
+            }
+            b.show_shelf(.Learn, if b.learn_browsing { index } else { 0 })
+        }
+        .Puzzles => b.show_shelf(.Puzzles, 0)
+        .StartPuzzle { index } => b.start_offline_puzzle(index)
         .Focus { index } => if index < b.study_count() {
             b.tool_cursor = index
             b.game.panel_focus += 1
@@ -371,10 +727,7 @@ fn Board.study(mut b: Board, tool: Tool) {
             b.game.cursor = 0
             b.game.panel_focus += 1
         }
-        .Moves => {
-            let index = std.num.min(b.game.position.ply, b.line().position.ply)
-            b.show_shelf(.Moves, index)
-        }
+        .Moves => b.show_shelf(.Moves, 0)
         .History => b.show_shelf(.History, 0)
         .Tools => b.show_shelf(.Tools, 0)
         .Drills => if b.shelf == .Drills { b.dismiss() } else { b.show_shelf(.Drills, 0) }
@@ -424,13 +777,26 @@ fn Board.study(mut b: Board, tool: Tool) {
             else if finished && b.review.is_none() { b.game_id = 0 }
         }
         .Review => {
+            if b.source().position.outcome != .Playing { b.variation = .None }
             let ply = b.source().position.ply
             b.seek_review(ply)
+            b.notice = ""
+        }
+        .RetryGameMoment => {
+            let .Some(a) = b.postgame_moment() else { return }
+            b.variation = .None
+            b.seek_review(a.ply)
+            if b.game.position.ply != a.ply || b.game.position.outcome != .Playing ||
+                b.game.position.layout.after(a.suggestion).is_none() { return }
+            b.present_advice(move a, true)
+            b.postgame_retry = true
+            b.notice = ""
         }
         .Seek { ply } => b.seek_review(ply)
         .Return => b.leave_review()
         .MainLine => {
             let ply = std.num.min(b.game.position.ply, b.source().position.ply)
+            b.clear_practice_overlays()
             b.variation = .None
             b.seek_review(ply)
         }
@@ -440,8 +806,17 @@ fn Board.study(mut b: Board, tool: Tool) {
                 b.notice = "Step back to a playable position."
                 return
             }
-            if b.drill_session.is_some() {
+            if b.drill_session.is_some() || b.active_story.is_some() {
                 b.drill_session = .None
+                b.woodpecker = .None
+                b.streak_active = false
+                b.ephemeral_drills = []
+                b.drill_transform = .None
+                b.active_story = .None
+                b.story_key_list = []
+                b.story_cursor = 0
+                b.active_story_idx = .None
+                b.story_feedback = .None
                 b.dismiss()
                 if b.game.practice() { b.rotated = false }
                 return
@@ -454,10 +829,9 @@ fn Board.study(mut b: Board, tool: Tool) {
             if b.review.is_some() && b.source().position.outcome != .Playing {
                 b.leave_review()
             }
-            if b.review.is_none() && b.game.rematch() {
-                b.clear_marks()
-                b.clear_premove()
-                b.bot_tt = .None
+            if b.review.is_none() && b.game.position.outcome != .Playing {
+                b.reset_play_context()
+                let _ = b.game.rematch()
                 b.game_id = 0
                 b.rotated = false
                 b.dismiss()
@@ -465,15 +839,7 @@ fn Board.study(mut b: Board, tool: Tool) {
         }
         .Open { index } => {
             if index >= b.recent.len() { return }
-            b.generation += 1
-            b.frame_generation += 1
-            b.stop_review_pass()
-            b.clear_marks()
-            b.clear_premove()
-            b.search = .None
-            b.bot_tt = .None
-            b.review = .None
-            b.variation = .None
+            b.reset_play_context()
             b.game_id = b.recent[index].id
             b.game = b.recent[index].game.clone()
             b.revision = b.game.record()
@@ -529,6 +895,11 @@ fn Board.study(mut b: Board, tool: Tool) {
             }
         }
         .Analyze => {
+            if b.source().position.outcome != .Playing &&
+                (b.source().mode == .Computer || (b.review_pass is .Some(pass) && pass.is_finished())) {
+                b.study(if b.postgame_moment().is_some() { .RetryGameMoment } else { .Review })
+                return
+            }
             b.dismiss()
             let moments = b.story_moments()
             if !moments.is_empty() {
@@ -619,8 +990,625 @@ fn Board.study(mut b: Board, tool: Tool) {
             b.hint_nudged = false
         }
         .PlayHint | .PreviewLine | .PlayAnyway => {}
+        .Chess960 => {
+            b.chess960_seed = (b.chess960_seed * 137 + 29 + b.clock_sec) % 960
+            let sp_id = if b.chess960_seed == 518 { 519 } else { b.chess960_seed }
+            let .Some(pos) = Position.chess960(sp_id) else {
+                b.dismiss()
+                b.notice = "Could not start Chess960."
+                return
+            }
+            b.reset_play_context()
+            b.game.position = move pos
+            b.game_id = 0
+            b.rotated = false
+            b.dirty_document = true
+            b.dismiss()
+            b.notice = "Chess960 · Position #$sp_id"
+        }
+        .AccuracyStreak => b.start_accuracy_streak()
+        .Woodpecker => b.start_woodpecker()
+        .SimilarPuzzles => {
+            let motif = if b.retry_moment is .Some(rm) && !rm.title.is_empty() {
+                rm.title.clone()
+            } else if b.advice is .Some(a) && !a.title.is_empty() {
+                a.title.clone()
+            } else if b.current_drill() is .Some(d) && !d.motif.is_empty() {
+                d.motif.clone()
+            } else {
+                "Fork"
+            }
+            b.practice_similar_puzzles(motif)
+        }
+        .EndgameDojo => if b.shelf == .Dojo { b.dismiss() } else { b.show_shelf(.Dojo, 0) }
+        .StartEndgame { index } => {
+            let .Some(item) = endgame_dojo_item(index) else {
+                b.dismiss()
+                b.notice = "Endgame drill unavailable."
+                return
+            }
+            let .Some(pos) = Position.from_fen(item.fen) else {
+                b.dismiss()
+                b.notice = "Could not load endgame position."
+                return
+            }
+            b.practice_position(move pos)
+            b.endgame_lens_on = true
+            b.dojo_mirror_fen = endgame_drill_mirrored_fen(item.fen)
+            b.notice = "${item.title} · ${item.goal.label()}"
+        }
+        .MirrorEndgame => {
+            let mirror: Option<str> = if b.dojo_mirror_fen is .Some(f) { .Some(f.clone()) }
+                else { endgame_drill_mirrored_fen(b.game.position.fen()) }
+            let .Some(mfen) = mirror else {
+                b.dismiss()
+                b.notice = "Mirroring requires an endgame without castling rights."
+                return
+            }
+            let .Some(pos) = Position.from_fen(mfen) else {
+                b.dismiss()
+                b.notice = "Could not mirror position."
+                return
+            }
+            b.practice_position(move pos)
+            b.endgame_lens_on = true
+            b.notice = "Prove it twice · Mirrored files"
+        }
+        .ToggleEndgameLens => {
+            b.endgame_lens_on = !b.endgame_lens_on
+            b.dismiss()
+            b.notice = if b.endgame_lens_on { "Endgame geometry lens on." } else { "Endgame geometry lens off." }
+        }
+        .ResistanceMode => {
+            if b.resistance.is_some() {
+                b.resistance = .None
+                b.dismiss()
+                b.notice = "Resistance mode off."
+            } else {
+                let side = if b.game.mode == .Computer { b.game.human } else { b.game.position.layout.turn }
+                b.resistance_start_win = eval_win_pct_for(b.game.position.layout, side)
+                b.resistance = .Some(ResistanceState { start_fen: b.game.position.fen() })
+                b.endgame_lens_on = true
+                b.dismiss()
+                b.notice = "Resistance mode on · Hold the position."
+            }
+        }
+        .Stories => if b.shelf == .Stories { b.dismiss() } else { b.show_shelf(.Stories, 0) }
+        .StartStory { index } => {
+            let .Some(meta) = story_meta(index) else {
+                b.dismiss()
+                b.notice = "Story unavailable."
+                return
+            }
+            let .Some(study) = story_study(index) else {
+                b.dismiss()
+                b.notice = "Could not load master story."
+                return
+            }
+            let keys = story_key_plies(study)
+            b.enter_training()
+            b.active_story = .Some(move study)
+            b.active_story_idx = .Some(index)
+            b.story_key_list = move keys
+            b.story_cursor = 0
+            b.story_feedback = .None
+            b.load_story_moment()
+            b.notice = "${meta.title} (${meta.year}) · Find the master’s move."
+        }
+        .NextStoryMoment => {
+            if b.active_story.is_none() { return }
+            if b.story_cursor + 1 < b.story_key_list.len() {
+                b.story_cursor += 1
+                b.story_feedback = .None
+                b.load_story_moment()
+            } else {
+                b.leave_review()
+                b.notice = "Master story complete."
+            }
+        }
+        .ExportStudyPgn => {
+            let exported = b.export_study_pgn()
+            b.dismiss()
+            b.notice = if b.active_story.is_some() {
+                "Study PGN ready (${exported.len()} bytes)."
+            } else {
+                "Game PGN ready (${exported.len()} bytes)."
+            }
+        }
+        .Plans => if b.shelf == .Plans { b.dismiss() } else { b.show_shelf(.Plans, 0) }
+        .StartTabiya { index } => {
+            let .Some(plan) = opening_plan(index) else {
+                b.dismiss()
+                b.notice = "Opening plan unavailable."
+                return
+            }
+            let .Some(pos) = tabiya_position(index) else {
+                b.dismiss()
+                b.notice = "Could not load opening tabiya."
+                return
+            }
+            b.practice_position(move pos)
+            b.active_tabiya = .Some(index)
+            b.plan_arrows_on = true
+            b.notice = "${plan.family} · ${plan.structure}"
+        }
+        .TogglePlanArrows => {
+            b.plan_arrows_on = !b.plan_arrows_on
+            b.dismiss()
+            b.notice = if b.plan_arrows_on { "Opening plan arrows on." } else { "Opening plan arrows off." }
+        }
+        .ToggleDeviations => {
+            b.punish_deviations = !b.punish_deviations
+            b.dismiss()
+            b.notice = if b.punish_deviations { "Club deviations sparring on." } else { "Club deviations sparring off." }
+        }
+        .Counterfactual => {
+            let attempt = b.retry_attempt
+            b.dismiss()
+            if attempt is .Some(att) && b.game.position.layout.after(att).is_some() {
+                if !b.probe_counterfactual(att) {
+                    b.notice = "Could not evaluate that alternative."
+                }
+                return
+            }
+            if b.variation.is_some() && b.game.position.ply > 0 && b.game.position.last is .Some(last_m) {
+                let before = b.game.clone()
+                if before.seek(b.game.position.ply - 1) && before.position.counterfactual(last_m, 8000) is .Some(cf) {
+                    b.counterfactual = .Some(move cf)
+                    return
+                }
+            }
+            b.notice = "Try a move in review first."
+        }
+        .InspectPiece => {
+            let was_inspecting = b.inspect_mode
+            b.dismiss()
+            if was_inspecting { return }
+            b.inspect_mode = true
+            let sq_opt: Option<Square> = if b.game.selected() is .Some(s) {
+                Square.check(s)
+            } else if b.game.position.last is .Some(m) {
+                .Some(m.target)
+            } else { .None }
+            if sq_opt is .Some(sq) {
+                b.inspect_square(sq)
+            }
+        }
+        .InspectSquare { square } => b.inspect_square(square)
+        .Profile => if b.shelf == .Profile { b.dismiss() } else { b.show_shelf(.Profile, 0) }
+        .GutCheck { ply } => b.run_gut_check(ply)
+        .TagReflection { tag } => b.toggle_reflection_tag(tag)
+        .ReplayTriumph { index } => b.replay_triumph(index)
+        .DismissCooldown => {
+            b.cooldown_prompt = .None
+            b.cooldown_dismissed = true
+        }
+        .CycleVisibility => {
+            b.dismiss()
+            b.piece_visibility = b.piece_visibility.next()
+            b.peeking_pieces = false
+            b.notice = "Piece fade: ${b.piece_visibility.label()}"
+        }
+        .TogglePeek => {
+            b.dismiss()
+            b.peeking_pieces = !b.peeking_pieces
+        }
+        .Etudes => if b.shelf == .Etudes { b.dismiss() } else { b.show_shelf(.Etudes, 0) }
+        .BlindTactic => b.start_blind_tactic()
+        .CctRadar => b.start_cct_radar()
+        .KnightMaze => b.start_knight_maze()
+        .TouchCoords => b.start_touch_coords()
+        .DeGrootSnapshot => b.start_degroot_snapshot()
+        .CheckEtude => b.check_active_etude()
+        .Variations => if b.shelf == .Variations { b.dismiss() } else { b.show_shelf(.Variations, 0) }
+        .StartVariant { variant } => b.start_variant(variant)
+        .StartHandicap { preset } => b.start_handicap(preset)
+        .StartShortGame { kind } => b.start_short_game(kind)
+        .BoardSandbox => b.start_sandbox()
+        .ValidateSandbox => b.validate_sandbox()
+        .SandboxCycleBrush => {
+            let order: [Option<Piece>; 13] = [
+                .Some(Piece { side: .White, kind: .Queen }),
+                .Some(Piece { side: .White, kind: .Rook }),
+                .Some(Piece { side: .White, kind: .Bishop }),
+                .Some(Piece { side: .White, kind: .Knight }),
+                .Some(Piece { side: .White, kind: .Pawn }),
+                .Some(Piece { side: .White, kind: .King }),
+                .Some(Piece { side: .Black, kind: .Queen }),
+                .Some(Piece { side: .Black, kind: .Rook }),
+                .Some(Piece { side: .Black, kind: .Bishop }),
+                .Some(Piece { side: .Black, kind: .Knight }),
+                .Some(Piece { side: .Black, kind: .Pawn }),
+                .Some(Piece { side: .Black, kind: .King }),
+                .None
+            ]
+            let next_i: u64 = 0
+            for i in 0..order.len() {
+                if order[i] == b.sandbox_brush {
+                    next_i = (i + 1) % order.len()
+                    break
+                }
+            }
+            b.sandbox_brush = order[next_i]
+        }
+        .SandboxToggleTurn => {
+            b.game.position.layout.turn = b.game.position.layout.turn.other()
+            b.sandbox_validation = .Some(validate_board_setup(b.game.position.layout))
+        }
+        .ToggleHighContrast => {
+            b.dismiss()
+            b.display.high_contrast = !b.display.high_contrast
+            b.notice = if b.display.high_contrast { "High contrast (Okabe-Ito) on." } else { "High contrast off." }
+        }
+        .CycleNotation => {
+            b.dismiss()
+            b.display.notation = match b.display.notation {
+                .San => .Fan
+                .Fan => .Plain
+                .Plain => .San
+            }
+            b.notice = "Notation: ${b.display.notation.short_label()}"
+        }
         // Platform actions are performed by the window callback.
         .ImportPgn | .ExportPgn | .CopyFen | .PasteFen | .Window => b.dismiss()
+    }
+}
+
+fn Board.probe_counterfactual(mut b: Board, attempt: Move) -> bool {
+    let .Some(cf) = b.game.position.counterfactual(attempt, 8000) else { return false }
+    b.stop_preview()
+    b.counterfactual = .Some(move cf)
+    true
+}
+
+fn Board.inspect_square(mut b: Board, sq: Square) {
+    if (b.visible_squares() & (1u64 << sq)) == 0 {
+        b.inspected_piece = .None
+        b.inspected_summary = "${square_name(sq)} is hidden by fog."
+        return
+    }
+    let layout = b.game.position.layout
+    b.inspected_piece = layout.inspect_piece(sq)
+    if b.piece_visibility != .Full || b.inspected_piece.is_none() {
+        b.inspected_summary = relational_square_summary(layout, sq)
+    } else {
+        b.inspected_summary = ""
+    }
+}
+
+priv fn Board.run_gut_check(mut b: Board, ply: u64) {
+    let .Some(arc) = b.story_arc.clone() else {
+        b.notice = "Finish a review pass first to run a gut check."
+        return
+    }
+    let res = evaluate_gut_check(b.source().position, ply, arc)
+    b.dismiss()
+    b.gut_check = .Some(move res)
+}
+
+priv fn Board.toggle_reflection_tag(mut b: Board, tag: ReflectionTag) {
+    let next: Vec<ReflectionTag> = []
+    let removed = false
+    for existing in b.current_tags {
+        if existing == tag { removed = true }
+        else { next.push(existing) }
+    }
+    if !removed { next.push(tag) }
+    b.current_tags = move next
+    if b.profile_recorded && !b.profile_games.is_empty() {
+        let last = b.profile_games.len() - 1
+        b.profile_games[last].tags = b.current_tags.clone()
+        b.profile_dirty = true
+    }
+}
+
+priv fn Board.replay_triumph(mut b: Board, index: u64) {
+    if index >= b.triumphs.len() { return }
+    let t = b.triumphs[index].clone()
+    let .Some(pos) = Position.from_fen(t.fen) else {
+        b.dismiss()
+        b.notice = "Could not load triumph position."
+        return
+    }
+    b.dismiss()
+    if b.review.is_none() {
+        b.save_review_overlays()
+        b.review = .Some(b.game.clone())
+    }
+    b.clear_etude_state()
+    b.drill_session = .None
+    b.active_story = .None
+    b.variation = .None
+    let turn = pos.layout.turn
+    b.game = Game { position: move pos }
+    b.rotated = turn == .Black
+    b.notice = "${t.title} · ${t.san}"
+}
+
+// Practice uses the existing review snapshot so autosave stays on the live game.
+priv fn Board.practice_position(mut b: Board, move pos: Position) {
+    b.enter_training()
+    let turn = pos.layout.turn
+    b.game = Game {
+        position: move pos,
+        mode: .Computer,
+        level: b.game.level,
+        style: b.game.style,
+        human: turn,
+        adaptive: b.display.adaptive,
+    }
+    b.variation = .Some(b.game.clone())
+    b.rotated = false
+}
+
+fn Board.enter_training(mut b: Board) {
+    b.dismiss()
+    b.notice = ""
+    if b.review.is_none() {
+        b.save_review_overlays()
+        b.review = .Some(b.game.clone())
+    }
+    if b.active_story_idx.is_none() && b.active_story.is_some() {
+        b.review_overlays.annotations = b.active_story.take()
+    }
+    b.review_overlays.training = true
+    b.drill_session = .None
+    b.woodpecker = .None
+    b.streak_active = false
+    b.ephemeral_drills = []
+    b.active_story = .None
+    b.story_key_list = []
+    b.story_cursor = 0
+    b.active_story_idx = .None
+    b.story_feedback = .None
+    b.search = .None
+    b.think_ready = false
+    b.bot_tt = .None
+    b.generation += 1
+    b.frame_generation += 1
+    b.clear_marks()
+    b.clear_premove()
+    b.clear_practice_overlays()
+    b.plan_arrows_on = false
+    b.variation = .None
+    b.clear_etude_state()
+}
+
+priv fn Board.start_blind_tactic(mut b: Board) {
+    let pos = b.game.position.clone()
+    let sol: Option<Move> = .None
+    if pos.ply >= 2 && pos.outcome == .Playing {
+        if pos.hint() is .Some(adv) { sol = .Some(adv.suggestion) }
+    }
+    if sol.is_none() {
+        let .Some(sample) = Position.from_pgn("1. e4 e5 2. Nf3 Nc6 3. Bc4 *") else { return }
+        pos = move sample
+        sol = Move.from_indices(6, 21, .None)
+    }
+    let .Some(solution) = sol else { return }
+    let .Some(bt) = blind_tactic_from_position(pos, 2, solution) else {
+        b.notice = "Could not build blind tactic from this position."
+        return
+    }
+    b.enter_training()
+    b.etude_mode = .BlindTactic
+    let turn = bt.stale_layout.turn
+    b.game = Game { position: Position.start(bt.stale_layout) }
+    b.rotated = turn == .Black
+    b.blind_tactic = .Some(move bt)
+    b.blind_feedback = ""
+}
+
+priv fn Board.start_cct_radar(mut b: Board) {
+    let layout = if b.game.position.ply > 0 && b.game.position.outcome == .Playing {
+        b.game.position.layout.clone()
+    } else if Position.from_fen("r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4") is .Some(p) {
+        p.layout
+    } else {
+        b.game.position.layout.clone()
+    }
+    b.enter_training()
+    b.etude_mode = .CctRadar
+    let turn = layout.turn
+    b.game = Game { position: Position.start(layout) }
+    b.rotated = turn == .Black
+    b.cct_active_radar = .Some(cct_radar(layout))
+    b.cct_taps = []
+    b.cct_score = .None
+}
+
+priv fn Board.start_knight_maze(mut b: Board) {
+    let seed = b.clock_sec + b.knight_steps + 7
+    let maze = generate_knight_maze(seed)
+    b.enter_training()
+    b.etude_mode = .KnightMaze
+    let layout = Layout {}
+    layout.cells[maze.start] = .Some(Piece { side: .White, kind: .Knight })
+    b.game = Game { position: Position.start(layout) }
+    b.rotated = false
+    b.knight_maze = .Some(maze)
+    b.knight_cursor = .Some(maze.start)
+    b.knight_steps = 0
+    b.knight_done = false
+}
+
+priv fn Board.start_touch_coords(mut b: Board) {
+    b.enter_training()
+    b.etude_mode = .TouchCoords
+    b.coord_seed = b.clock_sec + 13
+    b.coord_step = 0
+    b.coord_hits = 0
+    b.coord_prompt = .Some(next_coordinate_prompt(b.coord_seed, 0))
+    b.coord_hide_labels = coordinates_ready_to_hide_labels(0)
+}
+
+priv fn Board.start_degroot_snapshot(mut b: Board) {
+    let expected = if b.game.position.ply >= 2 {
+        b.game.position.layout.clone()
+    } else if Position.from_pgn("1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 *") is .Some(p) {
+        p.layout
+    } else {
+        Layout.opening()
+    }
+    b.enter_training()
+    b.etude_mode = .DeGrootSnapshot
+    b.degroot_expected = .Some(expected.clone())
+    b.degroot_revealed = false
+    b.degroot_score = .None
+    b.game = Game { position: Position.start(expected) }
+    b.rotated = false
+}
+
+priv fn Board.check_active_etude(mut b: Board) {
+    match b.etude_mode {
+        .CctRadar => {
+            if b.cct_active_radar is .Some(radar) {
+                b.cct_score = .Some(cct_score_taps(radar, b.cct_taps))
+            }
+        }
+        .DeGrootSnapshot => {
+            if !b.degroot_revealed {
+                b.degroot_revealed = true
+                b.degroot_score = .None
+                b.game = Game { position: Position.start(Layout {}) }
+            } else if b.degroot_expected is .Some(expected) {
+                b.degroot_score = .Some(score_de_groot_snapshot(expected, b.game.position.layout))
+            }
+        }
+        .BlindTactic | .KnightMaze | .TouchCoords | .None => {}
+    }
+}
+
+priv fn Board.reset_play_context(mut b: Board) {
+    b.search = .None
+    b.bot_tt = .None
+    b.generation += 1
+    b.frame_generation += 1
+    b.stop_review_pass()
+    b.clear_marks()
+    b.clear_premove()
+    b.review = .None
+    b.review_overlays = ReviewOverlays {}
+    b.variation = .None
+    b.drill_session = .None
+    b.woodpecker = .None
+    b.streak_active = false
+    b.ephemeral_drills = []
+    b.active_story = .None
+    b.story_key_list = []
+    b.story_cursor = 0
+    b.active_story_idx = .None
+    b.story_feedback = .None
+    b.active_tabiya = .None
+    b.resistance = .None
+    b.dojo_mirror_fen = .None
+    b.endgame_lens_on = false
+    b.plan_arrows_on = false
+    b.story_arc = .None
+    b.gut_check = .None
+    b.cooldown_prompt = .None
+    b.cooldown_dismissed = false
+    b.current_tags = []
+    b.profile_recorded = false
+    b.clear_etude_state()
+    b.variant_game = .None
+    b.handicap_config = HandicapConfig {}
+}
+
+priv fn Board.start_variant(mut b: Board, variant: ChessVariant) {
+    if variant == .Chess960 {
+        b.chess960_seed = (b.chess960_seed * 137 + 29 + b.clock_sec) % 960
+    }
+    let sp_id = if b.chess960_seed == 518 { 519 } else { b.chess960_seed }
+    let vg = VariantGame.start(variant, sp_id)
+    b.reset_play_context()
+    let use_computer = variant == .Standard || variant == .Chess960
+    b.game = Game {
+        position: vg.position.clone(),
+        mode: if use_computer { .Computer } else { .Local },
+        level: b.game.level,
+        style: b.game.style,
+        human: .White,
+        adaptive: b.display.adaptive,
+    }
+    b.variant_game = .Some(move vg)
+    b.rotated = false
+    b.game_id = 0
+    b.dirty_document = true
+    b.dismiss()
+    b.notice = if use_computer { "${variant.label()} started." } else { "" }
+}
+
+priv fn Board.start_handicap(mut b: Board, preset: HandicapPreset) {
+    let pos = handicap_position(preset, .Black)
+    b.reset_play_context()
+    b.handicap_config = HandicapConfig {
+        preset,
+        receiver: .White,
+        undo_white: if preset == .None { 0 } else { 3 },
+        undo_black: 0,
+        guard_white: preset != .None,
+        guard_black: false,
+    }
+    b.game = Game {
+        position: move pos,
+        mode: .Computer,
+        level: b.game.level,
+        style: b.game.style,
+        human: .White,
+        adaptive: b.display.adaptive,
+    }
+    b.rotated = false
+    b.game_id = 0
+    b.dirty_document = true
+    b.dismiss()
+    b.notice = "Handicap: ${preset.label()}"
+}
+
+priv fn Board.start_short_game(mut b: Board, kind: ShortGame) {
+    let pos = short_game_position(kind)
+    b.reset_play_context()
+    b.game = Game {
+        position: move pos,
+        mode: .Computer,
+        level: b.game.level,
+        style: b.game.style,
+        human: .White,
+        adaptive: b.display.adaptive,
+    }
+    b.rotated = false
+    b.game_id = 0
+    b.dirty_document = true
+    b.dismiss()
+    b.notice = "Short game: ${kind.label()}"
+}
+
+priv fn Board.start_sandbox(mut b: Board) {
+    b.enter_training()
+    b.game.mode = .Local
+    b.sandbox_active = true
+    b.sandbox_validation = .Some(validate_board_setup(b.game.position.layout))
+}
+
+priv fn Board.validate_sandbox(mut b: Board) {
+    let res = validate_board_setup(b.game.position.layout)
+    if res.valid && res.position is .Some(pos) {
+        let turn = pos.layout.turn
+        b.reset_play_context()
+        b.game = Game {
+            position: pos.clone(),
+            mode: .Computer,
+            level: b.game.level,
+            style: b.game.style,
+            human: turn,
+            adaptive: b.display.adaptive,
+        }
+        b.rotated = false
+        b.game_id = 0
+        b.dirty_document = true
+        b.notice = res.message
+    } else {
+        b.sandbox_validation = .Some(move res)
     }
 }
 
@@ -643,8 +1631,61 @@ fn Board.present_advice(mut b: Board, move a: Advice, analyzing: bool) {
     }
 }
 
+priv fn Board.load_story_moment(mut b: Board) {
+    let .Some(study) = b.active_story else { return }
+    let node_id: Option<u64> = if b.story_cursor < b.story_key_list.len() {
+        let key_ply = b.story_key_list[b.story_cursor]
+        if key_ply == 0 { .None }
+        else if key_ply - 1 < study.main_line.len() { .Some(study.main_line[key_ply - 1]) }
+        else { .None }
+    } else if !study.main_line.is_empty() {
+        .Some(study.main_line[study.main_line.len() - 1])
+    } else { .None }
+    let .Some(pos) = study.position_at(node_id) else { return }
+    let focus_side: Side = if b.active_story_idx is .Some(idx) && story_meta(idx) is .Some(meta) {
+        meta.focus_side
+    } else { pos.layout.turn }
+    b.stop_preview()
+    b.clear_marks()
+    b.clear_premove()
+    b.search = .None
+    b.bot_tt = .None
+    b.generation += 1
+    b.frame_generation += 1
+    b.variation = .None
+    b.game = Game { position: move pos }
+    b.rotated = focus_side == .Black
+}
+
+fn Board.export_study_pgn(b: Board) -> str {
+    if b.active_story is .Some(study) {
+        return study.export_pgn()
+    }
+    b.game.position.pgn()
+}
+
 fn Board.load_document(mut b: Board, text: str, fen: bool) -> bool {
-    let parsed = if fen { Position.from_fen(std.text.trim_view(text)) } else { Position.from_pgn(text) }
+    let loaded_study: Option<PgnStudy> = .None
+    let parsed: Option<Position> = if fen {
+        Position.from_fen(std.text.trim_view(text))
+    } else {
+        let collection = parse_pgn_collection(text, 8)
+        let direct = Position.from_pgn(text)
+        if !collection.is_empty() {
+            let study = collection[0].clone()
+            let has_ann = !study.root_annotation.is_empty() || !story_key_plies(study).is_empty()
+            if has_ann { loaded_study = .Some(study.clone()) }
+            if direct.is_some() {
+                direct
+            } else {
+                let last_node: Option<u64> = if study.main_line.is_empty() { .None }
+                    else { .Some(study.main_line[study.main_line.len() - 1]) }
+                study.position_at(last_node)
+            }
+        } else {
+            direct
+        }
+    }
     let .Some(position) = move parsed else { return false }
     b.search = .None
     b.bot_tt = .None
@@ -655,7 +1696,30 @@ fn Board.load_document(mut b: Board, text: str, fen: bool) -> bool {
     b.clear_premove()
     b.editor = .None
     b.review = .None
+    b.review_overlays = ReviewOverlays {}
     b.variation = .None
+    b.drill_session = .None
+    b.woodpecker = .None
+    b.streak_active = false
+    b.ephemeral_drills = []
+    b.active_tabiya = .None
+    b.resistance = .None
+    b.dojo_mirror_fen = .None
+    b.endgame_lens_on = false
+    b.plan_arrows_on = false
+    b.active_story = move loaded_study
+    b.story_key_list = []
+    b.story_cursor = 0
+    b.active_story_idx = .None
+    b.story_feedback = .None
+    b.variant_game = .None
+    b.story_arc = .None
+    b.gut_check = .None
+    b.cooldown_prompt = .None
+    b.cooldown_dismissed = false
+    b.current_tags = []
+    b.profile_recorded = false
+    b.clear_etude_state()
     b.rotated = false
     b.pending_resume = .None
     b.game = Game { position: move position }

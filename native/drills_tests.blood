@@ -1,9 +1,18 @@
 namespace rook
 
+// Fixture setup for native integration tests uses the same write boundary.
+fn SaveSlot.store_drills(slot: SaveSlot, deck: Vec<Drill>) -> bool needs { std.sys.Fs } {
+    let board = bot_board(true)
+    board.load_drills(slot)
+    board.drills = deck.clone()
+    board.persist_drills(slot)
+    !board.drills_dirty
+}
+
 test "drill notebook persists atomically and tolerates corrupt lines" {
     provide { std.sys.MemFs } {
         let slot = SaveSlot.in_directory("/rook")
-        let (empty, warn_empty) = slot.read_drills()
+        let (empty, warn_empty, _) = slot.read_drills()
         assert empty.is_empty() && !warn_empty
 
         let .Some(pos) = Position.from_fen("6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1") else { assert false; return }
@@ -24,7 +33,7 @@ test "drill notebook persists atomically and tolerates corrupt lines" {
         deck.push(move drill)
         assert slot.store_drills(deck)
 
-        let (loaded, warn_clean) = slot.read_drills()
+        let (loaded, warn_clean, _) = slot.read_drills()
         assert !warn_clean && loaded.len() == 1
         assert loaded[0].id == pos.layout.zobrist()
         assert loaded[0].motif == "Back-rank mate"
@@ -33,7 +42,7 @@ test "drill notebook persists atomically and tolerates corrupt lines" {
         let path = std.path.join_in(std.path.host_flavor(), slot.directory, "drills.save")
         let raw = "${encode_drills(loaded)}garbage|line\n"
         std.sys.Fs.write_atomic(path, std.bytes.of_str(raw)) catch { std.sys.IoError { .. } => { assert false; return } }
-        let (recovered, warn_corrupt) = slot.read_drills()
+        let (recovered, warn_corrupt, _) = slot.read_drills()
         assert warn_corrupt && recovered.len() == 1
         assert recovered[0].id == pos.layout.zobrist()
     }
@@ -145,7 +154,7 @@ test "native drill session practices mistakes, updates schedule, and restores li
     assert board.rotated
     assert board.retry_hidden
 
-    // Solve Black's Qh4# cleanly on first try -> advances Leitner box to 1 (+1 day).
+    // Solve Black's Qh4# cleanly on first try; the label follows the FSRS due time.
     let b_grid = Grid.fit(576.0, 576.0, 1.0)
     b_grid.flipped = board.flipped()
     board.update(.Input { action: .Down, point: b_grid.center(3), grid: b_grid }, mut cmds, 0)
@@ -154,9 +163,13 @@ test "native drill session practices mistakes, updates schedule, and restores li
     board.update(.Input { action: .Up, point: b_grid.center(39), grid: b_grid }, mut cmds, 0)
     assert board.retry_feedback is .Some(rf) && rf.accepted
     assert board.drills_dirty
-    let found_b_box: u64 = 99
-    for d in board.drills { if d.id == b_id { found_b_box = d.box } }
-    assert found_b_box == 1
+    let saved: Option<Drill> = for d in board.drills {
+        if d.id == b_id { break .Some(d.clone()) }
+    } else { .None }
+    let .Some(reviewed) = saved else { assert false; return }
+    assert reviewed.box == 1
+    assert reviewed.status_label(board.clock_sec) == "In 2d"
+    assert board.drill_session is .Some(ds) && ds.last_interval == "In 2d"
 
     // Return restores the original live game completely untouched.
     board.update(.Tool { tool: .Return }, mut cmds, 0)
@@ -199,4 +212,70 @@ test "finished computer game review harvests human blunders automatically into n
     assert !board.harvested_notice.is_empty()
     assert board.drills[0].side() == .White
     assert board.drills[0].played_san() == "g4"
+}
+
+test "woodpecker cycle, accuracy streak, and similar motif puzzles practice cleanly" {
+    let board = bot_board(true)
+    let none = ui.ImageId.none()
+    board.images.pieces = Vec.filled(36, (none, none))
+    board.clock_sec = 50_000
+    let cmds = ui.Cmds.new<Msg>()
+
+    // Seed one drill for Woodpecker cycle.
+    let .Some(pos) = Position.from_fen("6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1") else { assert false; return }
+    let adv = Advice {
+        ply: 0, title: "Back-rank mate", detail: "Rd8# delivers mate.",
+        suggestion: Move { origin: Square(59), target: Square(3) }, kind: .MissedChance,
+        nudge: "Deliver mate on the back rank.", line: [Move { origin: Square(59), target: Square(3) }],
+    }
+    let .Some(drill) = drill_from_moment(pos, Move { origin: Square(53), target: Square(45) }, adv, 49_000) else {
+        assert false
+        return
+    }
+    assert upsert_drill(mut board.drills, move drill, 49_000)
+
+    board.update(.Tool { tool: .Woodpecker }, mut cmds, 0)
+    assert board.woodpecker.is_some() && board.drill_session.is_some()
+    board.clock_sec = 50_004
+    let grid = Grid.fit(576.0, 576.0, 1.0)
+    for sq in [59u64, 3] {
+        board.update(.Input { action: .Down, point: grid.center(sq), grid }, mut cmds, 0)
+        board.update(.Input { action: .Up, point: grid.center(sq), grid }, mut cmds, 0)
+    }
+    assert board.retry_feedback is .Some(rf) && rf.accepted
+    if board.woodpecker is .Some(wp) {
+        assert wp.cycle == 2 && wp.target_sec() >= 1
+    } else { assert false }
+    board.update(.Tool { tool: .Return }, mut cmds, 0)
+    assert board.woodpecker.is_none()
+
+    // Accuracy streak solves offline puzzle without mutating personal notebook.
+    let saved_count = board.drills.len()
+    board.update(.Tool { tool: .AccuracyStreak }, mut cmds, 0)
+    assert board.streak_active && board.drill_session.is_some() && board.ephemeral_drills.len() == 1
+    // Move-Before-Blunder: offline puzzle's setup move is replayed onto the board as last move.
+    assert board.game.position.last.is_some()
+    let .Some(rm) = board.retry_moment.clone() else { assert false; return }
+    assert rm.ply == board.game.position.ply
+    let s_grid = Grid.fit(576.0, 576.0, 1.0)
+    s_grid.flipped = board.flipped()
+    for sq in [rm.suggestion.origin, rm.suggestion.target] {
+        board.update(.Input { action: .Down, point: s_grid.center(sq), grid: s_grid }, mut cmds, 0)
+        board.update(.Input { action: .Up, point: s_grid.center(sq), grid: s_grid }, mut cmds, 0)
+    }
+    if board.game.panel is .Promotion { .. } {
+        board.update(.Choose { command: .Promote { kind: rm.suggestion.promotion ?? .Queen } }, mut cmds, 0)
+    }
+    assert board.streak_solved == 1
+    assert board.drills.len() == saved_count
+    board.update(.Tool { tool: .NextDrill }, mut cmds, 0)
+    assert board.streak_active && board.drill_session.is_some()
+    board.update(.Tool { tool: .Return }, mut cmds, 0)
+    assert !board.streak_active && board.ephemeral_drills.is_empty()
+
+    // Similar motif puzzles load a 3-puzzle ephemeral session.
+    board.practice_similar_puzzles("Fork")
+    assert board.drill_session is .Some(ds) && ds.queue.len() == 3
+    board.update(.Tool { tool: .Return }, mut cmds, 0)
+    assert board.drills.len() == saved_count
 }

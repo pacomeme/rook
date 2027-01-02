@@ -1,0 +1,657 @@
+namespace rook
+
+// 24 curated Pawn-Structure & Opening Plan Blueprints + calm Opening Principles Checkup.
+
+@derive(Copy, Eq)
+enum PlanArrowKind { PawnBreak, Maneuver, Target }
+
+@derive(Copy, Eq)
+struct PlanArrow {
+    origin: Square
+    target: Square
+    kind: PlanArrowKind
+}
+
+struct OpeningPlan {
+    id: u64
+    eco_prefix: str
+    family: str
+    structure: str
+    tabiya_fen: str
+    tabiya_moves: Vec<Move>
+    arrows: Vec<PlanArrow>
+    plan_summary: str
+    tactical_motif: str
+    club_deviations: Vec<Move>
+}
+
+priv fn mk_moves(pairs: [(u64, u64)]) -> Vec<Move> {
+    let out = Vec.with_capacity<Move>(pairs.len())
+    for pair in pairs {
+        if Move.from_indices(pair.0, pair.1, .None) is .Some(m) {
+            out.push(m)
+        }
+    }
+    out
+}
+
+priv fn mk_arrows(specs: [(u64, u64, PlanArrowKind)]) -> Vec<PlanArrow> {
+    let out = Vec.with_capacity<PlanArrow>(specs.len())
+    for spec in specs {
+        if Square.check(spec.0) is .Some(a) && Square.check(spec.1) is .Some(b) {
+            out.push(PlanArrow { origin: a, target: b, kind: spec.2 })
+        }
+    }
+    out
+}
+
+fn opening_plan_count() -> u64 {
+    24
+}
+
+fn opening_plan(index: u64) -> Option<OpeningPlan> {
+    match index {
+        0 => .Some(OpeningPlan {
+            id: 1,
+            eco_prefix: "C50",
+            family: "Italian Game",
+            structure: "Symmetric e4/e5 with c3-d4 tension",
+            tabiya_fen: "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/2P2N2/PP1P1PPP/RNBQK2R w KQkq - 1 5",
+            tabiya_moves: mk_moves([(52, 36), (12, 28), (62, 45), (1, 18), (61, 34), (5, 26), (50, 42), (6, 21)]),
+            arrows: mk_arrows([(51, 35, .PawnBreak), (57, 51, .Maneuver), (34, 13, .Target)]),
+            plan_summary: "White builds a broad center with d3 or d4 and reroutes Nb1-d2-f1-g3 while eyeing f7; Black counterattacks e4 and prepares d6-d5 or a6-Ba7.",
+            tactical_motif: "Pressure on f7 and central fork motifs after d4 exd4 cxd4 Bb4+.",
+            club_deviations: mk_moves([(51, 35), (45, 30), (49, 33)])
+        })
+        1 => .Some(OpeningPlan {
+            id: 2,
+            eco_prefix: "C92",
+            family: "Ruy Lopez Closed",
+            structure: "Spanish closed center (e4/e5, c3-d4)",
+            tabiya_fen: "r1bqk2r/2p1bppp/p1np1n2/1p2p3/4P3/1B3N2/PPPP1PPP/RNBQR1K1 w kq - 0 8",
+            tabiya_moves: mk_moves([(52, 36), (12, 28), (62, 45), (1, 18), (61, 25), (8, 16), (25, 32), (6, 21), (60, 62), (5, 12), (61, 60), (9, 25), (32, 41), (11, 19)]),
+            arrows: mk_arrows([(50, 42, .PawnBreak), (57, 51, .Maneuver), (51, 35, .PawnBreak)]),
+            plan_summary: "White plays c3, h3, d4 and transfers the queenside knight via d2-f1-g3 to build a kingside attack; Black fortifies e5 and seeks queenside play with Na5 and c5.",
+            tactical_motif: "Spanish bishop diagonal a2-g8 and e-file tactics once the center opens.",
+            club_deviations: mk_moves([(57, 42), (51, 35), (55, 47)])
+        })
+        2 => .Some(OpeningPlan {
+            id: 3,
+            eco_prefix: "B90",
+            family: "Sicilian Najdorf",
+            structure: "Asymmetric Scheveningen/Najdorf (e4 vs d6/e5)",
+            tabiya_fen: "rnbqkb1r/1p2pppp/p2p1n2/8/3NP3/2N5/PPP2PPP/R1BQKB1R w KQkq - 0 6",
+            tabiya_moves: mk_moves([(52, 36), (10, 26), (62, 45), (11, 19), (51, 35), (26, 35), (45, 35), (6, 21), (57, 42), (8, 16)]),
+            arrows: mk_arrows([(12, 28, .PawnBreak), (9, 25, .PawnBreak), (42, 27, .Target)]),
+            plan_summary: "White fights for the d5 outpost and kingside initiative (Be3, f3, g4 or Bg5); Black uses a6 to prepare e5 and b5 with c-file counterplay.",
+            tactical_motif: "Control of d5 vs. Black's b5-b4 and Rxc3 exchange sacrifices.",
+            club_deviations: mk_moves([(61, 34), (58, 30), (53, 37)])
+        })
+        3 => .Some(OpeningPlan {
+            id: 4,
+            eco_prefix: "B70",
+            family: "Sicilian Dragon",
+            structure: "Opposite-side castling race with g6 fianchetto",
+            tabiya_fen: "rnbqkb1r/pp2pp1p/3p1np1/8/3NP3/2N5/PPP2PPP/R1BQKB1R w KQkq - 0 6",
+            tabiya_moves: mk_moves([(52, 36), (10, 26), (62, 45), (11, 19), (51, 35), (26, 35), (45, 35), (6, 21), (57, 42), (14, 22)]),
+            arrows: mk_arrows([(55, 39, .PawnBreak), (58, 44, .Maneuver), (14, 49, .Target)]),
+            plan_summary: "White aims to castle queenside, trade dark-squared bishops with Bh6, and storm h4-h5; Black powers up the g7 bishop and c-file with Rxc3.",
+            tactical_motif: "h-file mating nets vs. Rxc3 and Qa5/Nc4 counterstrikes.",
+            club_deviations: mk_moves([(61, 34), (58, 44), (53, 37)])
+        })
+        4 => .Some(OpeningPlan {
+            id: 5,
+            eco_prefix: "B36",
+            family: "Sicilian Maroczy Bind",
+            structure: "Maroczy Bind (White c4+e4 clamping d5)",
+            tabiya_fen: "r1bqk1nr/pp1pppbp/2n3p1/8/2PNP3/8/PP3PPP/RNBQKB1R w KQkq - 1 6",
+            tabiya_moves: mk_moves([(52, 36), (10, 26), (62, 45), (1, 18), (51, 35), (26, 35), (45, 35), (14, 22), (50, 34), (5, 14)]),
+            arrows: mk_arrows([(9, 25, .PawnBreak), (13, 29, .PawnBreak), (34, 27, .Target)]),
+            plan_summary: "White keeps a space bind on d5 with Nc3, Be3, Be2 and slowly squeezes; Black seeks freeing breaks with b5 or f5 and piece trades to ease cramp.",
+            tactical_motif: "Long-diagonal pressure on d4 and tactical jumps into d5.",
+            club_deviations: mk_moves([(58, 44), (35, 18), (57, 42)])
+        })
+        5 => .Some(OpeningPlan {
+            id: 6,
+            eco_prefix: "B12",
+            family: "Caro-Kann Advance",
+            structure: "Fixed e5/d4 chain vs. Black light-squared bishop",
+            tabiya_fen: "rn1qkbnr/pp2pppp/2p5/3pPb2/3P4/8/PPP2PPP/RNBQKBNR w KQkq - 1 4",
+            tabiya_moves: mk_moves([(52, 36), (10, 18), (51, 35), (11, 27), (36, 28), (2, 29)]),
+            arrows: mk_arrows([(18, 26, .PawnBreak), (13, 21, .PawnBreak), (28, 19, .Target)]),
+            plan_summary: "White guards the e5 wedge and targets Black's extended f5 bishop with h4 or Nf3-Be2; Black locks in e6 and undermines d4 with c5.",
+            tactical_motif: "Trapping or harassing the f5 bishop and central breaks on d4/e5.",
+            club_deviations: mk_moves([(50, 34), (55, 39), (57, 42)])
+        })
+        6 => .Some(OpeningPlan {
+            id: 7,
+            eco_prefix: "B18",
+            family: "Caro-Kann Classical",
+            structure: "Caro-Kann d4/c6 solid structure",
+            tabiya_fen: "rn1qkbnr/pp2pppp/2p5/5b2/3PN3/8/PPP2PPP/R1BQKBNR w KQkq - 1 5",
+            tabiya_moves: mk_moves([(52, 36), (10, 18), (51, 35), (11, 27), (57, 42), (27, 36), (42, 36), (2, 29)]),
+            arrows: mk_arrows([(36, 46, .Maneuver), (55, 39, .PawnBreak), (29, 22, .Maneuver)]),
+            plan_summary: "White gains space with Ng3-Bg6, h4-h5, Nf3, and often castles queenside for a kingside probe; Black trades pieces cleanly and aims for a rock-solid endgame.",
+            tactical_motif: "h4-h5 bishop harassment and d4-d5 central breakthroughs.",
+            club_deviations: mk_moves([(36, 46), (61, 43), (62, 45)])
+        })
+        7 => .Some(OpeningPlan {
+            id: 8,
+            eco_prefix: "C02",
+            family: "French Advance",
+            structure: "Locked d4/e5 vs. d5/e6 pawn chain",
+            tabiya_fen: "r1b1kbnr/pp3ppp/1qn1p3/2ppP3/3P4/2P2N2/PP3PPP/RNBQKB1R w KQkq - 3 6",
+            tabiya_moves: mk_moves([(52, 36), (12, 20), (51, 35), (11, 27), (36, 28), (10, 26), (50, 42), (1, 18), (62, 45), (3, 17)]),
+            arrows: mk_arrows([(26, 35, .Target), (13, 21, .PawnBreak), (61, 43, .Maneuver)]),
+            plan_summary: "White defends the d4 base (Be2/Bd3, a3) and leverages kingside space; Black piles pressure onto d4 with c5, Nc6, Qb6 and later challenges e5 with f6.",
+            tactical_motif: "d4/b2 double attacks by Qb6 and Greek Gift sacrifices on h7.",
+            club_deviations: mk_moves([(61, 43), (35, 26), (48, 40)])
+        })
+        8 => .Some(OpeningPlan {
+            id: 9,
+            eco_prefix: "C15",
+            family: "French Winawer",
+            structure: "Imbalanced Winawer chain with dark-square trade",
+            tabiya_fen: "rnbqk1nr/pp3ppp/4p3/2ppP3/1b1P4/2N5/PPP2PPP/R1BQKBNR w KQkq c6 0 5",
+            tabiya_moves: mk_moves([(52, 36), (12, 20), (51, 35), (11, 27), (57, 42), (5, 33), (36, 28), (10, 26)]),
+            arrows: mk_arrows([(48, 40, .PawnBreak), (59, 38, .Target), (26, 35, .Target)]),
+            plan_summary: "White trades off Black's dark-squared bishop via a3 Bxc3+ bxc3 and attacks the weakened g7/h7 dark squares with Qg4; Black targets the doubled c-pawns and d4.",
+            tactical_motif: "Qg4 hitting g7 while Black counterstrikes c3 and d4.",
+            club_deviations: mk_moves([(35, 26), (48, 40), (59, 38)])
+        })
+        9 => .Some(OpeningPlan {
+            id: 10,
+            eco_prefix: "D30",
+            family: "Queen's Gambit Declined",
+            structure: "Orthodox d4/d5 central tension",
+            tabiya_fen: "rnbqk2r/ppp1bppp/4pn2/3p2B1/2PP4/2N5/PP2PPPP/R2QKBNR w KQkq - 4 5",
+            tabiya_moves: mk_moves([(51, 35), (11, 27), (50, 34), (12, 20), (57, 42), (6, 21), (58, 30), (5, 12)]),
+            arrows: mk_arrows([(10, 26, .PawnBreak), (20, 28, .PawnBreak), (34, 27, .PawnBreak)]),
+            plan_summary: "White develops e3, Nf3, Rc1 and maintains central pressure; Black castles, eases the cramped c8 bishop, and breaks free with c5 or e5.",
+            tactical_motif: "Pin on f6 and central opening along the c- and d-files.",
+            club_deviations: mk_moves([(34, 27), (52, 44), (30, 21)])
+        })
+        10 => .Some(OpeningPlan {
+            id: 11,
+            eco_prefix: "D35",
+            family: "QGD Exchange (Carlsbad)",
+            structure: "Carlsbad structure (White minority attack vs. Black kingside)",
+            tabiya_fen: "rnbqkb1r/pp3ppp/2p2n2/3p2B1/3P4/2N5/PP2PPPP/R2QKBNR w KQkq - 0 6",
+            tabiya_moves: mk_moves([(51, 35), (11, 27), (50, 34), (12, 20), (57, 42), (6, 21), (34, 27), (20, 27), (58, 30), (10, 18)]),
+            arrows: mk_arrows([(49, 33, .PawnBreak), (33, 25, .PawnBreak), (18, 26, .Target)]),
+            plan_summary: "White launches the classic b2-b4-b5 minority attack to create a backward c6 pawn (or prepares f3-e4); Black plants a knight on e4 and plays on the kingside.",
+            tactical_motif: "Weakness on c6 after b4-b5 vs. Black's Ne4 outpost.",
+            club_deviations: mk_moves([(52, 44), (59, 50), (62, 45)])
+        })
+        11 => .Some(OpeningPlan {
+            id: 12,
+            eco_prefix: "D10",
+            family: "Slav Defense",
+            structure: "Slav d4 vs. c6 solid pawn wall",
+            tabiya_fen: "rnbqkb1r/pp2pppp/2p2n2/8/2pP4/2N2N2/PP2PPPP/R1BQKB1R w KQkq - 0 5",
+            tabiya_moves: mk_moves([(51, 35), (11, 27), (50, 34), (10, 18), (62, 45), (6, 21), (57, 42), (27, 34)]),
+            arrows: mk_arrows([(48, 32, .PawnBreak), (52, 36, .PawnBreak), (2, 29, .Maneuver)]),
+            plan_summary: "White stops b5 with a4, regains the c4 pawn, and aims for e4; Black develops Bf5 outside the pawn chain before playing e6 and c5.",
+            tactical_motif: "Stopping b7-b5 and battling for the e4 square.",
+            club_deviations: mk_moves([(48, 32), (52, 36), (52, 44)])
+        })
+        12 => .Some(OpeningPlan {
+            id: 13,
+            eco_prefix: "D43",
+            family: "Semi-Slav",
+            structure: "Semi-Slav triangle (c6-d5-e6)",
+            tabiya_fen: "r1bqkb1r/pp1n1ppp/2p1pn2/3p4/2PP4/2N1PN2/PP3PPP/R1BQKB1R w KQkq - 1 6",
+            tabiya_moves: mk_moves([(51, 35), (11, 27), (50, 34), (10, 18), (62, 45), (6, 21), (57, 42), (12, 20), (52, 44), (1, 11)]),
+            arrows: mk_arrows([(44, 36, .PawnBreak), (18, 26, .PawnBreak), (27, 34, .PawnBreak)]),
+            plan_summary: "White completes development with Bd3/Qc2 and prepares e3-e4; Black waits to take dxc4 and strike back with b5, c5, or e5 to free the c8 bishop.",
+            tactical_motif: "Meran dxc4 followed by b5-b4 and c5 liberation.",
+            club_deviations: mk_moves([(61, 43), (59, 50), (34, 27)])
+        })
+        13 => .Some(OpeningPlan {
+            id: 14,
+            eco_prefix: "D02",
+            family: "London System",
+            structure: "London pyramid (c3-d4-e3, Bf4)",
+            tabiya_fen: "r1bqkb1r/pp2pppp/2n2n2/2pp4/3P1B2/2P1P3/PP3PPP/RN1QKBNR w KQkq - 1 5",
+            tabiya_moves: mk_moves([(51, 35), (11, 27), (58, 37), (6, 21), (52, 44), (10, 26), (50, 42), (1, 18)]),
+            arrows: mk_arrows([(45, 28, .Target), (57, 51, .Maneuver), (37, 55, .Maneuver)]),
+            plan_summary: "White reinforces d4, plants a knight on e5, and keeps the f4 bishop alive on the h2-b8 diagonal; Black challenges b2 and d4 with Qb6 and cxd4.",
+            tactical_motif: "Outpost on e5 and Qb6 pressure against b2 and d4.",
+            club_deviations: mk_moves([(57, 51), (62, 45), (61, 43)])
+        })
+        14 => .Some(OpeningPlan {
+            id: 15,
+            eco_prefix: "E60",
+            family: "King's Indian Defense",
+            structure: "Classical KID (White c4-d4-e4 vs. Black f5/e5)",
+            tabiya_fen: "rnbq1rk1/ppp1ppbp/3p1np1/8/2PPP3/2N2N2/PP3PPP/R1BQKB1R w KQ - 2 6",
+            tabiya_moves: mk_moves([(51, 35), (6, 21), (50, 34), (14, 22), (57, 42), (5, 14), (52, 36), (11, 19), (62, 45), (4, 6)]),
+            arrows: mk_arrows([(13, 29, .PawnBreak), (12, 28, .PawnBreak), (34, 26, .PawnBreak)]),
+            plan_summary: "White pushes d5 and breaks on the queenside with c4-c5 and b4; Black closes the center with e5 and storms the kingside with Nh5 and f5-f4.",
+            tactical_motif: "Opposite-wing races: White's c5 break vs. Black's f5-f4-g5 kingside storm.",
+            club_deviations: mk_moves([(61, 52), (58, 30), (61, 43)])
+        })
+        15 => .Some(OpeningPlan {
+            id: 16,
+            eco_prefix: "E20",
+            family: "Nimzo-Indian Defense",
+            structure: "Nimzo-Indian e4 control vs. doubled c-pawns",
+            tabiya_fen: "rnbq1rk1/pppp1ppp/4pn2/8/1bPP4/2N1P3/PP3PPP/R1BQKBNR w KQ - 1 5",
+            tabiya_moves: mk_moves([(51, 35), (6, 21), (50, 34), (12, 20), (57, 42), (5, 33), (52, 44), (4, 6)]),
+            arrows: mk_arrows([(10, 26, .PawnBreak), (44, 36, .PawnBreak), (33, 42, .Target)]),
+            plan_summary: "White fights for the bishop pair and a central e4/f3 push; Black fights for the e4 square and blockades any doubled c-pawns with c5, d5, and Na5.",
+            tactical_motif: "Blockading doubled c4 pawns vs. White's two-bishop central expansion.",
+            club_deviations: mk_moves([(61, 43), (62, 45), (48, 40)])
+        })
+        16 => .Some(OpeningPlan {
+            id: 17,
+            eco_prefix: "D85",
+            family: "Grünfeld Defense",
+            structure: "White broad d4+e4 center vs. Black g7 bishop & c5",
+            tabiya_fen: "rnbqk2r/ppp1ppbp/6p1/8/3PP3/2P5/P4PPP/R1BQKBNR w KQkq - 1 7",
+            tabiya_moves: mk_moves([(51, 35), (6, 21), (50, 34), (14, 22), (57, 42), (11, 27), (34, 27), (21, 27), (52, 36), (27, 42), (49, 42), (5, 14)]),
+            arrows: mk_arrows([(10, 26, .PawnBreak), (14, 35, .Target), (35, 27, .PawnBreak)]),
+            plan_summary: "White defends the big d4-e4 center and aims for a passed d-pawn or kingside attack; Black attacks d4 relentlessly with c5, Nc6, Bg4, and the g7 bishop.",
+            tactical_motif: "Long-diagonal pressure on d4 and c3 vs. White's central advance.",
+            club_deviations: mk_moves([(62, 45), (61, 34), (58, 44)])
+        })
+        17 => .Some(OpeningPlan {
+            id: 18,
+            eco_prefix: "E00",
+            family: "Catalan Opening",
+            structure: "Catalan g2 bishop pressure on queenside",
+            tabiya_fen: "rnbq1rk1/ppp1bppp/4pn2/3p4/2PP4/5NP1/PP2PPBP/RNBQK2R w KQ - 4 6",
+            tabiya_moves: mk_moves([(51, 35), (6, 21), (50, 34), (12, 20), (54, 46), (11, 27), (61, 54), (5, 12), (62, 45), (4, 6)]),
+            arrows: mk_arrows([(54, 9, .Target), (10, 26, .PawnBreak), (52, 36, .PawnBreak)]),
+            plan_summary: "White castles, uses the g2 bishop to squeeze Black's queenside along h1-a8, and aims for e4 or Ne5; Black neutralizes the diagonal with c6/b6 or dxc4 and c5.",
+            tactical_motif: "X-ray pins along the h1-a8 diagonal against b7 and c6.",
+            club_deviations: mk_moves([(60, 62), (59, 50), (57, 42)])
+        })
+        18 => .Some(OpeningPlan {
+            id: 19,
+            eco_prefix: "A30",
+            family: "English Symmetrical",
+            structure: "Symmetrical c4/c5 with double fianchetto",
+            tabiya_fen: "r1bqk1nr/pp1pppbp/2n3p1/2p5/2P5/2N3P1/PP1PPPBP/R1BQK1NR w KQkq - 2 5",
+            tabiya_moves: mk_moves([(50, 34), (10, 26), (57, 42), (1, 18), (54, 46), (14, 22), (61, 54), (5, 14)]),
+            arrows: mk_arrows([(51, 35, .PawnBreak), (49, 33, .PawnBreak), (54, 27, .Target)]),
+            plan_summary: "Both sides fight for d5/d4 control with fianchettoed bishops; White prepares d4 or queenside expansion with Rb1 and b4 while Black mirrors or breaks with d5.",
+            tactical_motif: "Central outpost battle on d5 and d4 along opposing long diagonals.",
+            club_deviations: mk_moves([(62, 45), (52, 44), (51, 43)])
+        })
+        19 => .Some(OpeningPlan {
+            id: 20,
+            eco_prefix: "C45",
+            family: "Scotch Game",
+            structure: "Open e4 center after exd4 Nxd4",
+            tabiya_fen: "r1bqkb1r/pppp1ppp/2n2n2/8/3NP3/8/PPP2PPP/RNBQKB1R w KQkq - 1 5",
+            tabiya_moves: mk_moves([(52, 36), (12, 28), (62, 45), (1, 18), (51, 35), (28, 35), (45, 35), (6, 21)]),
+            arrows: mk_arrows([(35, 18, .Target), (53, 37, .PawnBreak), (11, 27, .PawnBreak)]),
+            plan_summary: "White enjoys extra space and an open d-file, often trading Nxc6 bxc6 and pushing e5 or f4; Black seeks active piece play and a timely d5 counterbreak.",
+            tactical_motif: "e4-e5 tempo gains and rapid open-file attacks against an uncastled king.",
+            club_deviations: mk_moves([(35, 18), (57, 42), (36, 28)])
+        })
+        20 => .Some(OpeningPlan {
+            id: 21,
+            eco_prefix: "C42",
+            family: "Petrov's Defense",
+            structure: "Open e-file symmetry",
+            tabiya_fen: "rnbqkb1r/ppp2ppp/3p4/8/4n3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 0 5",
+            tabiya_moves: mk_moves([(52, 36), (12, 28), (62, 45), (6, 21), (45, 28), (11, 19), (28, 45), (21, 36)]),
+            arrows: mk_arrows([(51, 35, .PawnBreak), (19, 27, .PawnBreak), (61, 43, .Maneuver)]),
+            plan_summary: "White claims central space with d4, Bd3, O-O, and c4; Black anchors the e4 knight with d5 and aims for healthy piece trades on the open e-file.",
+            tactical_motif: "Open e-file pins against an uncastled king if either side lags in development.",
+            club_deviations: mk_moves([(51, 35), (59, 52), (57, 42)])
+        })
+        21 => .Some(OpeningPlan {
+            id: 22,
+            eco_prefix: "B01",
+            family: "Scandinavian Defense",
+            structure: "Solid c6-e6 fortress vs. White lead in development",
+            tabiya_fen: "rnb1kbnr/ppp1pppp/8/q7/8/2N5/PPPP1PPP/R1BQKBNR w KQkq - 2 4",
+            tabiya_moves: mk_moves([(52, 36), (11, 27), (36, 27), (3, 27), (57, 42), (27, 24)]),
+            arrows: mk_arrows([(51, 35, .PawnBreak), (10, 18, .PawnBreak), (2, 29, .Maneuver)]),
+            plan_summary: "White develops rapidly with d4, Nf3, Bd2, and Bc4 to exploit Black's early queen sorties; Black plays c6, Nf6, Bf5, e6 for a sturdy pawn structure.",
+            tactical_motif: "Discovered attacks on the a5 queen via Bd2 and Nb5/Nd5 jumps.",
+            club_deviations: mk_moves([(51, 35), (62, 45), (49, 33)])
+        })
+        22 => .Some(OpeningPlan {
+            id: 23,
+            eco_prefix: "C25",
+            family: "Vienna Game",
+            structure: "Vienna f4 kingside gambit tension",
+            tabiya_fen: "rnbqkb1r/ppp2ppp/5n2/3pp3/4PP2/2N5/PPPP2PP/R1BQKBNR w KQkq d6 0 4",
+            tabiya_moves: mk_moves([(52, 36), (12, 28), (57, 42), (6, 21), (53, 37), (11, 27)]),
+            arrows: mk_arrows([(37, 28, .PawnBreak), (51, 35, .PawnBreak), (5, 33, .Maneuver)]),
+            plan_summary: "White opens the f-file with fxe5 Nxe4 and builds a central pawn roller with Nf3 and d4; Black counters in the center with d5 and Bb4.",
+            tactical_motif: "Open f-file initiative vs. Black's central counterattack on e4.",
+            club_deviations: mk_moves([(37, 28), (36, 27), (51, 43)])
+        })
+        23 => .Some(OpeningPlan {
+            id: 24,
+            eco_prefix: "A60",
+            family: "Benoni Defense",
+            structure: "Asymmetric Benoni (White e4-d5 majority vs. Black queenside)",
+            tabiya_fen: "rnbqkb1r/pp3ppp/3p1n2/2pP4/8/2N5/PP2PPPP/R1BQKBNR w KQkq - 0 6",
+            tabiya_moves: mk_moves([(51, 35), (6, 21), (50, 34), (10, 26), (35, 27), (12, 20), (57, 42), (20, 27), (34, 27), (11, 19)]),
+            arrows: mk_arrows([(9, 25, .PawnBreak), (52, 36, .PawnBreak), (36, 28, .PawnBreak)]),
+            plan_summary: "White builds e4-Nf3-Be2-O-O and prepares the central e4-e5 break; Black fianchettoes g7, targets e4 along the e-file, and pushes a6-b5 for a queenside majority.",
+            tactical_motif: "White's e4-e5 central breakthrough vs. Black's b7-b5 and g7 bishop pressure.",
+            club_deviations: mk_moves([(52, 36), (62, 45), (53, 37)])
+        })
+        _ => .None
+    }
+}
+
+fn tabiya_position(index: u64) -> Option<Position> {
+    let .Some(plan) = opening_plan(index) else { return .None }
+    let p = Position.opening()
+    for m in plan.tabiya_moves {
+        if !p.commit(m) { return .None }
+    }
+    .Some(p)
+}
+
+priv fn plan_index_from_opening(eco: str, name: str) -> Option<u64> {
+    if name.contains("Najdorf") { return .Some(2) }
+    if name.contains("Maroczy") { return .Some(4) }
+    if name.contains("Dragon") { return .Some(3) }
+    if name.contains("Caro-Kann") {
+        if name.contains("Advance") { return .Some(5) }
+        return .Some(6)
+    }
+    if name.contains("French") {
+        if name.contains("Winawer") { return .Some(8) }
+        return .Some(7)
+    }
+    if name.contains("Semi-Slav") { return .Some(12) }
+    if name.contains("Slav") { return .Some(11) }
+    if name.contains("Carlsbad") || (name.contains("QGD") && name.contains("Exchange")) { return .Some(10) }
+    if name.contains("Queen's Gambit") || name.contains("QGD") { return .Some(9) }
+    if name.contains("Ruy Lopez") { return .Some(1) }
+    if name.contains("Italian") || name.contains("Giuoco") || name.contains("Two Knights") { return .Some(0) }
+    if name.contains("London") { return .Some(13) }
+    if name.contains("King's Indian") { return .Some(14) }
+    if name.contains("Nimzo-Indian") { return .Some(15) }
+    if name.contains("Grunfeld") || name.contains("Grünfeld") { return .Some(16) }
+    if name.contains("Catalan") { return .Some(17) }
+    if name.contains("English") { return .Some(18) }
+    if name.contains("Scotch") { return .Some(19) }
+    if name.contains("Petrov") { return .Some(20) }
+    if name.contains("Scandinavian") { return .Some(21) }
+    if name.contains("Vienna") { return .Some(22) }
+    if name.contains("Benoni") || name.contains("Benko") { return .Some(23) }
+
+    // ECO prefix fallback when name is generic.
+    if eco.starts_with("C5") { return .Some(0) }
+    if eco.starts_with("C6") || eco.starts_with("C7") || eco.starts_with("C8") || eco.starts_with("C9") { return .Some(1) }
+    if eco.starts_with("B9") { return .Some(2) }
+    if eco.starts_with("B7") { return .Some(3) }
+    if eco.starts_with("B3") { return .Some(4) }
+    if eco == "B12" { return .Some(5) }
+    if eco.starts_with("B1") { return .Some(6) }
+    if eco == "C02" { return .Some(7) }
+    if eco.starts_with("C1") { return .Some(8) }
+    if eco == "D35" { return .Some(10) }
+    if eco.starts_with("D3") || eco.starts_with("D5") { return .Some(9) }
+    if eco.starts_with("D1") { return .Some(11) }
+    if eco.starts_with("D4") { return .Some(12) }
+    if eco == "D02" { return .Some(13) }
+    if eco.starts_with("E6") || eco.starts_with("E7") || eco.starts_with("E8") || eco.starts_with("E9") { return .Some(14) }
+    if eco.starts_with("E2") || eco.starts_with("E3") || eco.starts_with("E4") || eco.starts_with("E5") { return .Some(15) }
+    if eco.starts_with("D7") || eco.starts_with("D8") || eco.starts_with("D9") { return .Some(16) }
+    if eco.starts_with("E0") { return .Some(17) }
+    if eco.starts_with("A1") || eco.starts_with("A2") || eco.starts_with("A3") { return .Some(18) }
+    if eco == "C45" { return .Some(19) }
+    if eco == "C42" || eco == "C43" { return .Some(20) }
+    if eco == "B01" { return .Some(21) }
+    if eco.starts_with("C25") || eco.starts_with("C26") || eco.starts_with("C28") || eco.starts_with("C29") { return .Some(22) }
+    if eco.starts_with("A6") || eco.starts_with("A7") || eco == "A56" { return .Some(23) }
+    .None
+}
+
+fn opening_plan_for(p: Position) -> Option<OpeningPlan> {
+    // 1. Prefer an exact tabiya move-sequence prefix match (longest tabiya wins).
+    let best_idx: Option<u64> = .None
+    let best_len: u64 = 0
+    for i in 0..opening_plan_count() {
+        let .Some(plan) = opening_plan(i) else { continue }
+        let m_len = plan.tabiya_moves.len()
+        if p.played.len() < m_len || m_len <= best_len { continue }
+        let matched = for j in 0..m_len {
+            if p.played[j] != plan.tabiya_moves[j] { break false }
+        } else { true }
+        if matched {
+            best_idx = .Some(i)
+            best_len = m_len
+        }
+    }
+    if best_idx is .Some(idx) {
+        return opening_plan(idx)
+    }
+
+    // 2. Fall back to ECO / opening name classification.
+    if p.opening_info() is .Some(info) {
+        if plan_index_from_opening(info.eco, info.name) is .Some(idx) {
+            return opening_plan(idx)
+        }
+    }
+    .None
+}
+
+fn tabiya_sparring_move(p: Position, plan_index: u64, punish_deviations: bool, seed: u64) -> Option<Move> {
+    if p.outcome != .Playing { return .None }
+    let .Some(plan) = opening_plan(plan_index) else { return .None }
+
+    // 1. Before reaching the tabiya, follow the tabiya move sequence if on track.
+    if p.played.len() < plan.tabiya_moves.len() {
+        let on_line = for j in 0..p.played.len() {
+            if p.played[j] != plan.tabiya_moves[j] { break false }
+        } else { true }
+        if on_line {
+            let next_m = plan.tabiya_moves[p.played.len()]
+            if p.layout.after(next_m).is_some() {
+                return .Some(next_m)
+            }
+        }
+    }
+
+    // 2. At the tabiya with deviation sparring enabled, play one of the curated club deviations.
+    if punish_deviations && p.played.len() == plan.tabiya_moves.len() {
+        let legal_devs = Vec.with_capacity<Move>(plan.club_deviations.len())
+        for m in plan.club_deviations {
+            if p.layout.after(m).is_some() {
+                legal_devs.push(m)
+            }
+        }
+        if !legal_devs.is_empty() {
+            let rng = std.rand.seeded(seed)
+            return .Some(legal_devs[rng.below(legal_devs.len())])
+        }
+    }
+
+    // 3. Otherwise play a sharp or balanced book move, or fall back to any legal club deviation.
+    let style: Style = if punish_deviations { .Tactician } else { .Balanced }
+    if book_move(p, seed, style) is .Some(bm) {
+        return .Some(bm)
+    }
+    if punish_deviations {
+        if book_move(p, seed, .Balanced) is .Some(bm) {
+            return .Some(bm)
+        }
+        for m in plan.club_deviations {
+            if p.layout.after(m).is_some() {
+                return .Some(m)
+            }
+        }
+    }
+    .None
+}
+
+// --- Opening Principles Checkup ---
+
+struct OpeningCheckup {
+    eco: str
+    opening_name: str
+    exit_ply: Option<u64>
+    exit_note: str
+    minor_developed: u64
+    castled_move: Option<u64>
+    early_queen_moves: u64
+    repeated_minor_moves: u64
+    center_control_ok: bool
+    observations: Vec<str>
+    plan_note: str
+}
+
+priv fn checkup_center_ok(layout: Layout, side: Side) -> bool {
+    let center: [u64; 4] = [27, 28, 35, 36] // d5, e5, d4, e4
+    let occupied: u64 = 0
+    let contested: u64 = 0
+    for sq in center {
+        if layout.cells[sq] is .Some(piece) && piece.side == side {
+            occupied += 1
+        }
+        if layout.attacked(Square(sq), side) {
+            contested += 1
+        }
+    }
+    occupied >= 1 || contested >= 2
+}
+
+fn opening_checkup(p: Position, side: Side) -> OpeningCheckup {
+    let (eco, opening_name): (str, str) = if p.opening_info() is .Some(info) {
+        (info.eco, info.name)
+    } else {
+        ("", "Unclassified opening")
+    }
+
+    let exit_ply: Option<u64> = .None
+    let exit_note = if p.played.is_empty() {
+        "No moves played yet."
+    } else if p.opening_exit() is .Some(ex) {
+        exit_ply = .Some(ex.ply)
+        let move_num = ex.ply / 2 + 1
+        let mover_word = if ex.side == .White { "White" } else { "Black" }
+        let san = if ex.ply < p.scoresheet.len() { p.scoresheet[ex.ply].clone() } else { square_name(ex.played.target) }
+        "Left book on move ${move_num} (${mover_word} played ${san})."
+    } else {
+        let last_move = (p.played.len() + 1) / 2
+        "Stayed within known opening lines through move ${last_move}."
+    }
+
+    // Replay the opening window (up to ply 24 for castling, ply 20 for minor development,
+    // ply 14 for early queen moves, ply 16 for repeated minor moves and center check).
+    let start_layout = if p.root_fen is .Some(rf) {
+        if Position.from_fen(rf) is .Some(rp) { rp.layout } else { Layout.opening() }
+    } else {
+        Layout.opening()
+    }
+    let cur = start_layout.clone()
+    let minor_home: [u64; 4] = if side == .White { [57, 58, 61, 62] } else { [1, 2, 5, 6] }
+    let minor_moved_home: [bool; 4] = [false; 4]
+    let moved_minor: [bool; 64] = [false; 64]
+    let castled_move: Option<u64> = .None
+    let early_queen_moves: u64 = 0
+    let repeated_minor_moves: u64 = 0
+    let side_moves: u64 = 0
+    let center_layout = cur.clone()
+
+    let scan_limit = std.num.min(p.played.len(), 24u64)
+    for ply in 0..scan_limit {
+        let m = p.played[ply]
+        let origin: u64 = m.origin
+        let target: u64 = m.target
+        let is_side = cur.turn == side
+        let mover = cur.cells[origin]
+        let is_cap = cur.capture(origin, target)
+
+        if is_side {
+            side_moves += 1
+            if mover is .Some(piece) {
+                if piece.kind == .King && castled_move.is_none() &&
+                    ((origin.to_i64() - target.to_i64()).abs() == 2 ||
+                     cur.cells[target] == .Some(Piece { side: piece.side, kind: .Rook })) {
+                    castled_move = .Some(ply / 2 + 1)
+                }
+                if ply < 14 && piece.kind == .Queen {
+                    early_queen_moves += 1
+                }
+                if piece.kind == .Knight || piece.kind == .Bishop {
+                    if ply < 20 {
+                        for k in 0..4 {
+                            if minor_home[k] == origin {
+                                minor_moved_home[k] = true
+                            }
+                        }
+                    }
+                    if ply < 16 {
+                        if moved_minor[origin] && !is_cap {
+                            repeated_minor_moves += 1
+                        }
+                        moved_minor[origin] = false
+                        moved_minor[target] = true
+                    }
+                }
+            }
+        } else {
+            moved_minor[target] = false
+        }
+
+        if cur.after(m) is .Some(next) {
+            cur = next
+        } else {
+            break
+        }
+        if ply < 16 {
+            center_layout = cur.clone()
+        }
+    }
+
+    let minor_developed: u64 = 0
+    for k in 0..4 {
+        if minor_moved_home[k] { minor_developed += 1 }
+    }
+    let center_control_ok = checkup_center_ok(center_layout, side)
+
+    let observations = Vec.with_capacity<str>(5)
+    observations.push("Developed ${minor_developed} of 4 minor pieces in the opening.")
+    if castled_move is .Some(cm) {
+        observations.push("King castled on move ${cm}.")
+    } else if side_moves >= 5 {
+        observations.push("King stayed in the center through the opening; castling earlier helps connect the rooks.")
+    }
+    if early_queen_moves >= 2 {
+        observations.push("The queen moved ${early_queen_moves} times early; developing knights and bishops first tends to save tempo.")
+    } else if early_queen_moves == 1 {
+        observations.push("The queen stepped out early; keep an eye on opposing minor pieces gaining tempo against it.")
+    }
+    if repeated_minor_moves >= 2 {
+        observations.push("A developed minor piece moved ${repeated_minor_moves} extra times before development was complete.")
+    }
+    if center_control_ok {
+        observations.push("Maintained an active stake in the central squares.")
+    } else if side_moves >= 4 {
+        observations.push("Central squares were lightly contested; a timely central pawn break can open lines.")
+    }
+
+    let plan_note = if opening_plan_for(p) is .Some(plan) {
+        plan.plan_summary
+    } else {
+        ""
+    }
+
+    OpeningCheckup {
+        eco,
+        opening_name,
+        exit_ply,
+        exit_note,
+        minor_developed,
+        castled_move,
+        early_queen_moves,
+        repeated_minor_moves,
+        center_control_ok,
+        observations,
+        plan_note
+    }
+}

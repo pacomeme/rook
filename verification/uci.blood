@@ -197,6 +197,23 @@ priv fn ms_to_deadline(started: u64, ms: u64) -> u64 {
     std.num.min(started, std.u64.MAX - budget_ns) + budget_ns
 }
 
+priv fn start_go_search(position: rook.Position, level: rook.Level, now: u64,
+    seed: u64, multipv: u64, depth_cap: Option<u64>, mut tt: rook.TranspositionTable) -> rook.Search {
+    // MultiPV is ranked analysis, not a seeded playing choice.
+    let search = if seed > 0 && multipv == 1 {
+        rook.Search.start_varied(position, level, now, seed)
+    } else {
+        rook.Search.start(position, level, now)
+    }
+    if seed == 0 {
+        let held = std.mem.replace(mut tt, rook.TranspositionTable { entries: [], mask: 0 })
+        search.reuse_tt(move held)
+    }
+    if multipv > 1 { search.enable_multipv() }
+    if depth_cap is .Some(depth) { search.limit_depth(depth) }
+    search
+}
+
 priv fn handle_go(words: Vec<str>, position: rook.Position, level: rook.Level, seed: u64, multipv: u64,
     mut tt: rook.TranspositionTable)
     needs { std.sys.Stdio }
@@ -251,15 +268,7 @@ priv fn handle_go(words: Vec<str>, position: rook.Position, level: rook.Level, s
     let has_limit = depth_cap.is_some() || nodes_cap.is_some() || movetime_ms.is_some() ||
         wtime_ms.is_some() || btime_ms.is_some()
     let start_now = if has_limit { std.u64.MAX } else { started }
-    let search = if seed > 0 {
-        rook.Search.start_varied(position, level, start_now, seed)
-    } else {
-        let s = rook.Search.start(position, level, start_now)
-        let held = std.mem.replace(mut tt, rook.TranspositionTable { entries: [], mask: 0 })
-        s.reuse_tt(move held)
-        if multipv > 1 { s.enable_multipv() }
-        s
-    }
+    let search = start_go_search(position, level, start_now, seed, multipv, depth_cap, mut tt)
     let time_deadline: Option<u64> = if movetime_ms is .Some(ms) {
         .Some(ms_to_deadline(started, ms))
     } else if wtime_ms.is_some() || btime_ms.is_some() {
@@ -297,7 +306,8 @@ priv fn handle_go(words: Vec<str>, position: rook.Position, level: rook.Level, s
             pv_str.push(move_to_uci(pv_moves[i]))
         }
         if pv_str.is_empty() { pv_str = uci.clone() }
-        std.sys.Stdio.write_out("info depth $completed_depth score $score_str nodes $visits time $elapsed_ms nps $nps pv $pv_str\n")?
+        let rank = if multipv > 1 { " multipv 1" } else { "" }
+        std.sys.Stdio.write_out("info depth $completed_depth$rank score $score_str nodes $visits time $elapsed_ms nps $nps pv $pv_str\n")?
         if multipv > 1 {
             let (_, second) = search.top_two()
             if second is .Some((m2, s2)) {
@@ -394,4 +404,43 @@ pub fn main() -> u8 fails { std.sys.IoError } {
         }
         0
     }
+}
+
+test "UCI seeded MultiPV uses ranked search and leaves the session table alone" {
+    let .Some(p) = rook.Position.from_fen("r3k2r/pppq1ppp/2n1bn2/4p3/3P4/2N1BN2/PPP2PPP/R2QK2R w KQkq - 0 1") else {
+        assert false
+        return
+    }
+    let level: rook.Level = .Easy
+    let seed: u64 = 0
+    let multipv: u64 = 1
+    let tt = rook.TranspositionTable.with_entries(65536)
+    handle_setoption(split_words("setoption name Seed value 1"), mut level, mut seed, mut multipv)
+    handle_setoption(split_words("setoption name MultiPV value 2"), mut level, mut seed, mut multipv)
+
+    let ranked = start_go_search(p, level, std.u64.MAX, seed, multipv, .Some(3), mut tt)
+    assert ranked.advance(std.u64.MAX, 16384)
+    assert ranked.metrics().1 == 3
+    let (.Some((m1, score1)), .Some((m2, score2))) = ranked.top_two() else { assert false; return }
+    assert m1 != m2 && score1 >= score2
+    assert ranked.best() == .Some(m1)
+    assert !ranked.pv().is_empty() && ranked.pv()[0] == m1
+    assert !ranked.second_pv().is_empty() && ranked.second_pv()[0] == m2
+    assert tt.age == 0 && tt.entries.len() == 65536
+
+    handle_setoption(split_words("setoption name MultiPV value 1"), mut level, mut seed, mut multipv)
+    let varied = start_go_search(p, level, std.u64.MAX, seed, multipv, .Some(3), mut tt)
+    assert varied.advance(std.u64.MAX, 16384)
+    // Seed 1 selects the runner-up on this position in playing mode.
+    assert varied.best() == .Some(m2)
+    assert tt.age == 0 && tt.entries.len() == 65536
+
+    handle_setoption(split_words("setoption name Seed value 0"), mut level, mut seed, mut multipv)
+    handle_setoption(split_words("setoption name MultiPV value 2"), mut level, mut seed, mut multipv)
+    let shared = start_go_search(p, level, std.u64.MAX, seed, multipv, .Some(1), mut tt)
+    assert tt.entries.is_empty()
+    assert shared.advance(std.u64.MAX, 4096)
+    assert shared.metrics().1 == 1 && shared.top_two().1.is_some()
+    tt = shared.take_tt()
+    assert tt.age == 1 && tt.entries.len() == 65536
 }

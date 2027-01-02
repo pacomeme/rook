@@ -1,0 +1,219 @@
+namespace rook
+
+test "validate_board_setup rejects illegal kings, rank-1/8 pawns, and opponent-in-check" {
+    let empty = validate_board_setup(Layout {})
+    assert !empty.valid && empty.position.is_none() && empty.message.contains("White king")
+
+    let two_wk = diagram("4k3/8/8/8/8/8/8/3KK3", .White)
+    let r_two_wk = validate_board_setup(two_wk)
+    assert !r_two_wk.valid && r_two_wk.position.is_none()
+
+    let no_bk = diagram("8/8/8/8/8/8/8/4K3", .White)
+    let r_no_bk = validate_board_setup(no_bk)
+    assert !r_no_bk.valid && r_no_bk.position.is_none()
+
+    let adj_kings = diagram("8/8/8/4k3/4K3/8/8/8", .White)
+    let r_adj = validate_board_setup(adj_kings)
+    assert !r_adj.valid && r_adj.position.is_none() && r_adj.message.contains("apart")
+
+    let bad_pawn = diagram("P3k3/8/8/8/8/8/8/4K3", .White)
+    let r_pawn = validate_board_setup(bad_pawn)
+    assert !r_pawn.valid && r_pawn.position.is_none() && r_pawn.message.contains("a8")
+
+    let opp_checked = diagram("4k3/4R3/8/8/8/8/8/4K3", .White)
+    let r_chk = validate_board_setup(opp_checked)
+    assert !r_chk.valid && r_chk.position.is_none() && r_chk.message.contains("check")
+}
+
+test "validate_board_setup sanitizes invalid castling rights and en passant squares" {
+    let dirty = diagram("3k4/8/8/8/8/8/8/3K4", .White)
+    dirty.rights = [true, true, true, true]
+    dirty.ep = .Some(36)
+    let res = validate_board_setup(dirty)
+    assert res.valid
+    let .Some(pos) = res.position else {
+        assert false
+        return
+    }
+    assert pos.layout.rights == [false; 4]
+    assert pos.layout.ep.is_none()
+
+    // Valid en passant square (e6 = 20 with Black pawn on e5 = 28) is preserved.
+    let valid_ep = diagram("4k3/8/8/3Pp3/8/8/8/4K3", .White)
+    valid_ep.ep = .Some(20)
+    let res_ep = validate_board_setup(valid_ep)
+    assert res_ep.valid
+    let .Some(pos_ep) = res_ep.position else {
+        assert false
+        return
+    }
+    assert pos_ep.layout.ep == .Some(20)
+
+    // Valid Chess960 castling rights are preserved when king and rook align on back rank.
+    let .Some(l960) = Layout.chess960(0) else {
+        assert false
+        return
+    }
+    let res_960 = validate_board_setup(l960)
+    assert res_960.valid
+    let .Some(pos_960) = res_960.position else {
+        assert false
+        return
+    }
+    assert pos_960.layout.rights == [true; 4]
+}
+
+test "handicap_position removes exact pieces, clears RookOdds castling rights, and maps elo gaps" {
+    let none_pos = handicap_position(.None, .Black)
+    assert none_pos.layout == Layout.opening()
+
+    let pf7_b = handicap_position(.PawnF7, .Black)
+    assert pf7_b.layout.cells[13].is_none()
+    assert pf7_b.layout.cells[53].is_some()
+    assert pf7_b.outcome == .Playing
+
+    let pf7_w = handicap_position(.PawnF7, .White)
+    assert pf7_w.layout.cells[53].is_none()
+    assert pf7_w.layout.cells[13].is_some()
+
+    let kn_b = handicap_position(.KnightOdds, .Black)
+    assert kn_b.layout.cells[1].is_none()
+    let kn_w = handicap_position(.KnightOdds, .White)
+    assert kn_w.layout.cells[57].is_none()
+
+    let rk_b = handicap_position(.RookOdds, .Black)
+    assert rk_b.layout.cells[0].is_none()
+    assert !rk_b.layout.rights[0]
+    assert rk_b.layout.rights[1] && rk_b.layout.rights[2] && rk_b.layout.rights[3]
+
+    let rk_w = handicap_position(.RookOdds, .White)
+    assert rk_w.layout.cells[56].is_none()
+    assert !rk_w.layout.rights[2]
+    assert rk_w.layout.rights[0] && rk_w.layout.rights[1] && rk_w.layout.rights[3]
+
+    let q_b = handicap_position(.QueenOdds, .Black)
+    assert q_b.layout.cells[3].is_none()
+    let q_w = handicap_position(.QueenOdds, .White)
+    assert q_w.layout.cells[59].is_none()
+
+    assert suggest_handicap_for_gap(-50) == .None
+    assert suggest_handicap_for_gap(149) == .None
+    assert suggest_handicap_for_gap(150) == .PawnF7
+    assert suggest_handicap_for_gap(349) == .PawnF7
+    assert suggest_handicap_for_gap(350) == .KnightOdds
+    assert suggest_handicap_for_gap(599) == .KnightOdds
+    assert suggest_handicap_for_gap(600) == .RookOdds
+    assert suggest_handicap_for_gap(899) == .RookOdds
+    assert suggest_handicap_for_gap(900) == .QueenOdds
+    assert suggest_handicap_for_gap(1500) == .QueenOdds
+
+    for preset in [HandicapPreset.None, .PawnF7, .KnightOdds, .RookOdds, .QueenOdds] {
+        assert !preset.label().is_empty()
+    }
+    let cfg = HandicapConfig {
+        preset: .KnightOdds,
+        receiver: .White,
+        undo_white: 3,
+        undo_black: 0,
+        guard_white: true,
+        guard_black: false
+    }
+    assert cfg.preset == .KnightOdds && cfg.guard_white
+}
+
+test "short_game_position sets up PawnRace and RookVsFivePawns cleanly" {
+    let pr = short_game_position(.PawnRace)
+    assert pr.outcome == .Playing
+    let pr_count: u64 = 0
+    for sq in 0..64 {
+        if pr.layout.cells[sq].is_some() { pr_count += 1 }
+    }
+    assert pr_count == 18
+    assert !ShortGame.PawnRace.label().is_empty()
+
+    let r5p = short_game_position(.RookVsFivePawns)
+    assert r5p.outcome == .Playing
+    let w_rooks: u64 = 0
+    let b_pawns: u64 = 0
+    for sq in 0..64 {
+        if r5p.layout.cells[sq] == .Some(Piece { side: .White, kind: .Rook }) { w_rooks += 1 }
+        if r5p.layout.cells[sq] == .Some(Piece { side: .Black, kind: .Pawn }) { b_pawns += 1 }
+    }
+    assert w_rooks == 1 && b_pawns == 5
+    assert !ShortGame.RookVsFivePawns.label().is_empty()
+}
+
+test "VariantGame handles Chess960, KingOfTheHill center win, and ThreeCheck 3rd-check win" {
+    for v in [ChessVariant.Standard, .Chess960, .KingOfTheHill, .ThreeCheck, .FogOfWar] {
+        assert !v.label().is_empty()
+    }
+
+    let c960 = VariantGame.start(.Chess960, 0)
+    assert !c960.is_over()
+    assert Option.Some(c960.position.layout) == Layout.chess960(0)
+
+    // King of the Hill: White king walks e1 -> e2 -> d3 -> e4 (center).
+    let koth = VariantGame.start(.KingOfTheHill)
+    assert koth.play(Move { origin: 52, target: 44 })
+    assert koth.play(Move { origin: 8, target: 16 })
+    assert koth.play(Move { origin: 60, target: 52 })
+    assert koth.play(Move { origin: 9, target: 17 })
+    assert koth.play(Move { origin: 52, target: 43 })
+    assert koth.play(Move { origin: 10, target: 18 })
+    assert !koth.is_over()
+    assert koth.play(Move { origin: 43, target: 36 })
+    assert koth.is_over()
+    assert koth.winner == .Some(.White)
+    assert koth.reason == "King reached the center"
+    assert !koth.play(Move { origin: 11, target: 19 })
+
+    // Three-Check: 1. e4 f6 2. Qh5+ (#1) g6 3. Qxg6+ (#2) hxg6 4. Bc4 a6 5. Bf7+ (#3).
+    let tc = VariantGame.start(.ThreeCheck)
+    assert tc.play(Move { origin: 52, target: 36 })
+    assert tc.play(Move { origin: 13, target: 21 })
+    assert tc.play(Move { origin: 59, target: 31 })
+    assert tc.checks_given_white == 1u8 && !tc.is_over()
+    assert tc.play(Move { origin: 14, target: 22 })
+    assert tc.play(Move { origin: 31, target: 22 })
+    assert tc.checks_given_white == 2u8 && !tc.is_over()
+    assert tc.play(Move { origin: 15, target: 22 })
+    assert tc.play(Move { origin: 61, target: 34 })
+    assert tc.play(Move { origin: 8, target: 16 })
+    assert !tc.is_over()
+    assert tc.play(Move { origin: 34, target: 13 })
+    assert tc.checks_given_white == 3u8
+    assert tc.is_over()
+    assert tc.winner == .Some(.White)
+    assert tc.reason == "Three checks"
+    assert !tc.play(Move { origin: 4, target: 13 })
+}
+
+test "fog_visible_mask reveals occupied, attacked, forward pawn push, enemy capture, and EP squares" {
+    let opening = Layout.opening()
+    let w_open = fog_visible_mask(opening, .White)
+    let b_open = fog_visible_mask(opening, .Black)
+    assert w_open == 0xFFFFFFFF00000000u64
+    assert b_open == 0x00000000FFFFFFFFu64
+
+    // Pawn on e4 (36) sees e5 (28) and enemy d5 (27), but NOT empty f5 (29).
+    let pawn_diag = diagram("4k3/8/8/3p4/4P3/8/8/4K3", .White)
+    let mask_pd = fog_visible_mask(pawn_diag, .White)
+    assert ((mask_pd >> 36) & 1) == 1
+    assert ((mask_pd >> 28) & 1) == 1
+    assert ((mask_pd >> 27) & 1) == 1
+    assert ((mask_pd >> 29) & 1) == 0
+
+    // En passant square d6 (19) is visible to White pawn on e5 (28).
+    let ep_layout = diagram("4k3/8/8/3pP3/8/8/8/4K3", .White)
+    ep_layout.ep = .Some(19)
+    let mask_ep = fog_visible_mask(ep_layout, .White)
+    assert ((mask_ep >> 19) & 1) == 1
+    assert ((mask_ep >> 20) & 1) == 1
+    assert ((mask_ep >> 21) & 1) == 0
+
+    // Rook ray reveals blocker on e7 (12), hides king on e8 (4) behind it.
+    let ray_layout = diagram("4k3/4p3/8/8/8/8/4R3/4K3", .White)
+    let mask_ray = fog_visible_mask(ray_layout, .White)
+    assert ((mask_ray >> 12) & 1) == 1
+    assert ((mask_ray >> 4) & 1) == 0
+}

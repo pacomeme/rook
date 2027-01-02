@@ -1,0 +1,106 @@
+namespace rook
+
+test "all 40 offline puzzles have valid FENs, legal setup and solution lines, and verified mates" {
+    let count = offline_puzzle_count()
+    assert count == 40
+    let seen_ids: Vec<u64> = []
+    let covered_themes: u64 = 0
+
+    for i in 0..count {
+        let .Some(p) = offline_puzzle(i) else {
+            assert false
+            return
+        }
+        assert p.id > 0
+        assert p.rating >= 650 && p.rating <= 2000
+        assert p.themes != 0
+        assert !p.line.is_empty()
+        assert !p.motif.is_empty() && !p.nudge.is_empty() && !p.detail.is_empty()
+        for prev in seen_ids {
+            assert prev != p.id
+        }
+        seen_ids.push(p.id)
+        covered_themes |= p.themes
+
+        // Verify FEN, setup move, and every move in the tactical line.
+        let .Some(pos) = Position.from_fen(p.fen) else {
+            assert false
+            return
+        }
+        assert pos.outcome == .Playing
+        assert pos.commit(p.setup)
+        assert pos.outcome == .Playing
+
+        for m in p.line {
+            assert pos.commit(m)
+        }
+
+        // Every mate-in-1 or mate-in-2 puzzle must end in checkmate.
+        if (p.themes & (THEME_MATE_IN_1 | THEME_MATE_IN_2)) != 0 {
+            assert pos.outcome is .Won { reason: .Mate, .. }
+        }
+    }
+
+    // All 13 core themes must be covered across the 40-puzzle bank.
+    let all_themes = THEME_MATE_IN_1 | THEME_MATE_IN_2 | THEME_BACK_RANK | THEME_FORK |
+        THEME_PIN | THEME_SKEWER | THEME_SMOTHERED | THEME_DISCOVERED |
+        THEME_DEFLECTION | THEME_HANGING | THEME_PROMOTION | THEME_ENDGAME | THEME_DEFENSE
+    assert (covered_themes & all_themes) == all_themes
+}
+
+test "motif_theme_mask, puzzles_for_motif, and accuracy_streak_puzzle work reliably" {
+    assert ascii_lower_puzzle(" \tFORK É \n") == "fork É"
+    assert (motif_theme_mask("Back-rank mate") & THEME_BACK_RANK) != 0
+    assert (motif_theme_mask("Knight Fork") & THEME_FORK) != 0
+    assert (motif_theme_mask("Smothered Mate") & THEME_SMOTHERED) != 0
+    assert (motif_theme_mask("Stop mate threat") & THEME_DEFENSE) != 0
+
+    let forks = puzzles_for_motif("Fork", 3)
+    assert forks.len() == 3
+    for idx in forks {
+        let .Some(p) = offline_puzzle(idx) else { assert false; return }
+        assert (p.themes & THEME_FORK) != 0
+    }
+
+    let mates = puzzles_for_motif("Mate in two", 10)
+    assert !mates.is_empty() && mates.len() <= 10
+    for idx in mates {
+        let .Some(p) = offline_puzzle(idx) else { assert false; return }
+        assert (p.themes & THEME_MATE_IN_2) != 0
+    }
+
+    // Accuracy streak scales up from beginner to advanced ratings and is deterministic.
+    let .Some(early_idx) = accuracy_streak_puzzle(0, 42) else { assert false; return }
+    let .Some(early_idx_repeat) = accuracy_streak_puzzle(0, 42) else { assert false; return }
+    assert early_idx == early_idx_repeat
+    let .Some(late_idx) = accuracy_streak_puzzle(14, 42) else { assert false; return }
+    let .Some(early_p) = offline_puzzle(early_idx) else { assert false; return }
+    let .Some(late_p) = offline_puzzle(late_idx) else { assert false; return }
+    assert early_p.rating < late_p.rating
+}
+
+test "every offline puzzle converts to a valid D2 drill with move-before-blunder setup" {
+    let count = offline_puzzle_count()
+    for i in 0..count {
+        let .Some(p) = offline_puzzle(i) else { assert false; return }
+        let .Some(drill) = p.to_drill(1_700_000_000 + i) else {
+            assert false
+            return
+        }
+        assert !drill.setup_fen.is_empty()
+        assert drill.setup_move == .Some(p.setup)
+        assert drill.best == p.line[0]
+        assert drill.line.len() == p.line.len()
+
+        let encoded = drill.encode()
+        assert encoded.starts_with("D2|")
+        let .Some(decoded) = Drill.decode(encoded) else {
+            assert false
+            return
+        }
+        assert decoded.encode() == encoded
+        assert decoded.id == drill.id
+        assert decoded.setup_move == .Some(p.setup)
+        assert decoded.setup_fen == drill.setup_fen
+    }
+}

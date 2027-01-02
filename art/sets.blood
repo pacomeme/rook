@@ -14,11 +14,34 @@ fn ChessSet.name(set: ChessSet) -> str {
     match set { .Graphite => "Graphite", .Prism => "Prism", .Atelier => "Atelier" }
 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 struct Palette {
     light: u32
     dark: u32
     strip: u32
+}
+
+@derive(Copy, Eq)
+struct ColorUniversalTokens {
+    alert: u32
+    accent: u32
+    accent_soft: u32
+    focus: u32
+    pattern_marks: bool
+}
+
+fn okabe_ito_palette() -> Palette {
+    Palette { light: 0xF5F4EE, dark: 0x758A9B, strip: 0x14181D }
+}
+
+fn okabe_ito_tokens() -> ColorUniversalTokens {
+    ColorUniversalTokens {
+        alert: 0xD55E00,
+        accent: 0x0072B2,
+        accent_soft: 0x56B4E9,
+        focus: 0xE69F00,
+        pattern_marks: true
+    }
 }
 
 fn ChessSet.palette(set: ChessSet) -> Palette {
@@ -27,6 +50,10 @@ fn ChessSet.palette(set: ChessSet) -> Palette {
         .Prism => Palette { light: 0xD8CDFA, dark: 0x9382BA, strip: 0x1C1237 }
         .Atelier => Palette { light: 0xE9D1A8, dark: 0xB58662, strip: 0x35241C }
     }
+}
+
+fn ChessSet.effective_palette(set: ChessSet, high_contrast: bool) -> Palette {
+    if high_contrast { okabe_ito_palette() } else { set.palette() }
 }
 
 // Cast resin. Light entering at the top left pools along the opposite edge.

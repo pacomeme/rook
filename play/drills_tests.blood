@@ -142,3 +142,232 @@ test "harvest captures only focused human mistakes, deduplicates, and summarizes
     assert remove_drill(mut deck, clean[0].id)
     assert deck.is_empty()
 }
+
+test "fsrs precise late review bridge vectors" {
+    let grades: [DrillGrade; 4] = [.Again, .Hard, .Good, .Easy]
+    let stabilities: [f64; 4] = [0.9441362245722995, 17.07922715714461, 36.723423808256904, 85.21969661115915]
+    let difficulties: [f64; 4] = [8.059420207038135, 6.089876769624568, 4.120333332211, 2.1507898947974318]
+    let intervals: [u64; 4] = [0, 1475645, 3172904, 7362982]
+    for i in 0..4 {
+        let (s, d, interval) = fsrs_next_state(2.3065123456789, 4.123456789, 1234567.125 / 86400.0, grades[i], false)
+        assert (s - stabilities[i]).abs() < 0.000000000001
+        assert (d - difficulties[i]).abs() < 0.000000000001
+        assert interval == intervals[i]
+    }
+}
+
+test "fsrs-6 retrievability, state monotonicity, auto-grading, and graded reviews" {
+    // Retrievability boundary and decay checks.
+    assert fsrs_retrievability(0.0, 1.0) == 0.0
+    assert (fsrs_retrievability(5.0, 0.0) - 1.0).abs() < 0.0001
+    assert (fsrs_retrievability(5.0, 5.0) - 0.9).abs() < 0.0001
+    assert fsrs_retrievability(5.0, 10.0) < fsrs_retrievability(5.0, 5.0)
+
+    // First review: Again => 0s, Hard < Good < Easy strictly monotonic, bounds respected.
+    let (s_a1, d_a1, i_a1) = fsrs_next_state(0.0, 5.0, 0.0, .Again, true)
+    let (s_h1, d_h1, i_h1) = fsrs_next_state(0.0, 5.0, 0.0, .Hard, true)
+    let (s_g1, d_g1, i_g1) = fsrs_next_state(0.0, 5.0, 0.0, .Good, true)
+    let (s_e1, d_e1, i_e1) = fsrs_next_state(0.0, 5.0, 0.0, .Easy, true)
+    assert i_a1 == 0
+    assert s_a1 >= 0.1 && s_h1 >= 0.1 && s_g1 >= 0.1 && s_e1 >= 0.1
+    assert s_a1 < s_h1 && s_h1 < s_g1 && s_g1 < s_e1
+    assert i_h1 < i_g1 && i_g1 < i_e1
+    assert d_a1 >= 1.0 && d_a1 <= 10.0 && d_e1 >= 1.0 && d_e1 <= 10.0
+    assert d_e1 <= d_g1 && d_g1 <= d_h1 && d_h1 <= d_a1
+
+    // Subsequent review (elapsed >= 1 day): strictly monotonic Hard < Good < Easy, Again => 0s.
+    let (s_a2, d_a2, i_a2) = fsrs_next_state(4.0, 5.0, 4.0, .Again, false)
+    let (s_h2, d_h2, i_h2) = fsrs_next_state(4.0, 5.0, 4.0, .Hard, false)
+    let (s_g2, d_g2, i_g2) = fsrs_next_state(4.0, 5.0, 4.0, .Good, false)
+    let (s_e2, d_e2, i_e2) = fsrs_next_state(4.0, 5.0, 4.0, .Easy, false)
+    assert i_a2 == 0 && s_a2 >= 0.1 && s_a2 <= 4.0
+    assert s_h2 < s_g2 && s_g2 < s_e2
+    assert i_h2 < i_g2 && i_g2 < i_e2
+    assert d_a2 >= 1.0 && d_a2 <= 10.0 && d_h2 >= 1.0 && d_g2 >= 1.0 && d_e2 >= 1.0
+
+    // Same-day subsequent review (elapsed == 0.0) also preserves strict monotonicity.
+    let (s_h0, _, i_h0) = fsrs_next_state(4.0, 5.0, 0.0, .Hard, false)
+    let (s_g0, _, i_g0) = fsrs_next_state(4.0, 5.0, 0.0, .Good, false)
+    let (s_e0, _, i_e0) = fsrs_next_state(4.0, 5.0, 0.0, .Easy, false)
+    assert s_h0 < s_g0 && s_g0 < s_e0
+    assert i_h0 < i_g0 && i_g0 < i_e0
+
+    // Auto-grading rules.
+    assert auto_grade_drill(DrillAttempt { clean_solve: false, solve_ms: 2000 }) == .Again
+    assert auto_grade_drill(DrillAttempt { used_nudge: true, solve_ms: 2000 }) == .Hard
+    assert auto_grade_drill(DrillAttempt { late_line_slip: true, solve_ms: 2000 }) == .Hard
+    assert auto_grade_drill(DrillAttempt { solve_ms: 3000 }) == .Easy
+    assert auto_grade_drill(DrillAttempt { solve_ms: 12000 }) == .Good
+    assert auto_grade_drill(DrillAttempt { solve_ms: 30000 }) == .Hard
+    assert auto_grade_drill(DrillAttempt {}) == .Good
+
+    // record_drill_grade updates FSRS stability, difficulty, last_review, due, and box.
+    let .Some(pos) = Position.from_fen("6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1") else { assert false; return }
+    let adv = Advice { ply: 0, title: "Back-rank mate", detail: "Rd8# mates.", suggestion: Move { origin: Square(59), target: Square(3) }, kind: .MissedChance }
+    let .Some(d) = drill_from_moment(pos, Move { origin: Square(53), target: Square(45) }, adv, 10_000) else { assert false; return }
+    let deck: Vec<Drill> = []
+    assert upsert_drill(mut deck, move d, 10_000)
+    let .Some(g1) = record_drill_grade(mut deck, pos.layout.zobrist(), .Easy, 20_000) else { assert false; return }
+    assert g1.stability > 7.0 && g1.box >= 3 && g1.last_review == 20_000 && g1.due > 20_000 && g1.solved == 1
+    let .Some(g2) = record_drill_grade(mut deck, pos.layout.zobrist(), .Again, 100_000) else { assert false; return }
+    assert g2.box == 0 && g2.due == 100_000 && g2.attempts == 2 && g2.solved == 1
+}
+
+test "d1 legacy compatibility, d2 round-trip, move-before-blunder, and endgame drills" {
+    let .Some(game_pos) = Position.from_pgn("1. f3 e5 2. g4 Qh4# 0-1") else { assert false; return }
+    let white_mistake = Advice {
+        ply: 2,
+        title: "King safety",
+        detail: "e4 claims the center.",
+        suggestion: Move { origin: Square(52), target: Square(36) },
+        kind: .TurningPoint,
+        nudge: "Protect your king.",
+        line: [Move { origin: Square(52), target: Square(36) }],
+    }
+    let deck: Vec<Drill> = []
+    assert harvest_drills(mut deck, game_pos, [white_mistake.clone()], .Some(.White), 5000) == 1
+    assert !deck[0].setup_fen.is_empty()
+    assert deck[0].setup_move == .Some(Move { origin: Square(12), target: Square(28) })
+
+    // Verify D2 canonical encode/decode round-trip.
+    let .Some(after_grade) = record_drill_grade(mut deck, deck[0].id, .Good, 6000) else { assert false; return }
+    let enc = after_grade.encode()
+    assert enc.starts_with("D2|")
+    let .Some(dec) = Drill.decode(enc) else { assert false; return }
+    assert dec.encode() == enc
+    assert dec.setup_fen == after_grade.setup_fen
+    assert dec.setup_move == after_grade.setup_move
+    assert dec.last_review == 6000
+    assert dec.stability > 2.0
+
+    // Reject tampered D2 lines (wrong field count, bad difficulty, mismatched setup).
+    assert Drill.decode(enc.replace("D2|", "D1|")).is_none()
+    assert Drill.decode("D2|${dec.id}|${dec.fen}|54,38,0|52,36,0|T|5000|6000|1|1|1|52,36,0|King safety|Protect|Detail|231|50|6000|T||").is_none()
+    assert Drill.decode("D2|${dec.id}|${dec.fen}|54,38,0|52,36,0|T|5000|6000|1|1|1|52,36,0|King safety|Protect|Detail|231|500|6000|T|12,28,0|").is_none()
+
+    // Legacy D1 with box=2 decodes cleanly and initializes FSRS stability to 3.0.
+    let .Some(p_end) = Position.from_fen("6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1") else { assert false; return }
+    let d1_line = "D1|${p_end.layout.zobrist()}|${p_end.fen()}|53,45,0|59,3,0|M|100|200|2|2|2|59,3,0|Back-rank mate|Find mate|Rd8# mates."
+    let .Some(dec_d1) = Drill.decode(d1_line) else { assert false; return }
+    assert dec_d1.box == 2 && dec_d1.stability == 3.0
+
+    // Bookmark also captures Move-Before-Blunder setup_fen and setup_move.
+    let bdeck: Vec<Drill> = []
+    assert bookmark_moment_drill(mut bdeck, game_pos, white_mistake, 9000)
+    assert bdeck.len() == 1 && !bdeck[0].setup_fen.is_empty() && bdeck[0].setup_move == .Some(Move { origin: Square(12), target: Square(28) })
+
+    // Endgame drill creation and D2 round-trip.
+    let .Some(eg_pos) = Position.from_fen("7k/Q7/5K2/8/8/8/8/8 w - - 0 1") else { assert false; return }
+    let .Some(eg_drill) = drill_from_endgame(eg_pos, Move { origin: Square(8), target: Square(14) }, "Queen mate", "Use your king.", "Qg7# mates.", 12_000) else {
+        assert false
+        return
+    }
+    assert eg_drill.drill_kind == .Endgame
+    let eg_enc = eg_drill.encode()
+    assert eg_enc.starts_with("D2|")
+    let .Some(eg_dec) = Drill.decode(eg_enc) else { assert false; return }
+    assert eg_dec.drill_kind == .Endgame && eg_dec.encode() == eg_enc
+}
+
+test "drill records preserve historical promotion numbers for every move field" {
+    let fen = "4k3/P7/8/8/8/8/8/4K2b w - - 0 2"
+    let setup_fen = "4k3/P7/8/8/8/8/7p/4K3 b - - 0 1"
+    let .Some(pos) = Position.from_fen(fen) else { assert false; return }
+    let promotions: [Promotion; 4] = [.Queen, .Rook, .Bishop, .Knight]
+    let san: [str; 4] = ["a8=Q+", "a8=R+", "a8=B", "a8=N"]
+    for i in 0..4 {
+        let played_number = i + 1
+        let best_number = (i + 1) % 4 + 1
+        let d1 = "D1|${pos.layout.zobrist()}|$fen|8,0,$played_number|8,0,$best_number|T|10|10|0|0|0|8,0,$best_number|Promotion||"
+        let d2 = "${d1.replace("D1|", "D2|")}|0|500|0|T|55,63,3|$setup_fen"
+        let .Some(legacy) = Drill.decode(d1) else { assert false; return }
+        let .Some(extended) = Drill.decode(d2) else { assert false; return }
+        assert legacy.encode() == d1 && extended.encode() == d2
+        assert extended.played.promotion == .Some(promotions[i])
+        assert extended.best.promotion == .Some(promotions[best_number - 1])
+        assert extended.line[0] == extended.best
+        assert extended.setup_move == .Some(Move { origin: Square(55), target: Square(63), promotion: .Some(.Bishop) })
+        assert extended.played_san() == san[i]
+    }
+}
+
+test "daily breath queue caps, prioritizes lowest retrievability, and interleaves kinds" {
+    let .Some(p1) = Position.from_fen("6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1") else { assert false; return }
+    let .Some(p2) = Position.from_fen("rnbqkbnr/pppp1ppp/8/4p3/6P1/5P2/PPPPP2P/RNBQKBNR b KQkq - 0 2") else { assert false; return }
+    let .Some(p3) = Position.from_fen("7k/Q7/5K2/8/8/8/8/8 w - - 0 1") else { assert false; return }
+    let .Some(p4) = Position.from_fen("6k1/5ppp/8/8/8/8/5PPP/4R1K1 w - - 0 1") else { assert false; return }
+
+    let a_atk1 = Advice { ply: 0, title: "Back-rank", detail: "Rd8#", suggestion: Move { origin: Square(59), target: Square(3) }, kind: .MissedChance }
+    let a_def1 = Advice { ply: 0, title: "Defense", detail: "Qh4#", suggestion: Move { origin: Square(3), target: Square(39) }, kind: .TurningPoint }
+    let a_atk2 = Advice { ply: 0, title: "Back-rank 2", detail: "Re8#", suggestion: Move { origin: Square(60), target: Square(4) }, kind: .MissedChance }
+
+    let .Some(d_atk1) = drill_from_moment(p1, Move { origin: Square(53), target: Square(45) }, a_atk1, 100) else { assert false; return }
+    let .Some(d_def1) = drill_from_moment(p2, Move { origin: Square(11), target: Square(27) }, a_def1, 100) else { assert false; return }
+    let .Some(d_eg1) = drill_from_endgame(p3, Move { origin: Square(8), target: Square(14) }, "Endgame", "Mate", "Qg7#", 100) else { assert false; return }
+    let .Some(d_atk2) = drill_from_moment(p4, Move { origin: Square(53), target: Square(45) }, a_atk2, 100) else { assert false; return }
+
+    // Give d_atk1 higher stability (higher retrievability) than d_atk2 (lower stability -> lower R).
+    d_atk1.stability = 20.0
+    d_atk1.last_review = 100
+    d_atk2.stability = 1.0
+    d_atk2.last_review = 100
+
+    let deck: Vec<Drill> = []
+    deck.push(move d_atk1)
+    deck.push(move d_def1)
+    deck.push(move d_eg1)
+    deck.push(move d_atk2)
+
+    let now: u64 = 100 + 86_400 * 5
+    let q = drill_daily_breath(deck, now, 3)
+    assert q.len() == 3
+    // First 3 items interleave attacking (lowest R: d_atk2 = index 3), defensive (index 1), endgame (index 2).
+    assert q[0] == 3
+    assert q[1] == 1
+    assert q[2] == 2
+}
+
+test "anti-rote board transforms preserve legality and respect castling rights" {
+    // Position WITH castling rights cannot be file-mirrored, but CAN be color-flipped.
+    let .Some(castling_pos) = Position.from_fen("rnbqkbnr/pppp1ppp/8/4p3/6P1/5P2/PPPPP2P/RNBQKBNR b KQkq - 0 2") else { assert false; return }
+    assert !can_mirror_files(castling_pos.layout)
+    assert transform_layout(castling_pos.layout, .MirrorFiles).is_none()
+
+    let .Some(flipped) = transform_layout(castling_pos.layout, .ColorFlip) else { assert false; return }
+    assert flipped.turn == .White
+    let qh4 = Move { origin: Square(3), target: Square(39) }
+    let flipped_move = transform_move(qh4, .ColorFlip)
+    let .Some(after_flip) = flipped.after(flipped_move) else { assert false; return }
+    assert after_flip.checked(.Black) && !after_flip.has_move()
+
+    // Position WITHOUT castling rights can be both file-mirrored and color-flipped.
+    let .Some(br_pos) = Position.from_fen("6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1") else { assert false; return }
+    assert can_mirror_files(br_pos.layout)
+    let .Some(mirrored) = transform_layout(br_pos.layout, .MirrorFiles) else { assert false; return }
+    let rd8 = Move { origin: Square(59), target: Square(3) }
+    let mirrored_move = transform_move(rd8, .MirrorFiles)
+    let .Some(after_mirror) = mirrored.after(mirrored_move) else { assert false; return }
+    assert after_mirror.checked(.Black) && !after_mirror.has_move()
+
+    // drill_recommended_transform stays .None for immature drills and rotates for mature drills.
+    let adv = Advice { ply: 0, title: "Back-rank", detail: "Rd8#", suggestion: rd8, kind: .MissedChance }
+    let .Some(d) = drill_from_moment(br_pos, Move { origin: Square(53), target: Square(45) }, adv, 100) else { assert false; return }
+    assert drill_recommended_transform(d) == .None
+    d.stability = 15.0
+    d.solved = 2
+    assert drill_recommended_transform(d) == .MirrorFiles
+    d.solved = 3
+    assert drill_recommended_transform(d) == .ColorFlip
+}
+
+test "woodpecker cycle tracks rounds and halves target time each cycle" {
+    let w = WoodpeckerCycle.start([10, 20, 30])
+    assert w.cycle == 1 && w.index == 0 && w.target_sec() == 0
+    assert !w.advance(40, true)
+    assert w.index == 1 && w.clean_solves == 1 && w.elapsed_sec == 40
+    assert !w.advance(30, false)
+    assert w.index == 2 && w.clean_solves == 1 && w.elapsed_sec == 70
+    assert w.advance(50, true)
+    assert w.cycle == 2 && w.index == 0 && w.prev_cycle_sec == 120 && w.elapsed_sec == 0 && w.clean_solves == 0
+    assert w.target_sec() == 60
+}
