@@ -4,6 +4,8 @@ namespace rook
 test "generated games preserve kings, rights, counters and rejected state" (seed: u64) {
     verify.property(verify.TrialOptions { name: "legal line", seed, trials: 4 }) { mut t =>
         let p = Position.opening()
+        // Vary the offset so the eight-ply stride does not always sample White.
+        let parity_offset = t.pick(8)
         for ply in 0..80 {
             if p.outcome != .Playing { break }
             t.show("ply", ply)
@@ -17,6 +19,15 @@ test "generated games preserve kings, rights, counters and rejected state" (seed
             t.show("from", origin)
             t.show("to", target)
             let .Some(piece) = old.cells[m.origin] else { return false }
+            if ply % 8 == parity_offset {
+                let fast = FastBoard.from_layout(old)
+                let expected = layout_reference_moves(old)
+                if fast.to_layout() != old || fast.in_check() != old.checked(old.turn) ||
+                    moves != expected || fast.has_legal_move() != !expected.is_empty() { return false }
+                let .Some(next) = old.after(m) else { return false }
+                // Eq covers every bitboard field, including its incremental hash.
+                if fast.make_move(m) != FastBoard.from_layout(next) { return false }
+            }
             let zero = piece.kind == .Pawn || old.cells[m.target].is_some()
             // Inject a wrong-turn move or an invalid square before each real move.
             let bad: u64 = if t.bool() { m.target } else { t.uint_span(64, 255) }

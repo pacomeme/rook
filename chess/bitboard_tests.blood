@@ -87,6 +87,27 @@ test "between_bb and line_bb agree with geometry on aligned and non-aligned squa
     }
 }
 
+// Layout.moves() delegates to FastBoard. Probe the mailbox move rules to
+// check generation independently, including absent moves and ordering.
+fn layout_reference_moves(p: Layout) -> Vec<Move> {
+    let expected: Vec<Move> = []
+    for a in 0..64 {
+        let .Some(piece) = p.cells[a] else { continue }
+        if piece.side != p.turn { continue }
+        for b in 0..64 {
+            if !p.allows(a, b) { continue }
+            if p.promotes(a, b) {
+                for promo in PROMOTIONS {
+                    expected.push(Move { origin: Square(a), target: Square(b), promotion: .Some(promo) })
+                }
+            } else {
+                expected.push(Move { origin: Square(a), target: Square(b) })
+            }
+        }
+    }
+    expected
+}
+
 priv fn assert_fast_board_parity(p: Layout) {
     let fb = FastBoard.from_layout(p)
     assert fb.to_layout() == p
@@ -94,23 +115,10 @@ priv fn assert_fast_board_parity(p: Layout) {
     assert fb.has_legal_move() == p.has_move()
     assert fb.insufficient() == p.insufficient()
 
-    let expected_all: Vec<Move> = []
+    let expected_all = layout_reference_moves(p)
     let expected_tactical: Vec<Move> = []
-    for a in 0..64 {
-        for b in 0..64 {
-            if !p.allows(a, b) { continue }
-            if p.promotes(a, b) {
-                for promo in PROMOTIONS {
-                    let m = Move { origin: Square(a), target: Square(b), promotion: .Some(promo) }
-                    expected_all.push(m)
-                    expected_tactical.push(m)
-                }
-            } else {
-                let m = Move { origin: Square(a), target: Square(b) }
-                expected_all.push(m)
-                if p.capture(a, b) { expected_tactical.push(m) }
-            }
-        }
+    for m in expected_all {
+        if m.promotion.is_some() || p.capture(m.origin, m.target) { expected_tactical.push(m) }
     }
 
     let got_all: Vec<Move> = []
