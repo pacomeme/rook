@@ -21,19 +21,26 @@ priv struct RecentLine {
     text: str
 }
 
+// Validate only the shared envelope. Autosave deliberately does not replay
+// untouched records; recent() independently replays each recoverable line.
+priv fn library_envelope(line: str) -> Option<(u64, u64, str)> {
+    let fields = line.split("\t")
+    if fields.len() != 3 || fields[2].len() > LIBRARY_MAX_BYTES { return .None }
+    let id = std.num.parse_u64(fields[0]) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    let timestamp = std.num.parse_u64(fields[1]) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    if fields[0] != "$id" || fields[1] != "$timestamp" { return .None }
+    .Some((id, timestamp, fields[2].clone()))
+}
+
 priv fn library_lines(text: str) -> Option<Vec<RecentLine>> {
     if text.is_empty() || !text.ends_with("\n") { return .None }
     let lines = text.lines()
     if lines.len() > RECENT_LIMIT { return .None }
     let out: Vec<RecentLine> = []
     for line in lines {
-        let fields = line.split("\t")
-        if fields.len() != 3 || fields[2].len() > LIBRARY_MAX_BYTES { return .None }
-        let parts = fields[2].split("|")
+        let .Some((id, timestamp, record)) = library_envelope(line) else { return .None }
+        let parts = record.split("|")
         if parts.len() != 8 || parts[0] != "R2" { return .None }
-        let id = std.num.parse_u64(fields[0]) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
-        let timestamp = std.num.parse_u64(fields[1]) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
-        if fields[0] != "$id" || fields[1] != "$timestamp" { return .None }
         for earlier in out { if earlier.id == id { return .None } }
         if out.len() > 0 && out[out.len() - 1].timestamp < timestamp { return .None }
         out.push(RecentLine { id, timestamp, text: line.clone() })
@@ -83,12 +90,8 @@ fn SaveSlot.read_recent(slot: SaveSlot) -> (Vec<Recent>, bool) needs { std.sys.F
 }
 
 priv fn library_recent_line(line: str) -> Option<Recent> {
-    let fields = line.split("\t")
-    if fields.len() != 3 || fields[2].len() > LIBRARY_MAX_BYTES { return .None }
-    let id = std.num.parse_u64(fields[0]) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
-    let timestamp = std.num.parse_u64(fields[1]) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
-    if fields[0] != "$id" || fields[1] != "$timestamp" { return .None }
-    let .Some(game) = Game.load_record(fields[2]) else { return .None }
+    let .Some((id, timestamp, record)) = library_envelope(line) else { return .None }
+    let .Some(game) = Game.load_record(record) else { return .None }
     .Some(Recent { id, timestamp, game: move game })
 }
 
