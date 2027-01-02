@@ -1,3 +1,5 @@
+import { setFsrsScheduler } from './study.mjs'
+
 // The browser owns scheduling and a scratch buffer. All game state lives in Blood.
 const commands = ['More', 'Options', 'New', 'Cancel']
 const decoder = new TextDecoder('utf-8', { fatal: true })
@@ -32,7 +34,12 @@ export async function createEngine(bytes) {
   const { instance } = await WebAssembly.instantiate(bytes)
   const wasm = instance.exports
   wasm.__wasm_call_ctors?.()
-  return createGame(wasm)
+  const game = createGame(wasm)
+  setFsrsScheduler((...args) => {
+    const scheduler = createGame(wasm)
+    try { return scheduler.fsrsSchedule(...args) } finally { scheduler.dispose() }
+  })
+  return game
 }
 
 function createGame(wasm) {
@@ -336,12 +343,12 @@ function createGame(wasm) {
     },
 
     fsrsSchedule(stability, difficulty, elapsedSec, gradeId, first = false) {
-      const sx = Math.max(0, Math.min(365000, Math.round((Number(stability) || 0) * 100)))
-      const dx = Math.max(100, Math.min(1000, Math.round((Number(difficulty) || 5) * 100)))
-      const es = Math.max(0, Math.min(0xffffffff, Math.round(Number(elapsedSec) || 0)))
+      const sx = Number(stability)
+      const dx = Number(difficulty) || 5
+      const es = Number(elapsedSec)
       const gid = Math.max(0, Math.min(3, Math.round(Number(gradeId) || 0)))
       return JSON.parse(decoder.decode(read(
-        (_h, outPtr, outSize) => wasm.rook_fsrs_schedule(sx >>> 0, dx >>> 0, es >>> 0, gid >>> 0, Boolean(first), outPtr, outSize),
+        (_h, outPtr, outSize) => wasm.rook_fsrs_schedule(sx, dx, es, gid >>> 0, Boolean(first), outPtr, outSize),
         maxTextBytes,
       )))
     },

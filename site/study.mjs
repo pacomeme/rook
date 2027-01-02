@@ -289,15 +289,10 @@ const DRILL_DAILY_CAP = 12
 const DRILL_INTERVALS = [0, 86400, 259200, 604800, 1209600, 2592000]
 const DRILL_INTERVAL_NAMES = ['now', '1 day', '3 days', '7 days', '14 days', '30 days']
 
-// Default FSRS-6 parameters (21 weights), matching play/drills.blood.
-const FSRS_W = [
-  0.212, 1.2931, 2.3065, 8.2956,
-  6.4133, 0.8334, 3.0194, 0.001,
-  1.8722, 0.1666, 0.796, 1.4835,
-  0.0614, 0.2629, 1.6483, 0.6014,
-  1.8729, 0.5425, 0.0912, 0.0658,
-  0.1542,
-]
+// Initialized by createEngine; the synchronous public helper uses the same Wasm
+// scheduler as notebook grading, never a second implementation.
+let fsrsScheduler
+export function setFsrsScheduler(schedule) { fsrsScheduler = schedule }
 
 function clampNum(x, lo, hi) {
   return Math.max(lo, Math.min(hi, x))
@@ -307,10 +302,6 @@ export function fsrsRetrievability(stabilityDays, elapsedDays) {
   if (!Number.isFinite(stabilityDays) || stabilityDays <= 0) return 0
   const t = Number.isFinite(elapsedDays) && elapsedDays > 0 ? elapsedDays : 0
   return 1 / (1 + t / (9 * stabilityDays))
-}
-
-function fsrsInitialDifficulty(gradeVal) {
-  return clampNum(FSRS_W[4] - Math.exp(FSRS_W[5] * (gradeVal - 1)) + 1, 1, 10)
 }
 
 function normalizeGrade(grade) {
@@ -328,54 +319,12 @@ function normalizeGrade(grade) {
 }
 
 export function fsrsNextState(stability, difficulty, elapsedDays, grade, firstReview = false) {
-  const gIdx = normalizeGrade(grade)
-  if (firstReview || !Number.isFinite(stability) || stability <= 0) {
-    const sNext = clampNum(FSRS_W[gIdx - 1], 0.1, 3650)
-    const dNext = fsrsInitialDifficulty(gIdx)
-    const intervalSec = gIdx === 1 ? 0 : Math.max(Math.round(sNext * 86400), 60)
-    return { stability: sNext, difficulty: dNext, intervalSec }
-  }
-  const s = clampNum(stability, 0.1, 3650)
-  const d = clampNum(Number.isFinite(difficulty) ? difficulty : 5, 1, 10)
-  const t = Number.isFinite(elapsedDays) && elapsedDays > 0 ? elapsedDays : 0
-  const r = fsrsRetrievability(s, t)
-  const d0Easy = fsrsInitialDifficulty(4)
-  const deltaD = -FSRS_W[6] * (gIdx - 3)
-  const dLinear = d + deltaD * (10 - d) / 9
-  const dNext = clampNum(FSRS_W[7] * d0Easy + (1 - FSRS_W[7]) * dLinear, 1, 10)
-  if (gIdx === 1) {
-    const sFail = FSRS_W[11] *
-      Math.pow(dNext, -FSRS_W[12]) *
-      (Math.pow(s + 1, FSRS_W[13]) - 1) *
-      Math.exp(FSRS_W[14] * (1 - r))
-    const sNext = clampNum(Math.min(sFail, s), 0.1, 3650)
-    return { stability: sNext, difficulty: dNext, intervalSec: 0 }
-  }
-  let sRaw
-  if (t < 1) {
-    sRaw = s * Math.exp(FSRS_W[17] * (gIdx - 3 + FSRS_W[18])) * Math.pow(s, -FSRS_W[19])
-  } else {
-    const hardPenalty = gIdx === 2 ? FSRS_W[15] : 1
-    const easyBonus = gIdx === 4 ? FSRS_W[16] : 1
-    const gain = Math.exp(FSRS_W[8]) *
-      (11 - dNext) *
-      Math.pow(s, -FSRS_W[9]) *
-      (Math.exp(FSRS_W[10] * (1 - r)) - 1) *
-      hardPenalty * easyBonus
-    sRaw = s * (gain + 1)
-  }
-  const sNext = clampNum(sRaw, 0.1, 3650)
-  const intervalSec = Math.max(Math.round(sNext * 86400), 60)
-  return { stability: sNext, difficulty: dNext, intervalSec }
-}
-
-function boxFromStability(stability) {
-  if (stability >= 30) return 5
-  if (stability >= 14) return 4
-  if (stability >= 7) return 3
-  if (stability >= 3) return 2
-  if (stability >= 1) return 1
-  return 0
+  if (!fsrsScheduler) throw Error('Rook engine must be initialized before scheduling drills')
+  const s = Number.isFinite(stability) ? stability : 0
+  const d = Number.isFinite(difficulty) ? clampNum(difficulty, 1, 10) : 5
+  const elapsed = Number.isFinite(elapsedDays) ? elapsedDays * 86400 : 0
+  const result = fsrsScheduler(s, d, elapsed, normalizeGrade(grade) - 1, firstReview)
+  return { stability: result.stability, difficulty: result.difficulty, intervalSec: result.intervalSec }
 }
 
 function initialStabilityFromBox(box) {
@@ -530,7 +479,9 @@ export function recordDrillAttempt(drills, session, id, outcome, opts = null) {
   if (!solved) session.hadMiss = true
   session.completed = outcome !== 'missed'
   session.lastInterval = 'Due again soon'
-  if (solved && result) session.lastInterval = result.mastered ? 'Mastered' : `Next in ${result.interval}`
+  if (solved && result && result.interval !== 'now') {
+    session.lastInterval = result.mastered ? 'Mastered' : `Next in ${result.interval}`
+  }
   return first
 }
 
@@ -657,6 +608,9 @@ export function createDrills(engine) {
         box: Math.max(0, cur.box - 1),
         attempts: cur.attempts,
         solved: cur.solved,
+        stability: cur.stability,
+        difficulty: cur.difficulty,
+        lastReview: cur.lastReview,
       })
     } else {
       stage(entry.id, entry)
@@ -766,10 +720,14 @@ export function createDrills(engine) {
   function statusLabel(drill, nowSec = Math.floor(Date.now() / 1000)) {
     if (drill.due <= nowSec) return 'Due now'
     if (drill.box >= DRILL_MAX_BOX) return 'Mastered'
-    const remaining = drill.due - nowSec
-    if (remaining < 3600) return `In ${Math.max(1, Math.floor(remaining / 60))}m`
-    if (remaining < 86400) return `In ${Math.max(1, Math.floor(remaining / 3600))}h`
-    return `In ${Math.max(1, Math.round(remaining / 86400))}d`
+    return `In ${durationLabel(drill.due - nowSec)}`
+  }
+
+  function durationLabel(seconds) {
+    if (seconds <= 0) return 'now'
+    if (seconds < 3600) return `${Math.max(1, Math.floor(seconds / 60))}m`
+    if (seconds < 86400) return `${Math.floor(seconds / 3600)}h`
+    return `${Math.round(seconds / 86400)}d`
   }
 
   function intervalLabel(box) {
@@ -802,7 +760,7 @@ export function createDrills(engine) {
 
   function retrievabilityKey(d, nowSec) {
     if (!d.stability || d.stability <= 0) return 0
-    const ref = d.lastReview > 0 && nowSec > d.lastReview ? d.lastReview : d.created
+    const ref = d.lastReview > 0 ? d.lastReview : d.created
     const elapsedDays = nowSec > ref ? (nowSec - ref) / 86400 : 0
     return Math.round(clampNum(fsrsRetrievability(d.stability, elapsedDays), 0, 1) * 1e6)
   }
@@ -839,11 +797,8 @@ export function createDrills(engine) {
     if (idx < 0) return null
     const cur = list[idx]
     const gIdx = normalizeGrade(grade)
-    const first = cur.attempts === 0 || !cur.stability || cur.stability <= 0
-    const ref = cur.lastReview > 0 && nowSec > cur.lastReview ? cur.lastReview : cur.created
-    const elapsedDays = nowSec > ref ? (nowSec - ref) / 86400 : 0
-    const { stability, difficulty, intervalSec } = fsrsNextState(cur.stability, cur.difficulty, elapsedDays, grade, first)
-    const nextBox = gIdx === 1 ? 0 : boxFromStability(stability)
+    const { stability, difficulty, intervalSec, box } = scheduleReview(cur, gIdx - 1, nowSec)
+    const nextBox = gIdx === 1 ? 0 : box
     const cleanSolve = gIdx !== 1
     const updated = {
       ...cur,
@@ -861,11 +816,18 @@ export function createDrills(engine) {
       drill: updated,
       box: nextBox,
       mastered: nextBox >= DRILL_MAX_BOX,
-      interval: intervalLabel(nextBox),
+      interval: durationLabel(intervalSec),
       stability,
       difficulty,
       intervalSec,
     }
+  }
+
+  function scheduleReview(cur, gradeId, nowSec) {
+    // Match native scheduling: a missing review timestamp or a clock rollback
+    // supplies zero elapsed time, even if the drill already has Leitner history.
+    const elapsedSec = cur.lastReview > 0 && nowSec > cur.lastReview ? nowSec - cur.lastReview : 0
+    return engine.fsrsSchedule(cur.stability, cur.difficulty, elapsedSec, gradeId, cur.attempts === 0 || cur.stability <= 0)
   }
 
   function recordResult(id, cleanSolve, nowSec = Math.floor(Date.now() / 1000)) {
@@ -874,13 +836,16 @@ export function createDrills(engine) {
     if (idx < 0) return null
     const cur = list[idx]
     const nextBox = cleanSolve ? Math.min(cur.box + 1, DRILL_MAX_BOX) : 0
+    // Keep the historical box and due policy while recording the same FSRS state as native.
+    const { stability, difficulty } = scheduleReview(cur, cleanSolve ? 2 : 0, nowSec)
     const updated = {
       ...cur,
       box: nextBox,
       due: nowSec + DRILL_INTERVALS[nextBox],
       attempts: cur.attempts + 1,
       solved: cur.solved + (cleanSolve ? 1 : 0),
-      stability: initialStabilityFromBox(nextBox),
+      stability,
+      difficulty,
       lastReview: nowSec,
     }
     stage(id, updated)

@@ -1058,9 +1058,9 @@ pub fn rook_streak_puzzle(solved: u32, seed: u32, mut out: [u8]) -> u32 {
 
 @export("rook_fsrs_schedule")
 pub fn rook_fsrs_schedule(
-    stability_x100: u32,
-    difficulty_x100: u32,
-    elapsed_sec: u32,
+    stability: f64,
+    difficulty: f64,
+    elapsed_sec: f64,
     grade_id: u32,
     first: bool,
     mut out: [u8],
@@ -1071,24 +1071,21 @@ pub fn rook_fsrs_schedule(
         2 => .Good
         _ => .Easy
     }
-    let stab = stability_x100.to_f64() / 100.0
-    let diff = difficulty_x100.to_f64() / 100.0
-    let elapsed_days = elapsed_sec.to_f64() / 86_400.0
-    let (s_next, d_next, interval_sec) = fsrs_next_state(stab, diff, elapsed_days, grade, first)
+    // Raw Wasm callers can now supply NaN and infinities through the f64 ABI.
+    let s = if std.f64.is_finite(stability) { stability } else { 0.0 }
+    let d = if std.f64.is_finite(difficulty) { difficulty } else { 5.0 }
+    let elapsed_days = if std.f64.is_finite(elapsed_sec) && elapsed_sec > 0.0 {
+        elapsed_sec / 86_400.0
+    } else { 0.0 }
+    let (s_next, d_next, interval_sec) = fsrs_next_state(s, d, elapsed_days, grade, first)
     let r_now = fsrs_retrievability(s_next, elapsed_days)
-    let box_val: u64 = if s_next >= 30.0 { 5 }
-        else if s_next >= 14.0 { 4 }
-        else if s_next >= 7.0 { 3 }
-        else if s_next >= 3.0 { 2 }
-        else if s_next >= 1.0 { 1 }
-        else { 0 }
     let w = std.json.Writer.with_capacity(160)
     w.begin_object()
     w.field("stability", s_next)
     w.field("difficulty", d_next)
     w.field("retrievability", r_now)
     w.field_u64("intervalSec", interval_sec)
-    w.field_u64("box", box_val)
+    w.field_u64("box", box_from_stability(s_next))
     w.end_object()
     copy_bytes_out(w.finish_bytes(), mut out)
 }

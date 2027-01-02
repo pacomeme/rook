@@ -175,7 +175,7 @@ fn auto_grade_drill(attempt: DrillAttempt) -> DrillGrade {
     .Good
 }
 
-priv fn box_from_stability(stability: f64) -> u64 {
+fn box_from_stability(stability: f64) -> u64 {
     if stability >= 30.0 { return 5 }
     if stability >= 14.0 { return 4 }
     if stability >= 7.0 { return 3 }
@@ -270,17 +270,6 @@ fn Drill.status_label(d: Drill, now_sec: u64) -> str {
     }
     let days = (remaining + 43_200) / 86_400
     "In ${std.num.max(days, 1)}d"
-}
-
-fn drill_interval_label(box: u64) -> str {
-    match std.num.min(box, DRILL_MAX_BOX) {
-        0 => "now"
-        1 => "1 day"
-        2 => "3 days"
-        3 => "7 days"
-        4 => "14 days"
-        _ => "30 days"
-    }
 }
 
 fn Drill.advice(d: Drill) -> Advice {
@@ -676,84 +665,45 @@ fn bookmark_moment_drill(mut deck: Vec<Drill>, source: Position, a: Advice, now_
     upsert_drill(mut deck, move drill, now_sec)
 }
 
-fn record_drill_grade(mut deck: Vec<Drill>, id: u64, grade: DrillGrade, now_sec: u64) -> Option<Drill> {
+// Both policies record the same FSRS history; only their box and due policy differs.
+priv fn update_drill(move drill: Drill, grade: DrillGrade, now_sec: u64, leitner: bool) -> Drill {
+    let cur = move drill
+    let first_review = cur.attempts == 0 || cur.stability <= 0.0
+    let elapsed_days = if cur.last_review > 0 && now_sec > cur.last_review {
+        (now_sec - cur.last_review).to_f64() / 86_400.0
+    } else { 0.0 }
+    let (next_s, next_d, fsrs_interval) = fsrs_next_state(cur.stability, cur.difficulty, elapsed_days, grade, first_review)
+    let clean = grade != .Again
+    let next_box = if leitner {
+        if clean { std.num.min(cur.box + 1, DRILL_MAX_BOX) } else { 0 }
+    } else if clean { box_from_stability(next_s) } else { 0 }
+    let interval = if leitner { DRILL_INTERVALS[next_box] } else { fsrs_interval }
+    cur.due = if now_sec <= std.u64.MAX - interval { now_sec + interval } else { std.u64.MAX }
+    cur.box = next_box
+    cur.attempts += 1
+    if clean { cur.solved += 1 }
+    cur.stability = next_s
+    cur.difficulty = next_d
+    cur.last_review = now_sec
+    cur
+}
+
+priv fn record_drill(mut deck: Vec<Drill>, id: u64, grade: DrillGrade, now_sec: u64, leitner: bool) -> Option<Drill> {
     for i in 0..deck.len() {
         if deck[i].id != id { continue }
-        let cur = deck[i].clone()
-        let first_review = cur.attempts == 0 || cur.stability <= 0.0
-        let elapsed_days = if cur.last_review > 0 && now_sec > cur.last_review {
-            (now_sec - cur.last_review).to_f64() / 86_400.0
-        } else { 0.0 }
-        let (next_s, next_d, interval_sec) = fsrs_next_state(cur.stability, cur.difficulty, elapsed_days, grade, first_review)
-        let next_due = if now_sec <= std.u64.MAX - interval_sec { now_sec + interval_sec } else { std.u64.MAX }
-        let next_box: u64 = if grade == .Again { 0 } else { box_from_stability(next_s) }
-        let updated = Drill {
-            id: cur.id,
-            fen: cur.fen,
-            played: cur.played,
-            best: cur.best,
-            kind: cur.kind,
-            created: cur.created,
-            due: next_due,
-            box: next_box,
-            attempts: cur.attempts + 1,
-            solved: cur.solved + (if grade == .Again { 0 } else { 1 }),
-            line: cur.line,
-            motif: cur.motif,
-            nudge: cur.nudge,
-            detail: cur.detail,
-            stability: next_s,
-            difficulty: next_d,
-            last_review: now_sec,
-            setup_fen: cur.setup_fen,
-            setup_move: cur.setup_move,
-            drill_kind: cur.drill_kind,
-        }
+        let updated = update_drill(deck[i].clone(), grade, now_sec, leitner)
         deck[i] = updated.clone()
         return .Some(updated)
     }
     .None
 }
 
+fn record_drill_grade(mut deck: Vec<Drill>, id: u64, grade: DrillGrade, now_sec: u64) -> Option<Drill> {
+    record_drill(mut deck, id, grade, now_sec, false)
+}
+
 fn record_drill_result(mut deck: Vec<Drill>, id: u64, clean_solve: bool, now_sec: u64) -> Option<Drill> {
-    for i in 0..deck.len() {
-        if deck[i].id != id { continue }
-        let cur = deck[i].clone()
-        let next_box: u64 = if clean_solve { std.num.min(cur.box + 1, DRILL_MAX_BOX) } else { 0 }
-        let interval = DRILL_INTERVALS[next_box]
-        let next_due = if now_sec <= std.u64.MAX - interval { now_sec + interval } else { std.u64.MAX }
-        let first_review = cur.attempts == 0 || cur.stability <= 0.0
-        let elapsed_days = if cur.last_review > 0 && now_sec > cur.last_review {
-            (now_sec - cur.last_review).to_f64() / 86_400.0
-        } else { 0.0 }
-        let grade: DrillGrade = if clean_solve { .Good } else { .Again }
-        let (next_s, next_d, _) = fsrs_next_state(cur.stability, cur.difficulty, elapsed_days, grade, first_review)
-        let updated = Drill {
-            id: cur.id,
-            fen: cur.fen,
-            played: cur.played,
-            best: cur.best,
-            kind: cur.kind,
-            created: cur.created,
-            due: next_due,
-            box: next_box,
-            attempts: cur.attempts + 1,
-            solved: cur.solved + (if clean_solve { 1 } else { 0 }),
-            line: cur.line,
-            motif: cur.motif,
-            nudge: cur.nudge,
-            detail: cur.detail,
-            stability: next_s,
-            difficulty: next_d,
-            last_review: now_sec,
-            setup_fen: cur.setup_fen,
-            setup_move: cur.setup_move,
-            drill_kind: cur.drill_kind,
-        }
-        deck[i] = updated.clone()
-        return .Some(updated)
-    }
-    .None
+    record_drill(mut deck, id, if clean_solve { .Good } else { .Again }, now_sec, true)
 }
 
 fn remove_drill(mut deck: Vec<Drill>, id: u64) -> bool {
@@ -804,7 +754,7 @@ priv fn drill_retrievability_key(d: Drill, now_sec: u64) -> u64 {
     if d.stability <= 0.0 { return 0 }
     let elapsed_days = if d.last_review > 0 && now_sec > d.last_review {
         (now_sec - d.last_review).to_f64() / 86_400.0
-    } else if now_sec > d.created {
+    } else if d.last_review == 0 && now_sec > d.created {
         (now_sec - d.created).to_f64() / 86_400.0
     } else { 0.0 }
     let r = fsrs_retrievability(d.stability, elapsed_days)

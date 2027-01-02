@@ -385,10 +385,8 @@ fn Board.record_active_drill(mut b: Board, outcome: DrillOutcome) {
                     result
                 } else { .None }
                 label = if !clean { "Due again soon" }
-                else if updated is .Some(d) {
-                    if d.mastered() { "Mastered" }
-                    else { "Next in ${drill_interval_label(d.box)}" }
-                } else { "" }
+                else if updated is .Some(d) { d.status_label(b.clock_sec) }
+                else { "" }
             }
             let pending_wp = b.woodpecker.take()
             if move pending_wp is .Some(wp) {

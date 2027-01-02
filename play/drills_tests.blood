@@ -143,6 +143,19 @@ test "harvest captures only focused human mistakes, deduplicates, and summarizes
     assert deck.is_empty()
 }
 
+test "fsrs precise late review bridge vectors" {
+    let grades: [DrillGrade; 4] = [.Again, .Hard, .Good, .Easy]
+    let stabilities: [f64; 4] = [0.9441362245722995, 17.07922715714461, 36.723423808256904, 85.21969661115915]
+    let difficulties: [f64; 4] = [8.059420207038135, 6.089876769624568, 4.120333332211, 2.1507898947974318]
+    let intervals: [u64; 4] = [0, 1475645, 3172904, 7362982]
+    for i in 0..4 {
+        let (s, d, interval) = fsrs_next_state(2.3065123456789, 4.123456789, 1234567.125 / 86400.0, grades[i], false)
+        assert (s - stabilities[i]).abs() < 0.000000000001
+        assert (d - difficulties[i]).abs() < 0.000000000001
+        assert interval == intervals[i]
+    }
+}
+
 test "fsrs-6 retrievability, state monotonicity, auto-grading, and graded reviews" {
     // Retrievability boundary and decay checks.
     assert fsrs_retrievability(0.0, 1.0) == 0.0
