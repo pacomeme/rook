@@ -127,14 +127,7 @@ priv fn Game.snapshot(g: Game, variant: Option<VariantGame>) -> std.bytes.Bytes 
         cap.field_str("black", captured_letters(cap_black, false))
     }
     w.field_u64("quiet", p.quiet)
-    let key = p.layout.identity()
-    let hash = p.layout.zobrist()
-    let reps: u64 = 0
-    for i in 0..p.history.len() {
-        if i < p.history_hashes.len() && p.history_hashes[i] != hash { continue }
-        if p.history[i] == key { reps += 1 }
-    }
-    w.field_u64("reps", reps)
+    w.field_u64("reps", p.repetition_count())
     w.field_str("spoken", p.spoken_last(.Concise))
     if p.opening_info() is .Some(info) {
         w.field_object("opening") { mut opening =>

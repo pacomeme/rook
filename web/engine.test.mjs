@@ -122,6 +122,25 @@ test('launch, rejected moves, interrupted reply and restart', async t => {
   assert.deepEqual(game.state(), start);
 });
 
+test('snapshot repetition treats only legal en passant and retained castling rights as distinct', async t => {
+  const game = await opening(t, 'Two players');
+  const knightCycle = [[62, 45], [6, 21], [45, 62], [21, 6]];
+  for (const [backRank, expected] of [['4k1n1', 1], ['k3r1n1', 2]]) {
+    assert.ok(game.importFen(`${backRank}/8/8/3pP3/8/8/8/4K1N1 w - d6 0 1`));
+    assert.equal(game.state().reps, 1);
+    for (const [from, to] of knightCycle) assert.ok(game.move(from, to));
+    assert.equal(game.state().reps, expected);
+  }
+
+  assert.ok(game.importFen('4k1n1/8/8/8/8/8/8/4K2R w K - 0 1'));
+  const rookCycle = [[63, 55], [6, 21], [55, 63], [21, 6]];
+  for (const [from, to] of rookCycle) assert.ok(game.move(from, to));
+  assert.equal(game.state().reps, 1);
+  assert.equal(game.state().quiet, 4);
+  for (const [from, to] of rookCycle) assert.ok(game.move(from, to));
+  assert.equal(game.state().reps, 2);
+});
+
 for (const level of ['Beginner', 'Easy', 'Normal', 'Hard', 'Adaptive']) {
   test(`${level}: play a legal reply once and undo the pair`, async t => {
     const game = await opening(t, `Computer · ${level}`);

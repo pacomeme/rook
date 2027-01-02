@@ -159,6 +159,7 @@ fn Layout.identity(layout: Layout) -> Layout {
     key
 }
 
+@budget(max_heap_allocs: 0)
 priv fn Position.count(p: Position, key: Layout, hash: u64) -> u64 {
     let n: u64 = 0
     for i in 0..p.history.len() {
@@ -168,9 +169,18 @@ priv fn Position.count(p: Position, key: Layout, hash: u64) -> u64 {
     n
 }
 
+@budget(max_heap_allocs: 0)
+fn Position.repetition_count(p: Position) -> u64 {
+    let (key, hash) = p.layout.repetition_key()
+    p.count(key, hash)
+}
+
 priv fn Position.record(mut p: Position) {
-    let key = p.layout.identity()
-    let hash = p.layout.zobrist()
+    // Keep the hashes a positional prefix when continuing legacy history.
+    for i in p.history_hashes.len()..p.history.len() {
+        p.history_hashes.push(p.history[i].zobrist())
+    }
+    let (key, hash) = p.layout.repetition_key()
     p.history.push(key.clone())
     p.history_hashes.push(hash)
     let side = p.layout.turn
@@ -245,10 +255,11 @@ fn Position.claimable(p: Position, intended: Option<Move>) -> Option<Draw> {
     if intended is .Some(m) {
         let .Some(next) = p.layout.after(m) else { return .None }
         if p.layout.resets(m) { return .None }
-        if p.count(next.identity(), next.zobrist()) >= 2 { return .Some(.Threefold) }
+        let (key, hash) = next.repetition_key()
+        if p.count(key, hash) >= 2 { return .Some(.Threefold) }
         if p.quiet >= 99 { return .Some(.Fifty) }
     } else {
-        if p.count(p.layout.identity(), p.layout.zobrist()) >= 3 { return .Some(.Threefold) }
+        if p.repetition_count() >= 3 { return .Some(.Threefold) }
         if p.quiet >= 100 { return .Some(.Fifty) }
     }
     .None

@@ -126,6 +126,15 @@ fn Layout.zobrist(p: Layout) -> u64 {
     FastBoard.from_layout(p).key()
 }
 
+// Build the exact identity and its hash from one board conversion.
+@budget(max_heap_allocs: 0)
+fn Layout.repetition_key(p: Layout) -> (Layout, u64) {
+    let board = FastBoard.from_layout(p)
+    let identity = p.clone()
+    if p.ep.is_some() && !board.has_legal_ep() { identity.ep = .None }
+    (identity, board.key())
+}
+
 @budget(max_heap_allocs: 0)
 fn Layout.attackers(p: Layout, sq: Square, by: Side) -> u64 {
     FastBoard.geometry(p).attackers(sq, if by == .White { WHITE_IDX } else { BLACK_IDX })
