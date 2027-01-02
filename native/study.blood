@@ -998,33 +998,8 @@ fn Board.study(mut b: Board, tool: Tool) {
                 b.notice = "Could not start Chess960."
                 return
             }
-            b.search = .None
-            b.bot_tt = .None
-            b.generation += 1
-            b.frame_generation += 1
-            b.stop_review_pass()
-            b.clear_marks()
-            b.clear_premove()
-            b.review = .None
-            b.review_overlays = ReviewOverlays {}
-            b.variation = .None
-            b.drill_session = .None
-            b.woodpecker = .None
-            b.streak_active = false
-            b.ephemeral_drills = []
-            b.active_story = .None
-            b.story_key_list = []
-            b.story_cursor = 0
-            b.active_story_idx = .None
-            b.story_feedback = .None
-            b.active_tabiya = .None
-            b.resistance = .None
-            b.dojo_mirror_fen = .None
-            b.endgame_lens_on = false
-            b.plan_arrows_on = false
+            b.reset_play_context()
             b.game.position = move pos
-            b.game.gesture = .Idle
-            b.game.glide = .None
             b.game_id = 0
             b.rotated = false
             b.dirty_document = true

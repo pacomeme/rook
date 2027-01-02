@@ -810,6 +810,67 @@ test "opening and endgame practice return to the live position and its saved ide
     }
 }
 
+test "direct chess960 clears previous play context and invalidates timers" {
+    let cmds = ui.Cmds.new<Msg>()
+    let b = bot_board(true)
+    b.update(.Tool { tool: .StartVariant { variant: .ThreeCheck } }, mut cmds, 0)
+    assert b.variant_game.is_some()
+    let old_frame = b.frame_generation
+    b.update(.Tool { tool: .Chess960 }, mut cmds, 0)
+    assert b.variant_game.is_none()
+    assert b.frame_generation > old_frame
+
+    b.update(.Tool { tool: .StartHandicap { preset: .KnightOdds } }, mut cmds, 0)
+    assert b.handicap_config.preset == .KnightOdds
+    b.update(.Tool { tool: .Chess960 }, mut cmds, 0)
+    assert b.handicap_config.preset == .None
+    assert b.game.position.root_fen.is_some()
+
+    b.update(.Tool { tool: .StartStory { index: 0 } }, mut cmds, 0)
+    assert b.active_story.is_some()
+    b.update(.Tool { tool: .Chess960 }, mut cmds, 0)
+    assert b.active_story.is_none() && b.story_key_list.is_empty()
+    b.update(.Tool { tool: .CctRadar }, mut cmds, 0)
+    assert b.etude_mode == .CctRadar
+    b.update(.Tool { tool: .Chess960 }, mut cmds, 0)
+    assert b.etude_mode == .None && b.cct_active_radar.is_none()
+
+    // Black's opening turn queues a Think at ply zero on both boards.
+    let computer = bot_board(true)
+    computer.game.human = .Black
+    computer.game.level = .Hard
+    computer.game.style = .Tactician
+    computer.game.adaptive = 725
+    computer.update(.Tool { tool: .Flip }, mut cmds, 0)
+    let old = bot_timer(mut cmds, 1000000)
+    assert old is .Think { ply: 0, .. }
+    computer.update(.Tool { tool: .Chess960 }, mut cmds, 0)
+    let current = bot_timer(mut cmds, 1000000)
+    assert current is .Think { generation, ply: 0 } && generation == computer.generation
+    assert computer.game.mode == .Computer && computer.game.human == .Black
+    assert computer.game.level == .Hard && computer.game.style == .Tactician && computer.game.adaptive == 725
+    let position = computer.game.record()
+    computer.update(old, mut cmds, 0)
+    assert cmds.is_empty() && computer.search.is_some() && computer.game.record() == position
+}
+
+test "direct chess960 replaces live review with pending analysis and retry advice" {
+    let b = bot_board(true)
+    let cmds = ui.Cmds.new<Msg>()
+    assert b.load_document("1. f3 e5 2. g4 Qh4# 0-1", false)
+    b.update(.Tool { tool: .Analyze }, mut cmds, 0)
+    assert b.review.is_some() && b.retry_moment.is_some() && b.retry_hidden
+    let old = bot_timer(mut cmds, 1000000)
+    assert old is .ReviewTick { .. }
+
+    b.update(.Tool { tool: .Chess960 }, mut cmds, 0)
+    assert b.review.is_none() && b.review_pass.is_none()
+    assert b.retry_moment.is_none() && !b.retry_hidden && b.advice.is_none()
+    let position = b.game.record()
+    b.update(old, mut cmds, 0)
+    assert cmds.is_empty() && b.review_pass.is_none() && b.game.record() == position
+}
+
 test "chess960, endgame dojo, master stories, opening plans, and study pgn work end-to-end" {
     let cmds = ui.Cmds.new<Msg>()
     let b = bot_board(true)
