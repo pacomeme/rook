@@ -258,11 +258,7 @@ priv fn MomentKind.web_name(k: MomentKind) -> str {
 priv fn write_refutation(mut w: std.json.Writer, opt: Option<Move>) {
     if opt is .Some(r) {
         w.field_object("refutation") { mut ref_obj =>
-            ref_obj.field_u64("from", r.origin)
-            ref_obj.field_u64("to", r.target)
-            if r.promotion is .Some(rp) {
-                ref_obj.field_str("promotion", rp.kind().letter())
-            }
+            write_move_fields(mut ref_obj, r, .Omit)
         }
     } else {
         w.field_null("refutation")
@@ -273,18 +269,21 @@ priv fn write_line(mut w: std.json.Writer, moves: Vec<Move>) {
     w.field_array("line") { mut line =>
         for lm in moves {
             line.begin_object()
-            write_move_fields(mut line, lm)
+            write_move_fields(mut line, lm, .WriteNull)
             line.end_object()
         }
     }
 }
 
-priv fn write_move_fields(mut w: std.json.Writer, m: Move) {
+@derive(Copy)
+priv enum MissingPromotion { Omit, WriteNull }
+
+priv fn write_move_fields(mut w: std.json.Writer, m: Move, missing: MissingPromotion) {
     w.field_u64("from", m.origin)
     w.field_u64("to", m.target)
     if m.promotion is .Some(promo) {
         w.field_str("promotion", promo.kind().letter())
-    } else { w.field_null("promotion") }
+    } else if missing is .WriteNull { w.field_null("promotion") }
 }
 
 priv fn write_focal(mut w: std.json.Writer, focal: [Option<Square>; 2]) {
@@ -297,7 +296,7 @@ priv fn write_focal(mut w: std.json.Writer, focal: [Option<Square>; 2]) {
 
 priv fn write_advice_fields(mut w: std.json.Writer, a: Advice) {
     w.field_u64("ply", a.ply)
-    write_move_fields(mut w, a.suggestion)
+    write_move_fields(mut w, a.suggestion, .WriteNull)
     w.field_str("title", a.title)
     w.field_str("detail", a.detail)
     w.field_str("nudge", a.nudge)
@@ -448,7 +447,7 @@ pub fn rook_threat(handle: u64, mut out: [u8]) -> u32 {
         }
         let w = std.json.Writer.with_capacity(256)
         w.begin_object()
-        write_move_fields(mut w, t.threat)
+        write_move_fields(mut w, t.threat, .WriteNull)
         w.field_str("title", t.title)
         w.field_str("detail", t.detail)
         write_focal(mut w, t.focal)
@@ -550,7 +549,7 @@ pub fn rook_check_blunder(
         w.begin_object()
         w.field_str("title", bw.title)
         w.field_str("detail", bw.detail)
-        write_move_fields(mut w, bw.move_played)
+        write_move_fields(mut w, bw.move_played, .WriteNull)
         write_refutation(mut w, bw.refutation)
         write_line(mut w, bw.line)
         w.end_object()
@@ -825,7 +824,7 @@ priv fn write_pgn_study(mut w: std.json.Writer, study: PgnStudy, key_plies: Opti
             ns.begin_object()
             ns.field_u64("ply", n.ply)
             ns.field_str("san", n.san)
-            write_move_fields(mut ns, n.mov)
+            write_move_fields(mut ns, n.mov, .WriteNull)
             if n.parent is .Some(par) { ns.field_u64("parent", par) } else { ns.field_null("parent") }
             if n.next is .Some(nxt) { ns.field_u64("next", nxt) } else { ns.field_null("next") }
             write_pgn_annotation(mut ns, n.annotation)
@@ -850,7 +849,7 @@ priv fn write_offline_puzzle(mut w: std.json.Writer, p: OfflinePuzzle) {
     w.field_u64("themes", p.themes)
     w.field_str("fen", p.fen)
     w.field_object("setup") { mut s =>
-        write_move_fields(mut s, p.setup)
+        write_move_fields(mut s, p.setup, .WriteNull)
     }
     write_line(mut w, p.line)
     w.field_str("motif", p.motif)
@@ -1164,7 +1163,7 @@ pub fn rook_endgame_lens(handle: u64, mut out: [u8]) -> u32 {
         }
         if kpk_best is .Some(bm) {
             w.field_object("kpkBest") { mut b =>
-                write_move_fields(mut b, bm)
+                write_move_fields(mut b, bm, .WriteNull)
             }
         } else {
             w.field_null("kpkBest")
@@ -1326,7 +1325,7 @@ priv fn write_move_list_array(mut w: std.json.Writer, name: str, moves: Vec<Move
     w.field_array(name) { mut arr =>
         for m in moves {
             arr.begin_object()
-            write_move_fields(mut arr, m)
+            write_move_fields(mut arr, m, .WriteNull)
             arr.end_object()
         }
     }
@@ -1387,7 +1386,7 @@ pub fn rook_counterfactual(
         w.begin_object()
         w.field_str("attemptSan", cf.attempt_san)
         if cf.reply is .Some(r) {
-            w.field_object("reply") { mut ro => write_move_fields(mut ro, r) }
+            w.field_object("reply") { mut ro => write_move_fields(mut ro, r, .WriteNull) }
         } else {
             w.field_null("reply")
         }
@@ -1631,7 +1630,7 @@ pub fn rook_blind_tactic(handle: u64, rewind_plies: u32, mut out: [u8]) -> u32 {
         }
         w.field_str("solutionUci", move_uci_str(bt.solution))
         w.field_str("solutionSan", bt.solution_san)
-        w.field_object("solution") { mut sm => write_move_fields(mut sm, bt.solution) }
+        w.field_object("solution") { mut sm => write_move_fields(mut sm, bt.solution, .WriteNull) }
         w.end_object()
         w.finish_bytes()
     }
@@ -1898,7 +1897,7 @@ pub fn rook_pack_inspect(pack: [u8], kind: u32, mut out: [u8]) -> u32 {
                     s.field_u64("rating", entry.rating)
                     s.field_u64("themes", entry.themes)
                     s.field_str("fen", p.fen())
-                    s.field_object("setup") { mut su => write_move_fields(mut su, entry.setup) }
+                    s.field_object("setup") { mut su => write_move_fields(mut su, entry.setup, .WriteNull) }
                     write_line(mut s, entry.line)
                 }
             } else {
@@ -1924,7 +1923,7 @@ pub fn rook_pack_inspect(pack: [u8], kind: u32, mut out: [u8]) -> u32 {
                     s.field_u64("masterWhitePct", entry.master_white_pct)
                     s.field_u64("clubWhitePct", entry.club_white_pct)
                     if entry.top_move is .Some(tm) {
-                        s.field_object("topMove") { mut mo => write_move_fields(mut mo, tm) }
+                        s.field_object("topMove") { mut mo => write_move_fields(mut mo, tm, .WriteNull) }
                     } else {
                         s.field_null("topMove")
                     }

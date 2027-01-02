@@ -212,6 +212,7 @@ test('retry distinguishes promotion choices without committing them', async t =>
   const move = { from: 8, to: 0, promotion: 'N' };
   const result = game.checkRetry(move, move);
   assert.equal(result.title, 'Found the idea');
+  assert.equal(result.refutation, null);
   assert.equal(game.checkRetry({ ...move, promotion: 'n' }, move).accepted, true);
   assert.equal(game.checkRetry({ from: 8, to: 0 }, { from: 8, to: 0 }).accepted, true);
   assert.equal(game.record(), record);
@@ -253,6 +254,7 @@ test('async hints, blunder guard line, and promotion refutation serialize cleanl
   assert.equal(game.hintStart(), 2);
   const bookHint = game.hintResult();
   assert.equal(bookHint.title, 'Take the center');
+  assert.equal(bookHint.promotion, null);
   assert.match(bookHint.detail, /center/);
   assert.doesNotMatch(bookHint.nudge, /\b[de]4\b/);
   assert.ok(game.state().legal.some(([a, b]) => a === bookHint.from && b === bookHint.to));
@@ -296,6 +298,7 @@ test('async hints, blunder guard line, and promotion refutation serialize cleanl
   assert.equal(warn.refutation?.from, 55);
   assert.equal(warn.refutation?.to, 63);
   assert.equal(warn.refutation?.promotion, 'Q');
+  assert.deepEqual(warn.line[0], { from: 48, to: 40, promotion: null });
   const before = game.fen();
   const frames = game.previewLine(warn.line);
   assert.equal(frames[1].cells[63], 'q');
