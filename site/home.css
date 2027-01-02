@@ -22,11 +22,11 @@ body {
 .site a { color: inherit; text-decoration: none; }
 .site a:hover { color: var(--accent); }
 .site :is(a, aside button, ol):focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
-nav, nav a, .actions, .actions a, .credits { display: flex; align-items: center; }
-nav, .credits { gap: 28px; font-size: 1.15rem; color: var(--muted); }
-nav { padding: 22px 0 clamp(32px, 5vh, 64px); }
-nav a { min-height: 40px; }
-nav .brand { color: #fffcf4; margin-right: auto; font-size: 1.75rem; font-weight: 650; letter-spacing: -.05em; gap: 8px; }
+.site > nav, .site > nav a, .actions, .actions a, .credits { display: flex; align-items: center; }
+.site > nav, .credits { gap: 28px; font-size: 1.15rem; color: var(--muted); }
+.site > nav { padding: 22px 0 clamp(32px, 5vh, 64px); }
+.site > nav a { min-height: 40px; }
+.site > nav .brand { color: #fffcf4; margin-right: auto; font-size: 1.75rem; font-weight: 650; letter-spacing: -.05em; gap: 8px; }
 .brand svg { width: 25px; height: 27px; }
 .intro { padding: 0 0 12px; }
 .intro img {
@@ -87,16 +87,16 @@ main {
   width: 100%;
   padding: 0;
   display: grid;
-  grid-template-columns: 1fr auto;
+  grid-template-columns: minmax(0, 1fr);
   border-radius: 12px;
   box-shadow: 0 0 0 1px #ffffff24, 0 18px 48px #0005;
 }
-header, footer { height: 46px; margin: 0; color: #d3d4cf; padding: 0 6px; background: #191b1a; }
-header { grid-area: 1 / 2; border-radius: 0 12px 0 0; }
-footer { grid-area: 1 / 1; border-radius: 12px 0 0; }
-header h1 { display: none; }
-header .tool, footer .tool { min-height: 42px; font-weight: 450; }
-#expand { margin: 0; }
+main > header {
+  grid-area: 1 / 1;
+  border-radius: 12px 12px 0 0;
+  background: #191b1a;
+}
+main > footer { margin: 0; }
 #game { grid-column: 1 / -1; border-radius: 0 0 12px 12px; overflow: clip; }
 aside { min-width: 0; }
 aside h2, #desktop h2 { margin: 0; font-size: 2.6rem; font-weight: 570; line-height: 1.1; letter-spacing: -.045em; }
@@ -224,7 +224,7 @@ aside h2, #desktop h2 { margin: 0; font-size: 2.6rem; font-weight: 570; line-hei
 @media (max-width: 900px) {
   .site { width: min(92%, 580px); }
   .site:not(:has(#play:target)) { display: block; }
-  nav { padding: 12px 0 32px; gap: 20px; font-size: 1.05rem; }
+  .site > nav { padding: 12px 0 32px; gap: 20px; font-size: 1.05rem; }
   .intro { padding-bottom: 36px; }
   .intro img { float: right; width: 22%; margin: 0; }
   .intro h1 { font-size: clamp(2.65rem, 10vw, 4.3rem); }
@@ -247,8 +247,8 @@ aside h2, #desktop h2 { margin: 0; font-size: 2.6rem; font-weight: 570; line-hei
   .credits { font-size: 1.05rem; gap: 16px; margin-top: 48px; }
 }
 @media (max-width: 460px) {
-  nav { padding-bottom: 20px; }
-  nav .sets-link { display: none; }
+  .site > nav { padding-bottom: 20px; }
+  .site > nav .sets-link { display: none; }
   .intro { padding-bottom: 24px; }
   .intro p { margin: 14px 0 20px; font-size: 1.2rem; }
   .actions a { flex: auto; padding-inline: 8px; font-size: 1.05rem; gap: 6px; min-height: 44px; }
@@ -279,8 +279,6 @@ aside h2, #desktop h2 { margin: 0; font-size: 2.6rem; font-weight: 570; line-hei
     padding-bottom: 0;
   }
   #play:target main { grid-area: 1 / 1 / 3; }
-  #play:target :is(header, footer) { height: 40px; }
-  #play:target :is(header, footer) .tool { min-height: 40px; }
   #play:target > .back { grid-area: 1 / 2; align-self: center; padding: 10px 0; color: var(--muted); }
   #play:target > .back:hover { color: var(--accent); }
   #play:target aside { grid-area: 2 / 2; margin-top: 24px; }
@@ -288,17 +286,38 @@ aside h2, #desktop h2 { margin: 0; font-size: 2.6rem; font-weight: 570; line-hei
   #play:target #history ol { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #history ol button { font-size: clamp(1rem, 1.5vw, 1.15rem); }
 }
-#play :is(#shortcuts-btn, #palette-btn) span { display: none; }
-#play :is(header, footer) .tool { white-space: nowrap; }
-/* The hosted board shares a single row between navigation and game actions. */
-@container game-window (width < 420px) {
-  #play :is(header, footer) .tool { padding-inline: 5px; }
-  #play #help { font-size: 0; gap: 0; }
-  #play #help svg { display: block; }
-}
-@container game-window (width < 350px) {
-  #play #new { font-size: 0; gap: 0; }
-  #play #new svg { display: block; }
+@media (min-width: 780px) and (min-height: 561px) and (display-mode: browser) {
+  #play:target { container-type: inline-size; }
+  #play:target:has(#finish:not([hidden]), #review.result-review:not([hidden]), #strip.retry) {
+    /* Keep main's inline size equal to the board for the header queries.
+       Size the extra track from #play; containment on main precludes subgrid. */
+    & main {
+      grid-template-columns: 100% calc(94cqw - 100%);
+      column-gap: 6cqw;
+      box-shadow: none;
+    }
+    & > aside { display: none; }
+    & main > :is(header, footer) { grid-column: 1; }
+    & #game {
+      display: grid;
+      grid-template-columns: subgrid;
+      overflow: visible;
+      box-shadow: none;
+    }
+    & #board { grid-area: 1 / 1; }
+    & #strip { grid-area: 2 / 1; }
+    & #folio-col {
+      grid-area: 1 / 2 / 3;
+      display: flex;
+      flex-direction: column;
+      align-self: start;
+      gap: 8px;
+      min-width: 0;
+    }
+    & #folio-col > .rail { border: 1px solid #ffffff18; border-radius: 12px; }
+    & #guard-prompt div { flex-basis: 180px; }
+    & #guard-prompt { justify-content: end; }
+  }
 }
 @media (display-mode: fullscreen) {
   body { display: grid; background: #0c0c0e; }
@@ -307,7 +326,6 @@ aside h2, #desktop h2 { margin: 0; font-size: 2.6rem; font-weight: 570; line-hei
   .site > :not(#play), #play:target > .back, aside, footer { display: none; }
   #play, #play:target { display: block; padding: 0; max-width: none; }
   main { display: block; width: min(100vw, max(260px, 100svh - 224px)); }
-  header { justify-content: flex-end; border-radius: 12px 12px 0 0; }
 }
 @media (max-height: 560px) and (min-width: 560px) and (orientation: landscape) {
   .site:has(#play:target) { width: 100%; margin-block: 0; align-self: start; }
@@ -316,15 +334,12 @@ aside h2, #desktop h2 { margin: 0; font-size: 2.6rem; font-weight: 570; line-hei
     max-width: min(100%, var(--side) + 300px);
     margin: auto;
     grid-template-columns: var(--side) 1fr;
-    grid-template-rows: 40px calc(var(--side) + 16px) 40px;
+    grid-template-rows: 90px calc(var(--side) - 34px) 40px;
     gap: 0;
     padding: 0;
   }
   #play:target main { grid-area: 1 / 1 / 4 / 3; }
   #play:target > .back { grid-area: 3 / 2; justify-self: end; position: relative; z-index: 1; padding: 8px; font-size: 1rem; }
-  #play:target footer { padding-right: 108px; }
-  #play:target #help svg { display: none; }
-  #play:target footer .tool { padding-inline: 4px; }
   #play:target aside {
     grid-area: 2 / 2;
     position: relative;

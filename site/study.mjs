@@ -108,6 +108,79 @@ export function createHistory(engine) {
   }
 }
 
+export function moveNumber(moves, ply) {
+  return moves[ply]?.match(/^\d+(?=\.)/)?.[0] ?? String(Math.floor(ply / 2) + 1)
+}
+
+export function isReviewMistake(moment, entry) {
+  if (moment.kind !== 'TurningPoint' && moment.kind !== 'MissedChance') return false
+  // A played mating move may be returned as a fallback highlight.
+  return !entry?.endsWith('#')
+}
+
+function moveSide(entry) {
+  return /^\d+\.\.\./.test(entry) ? 'black' : 'white'
+}
+
+// The engine can include the opponent's moments even with a focus side.
+// Use the actual scoresheet because a FEN can start with Black to play.
+export function postgameMoments(moments, moves, focusSide) {
+  return moments.filter(moment => {
+    const entry = moves[moment.ply]
+    return entry && (!focusSide || moveSide(entry) === focusSide) &&
+      (moment.kind === 'ResourcefulSave' || isReviewMistake(moment, entry))
+  })
+}
+
+export function selectPostgameMoment(moments, moves, focusSide) {
+  let best = null
+  let bestScore = -Infinity
+  for (const moment of postgameMoments(moments, moves, focusSide)) {
+    const entry = moves[moment.ply]
+    const save = moment.kind === 'ResourcefulSave'
+    const mate = moment.title === 'Missed mate' || moment.title === 'Allowed mate'
+    const drop = Math.max(0, (moment.winBefore ?? 50) - (moment.winAfter ?? 50))
+    const score = save ? -1 : drop + (mate ? 100 : 0)
+    if (score > bestScore) {
+      best = { moment, entry, side: moveSide(entry), save, number: moveNumber(moves, moment.ply) }
+      bestScore = score
+    }
+  }
+  return best
+}
+
+// Rematch and New game clear Wasm's review. Finish interrupted games on a
+// separate instance, one ply per frame, without swapping the live position.
+export function createHarvestQueue(drills, openEngine, nextFrame) {
+  const pending = new Map()
+  return async (record, moves, side) => {
+    if (pending.has(record)) return 0
+    if (pending.size >= maxPending) throw Error('Too many pending game reviews')
+    pending.set(record, { moves: moves.slice(), side })
+    if (pending.size > 1) return 0
+    let analysis
+    let added = 0
+    try {
+      analysis = await openEngine()
+      for (const [source, game] of pending) {
+        if (!analysis.loadRecord(source) || !analysis.reviewStart()) throw Error('Could not restart game review')
+        let status = 1
+        while (status === 1) {
+          if (!await nextFrame()) return added
+          status = analysis.reviewStep(1, 8000)
+        }
+        if (status !== 2) throw Error('Interrupted game review failed')
+        added += drills.harvest(source, game.moves, analysis.reviewData().moments, game.side)
+        pending.delete(source)
+      }
+      return added
+    } finally {
+      pending.clear()
+      analysis?.dispose()
+    }
+  }
+}
+
 // The engine holds only the displayed position. Keep both the untouched
 // game and the full review line so stepping backwards never loses the tail.
 export function createStudy(engine) {
@@ -116,15 +189,17 @@ export function createStudy(engine) {
   let practice = false
 
   function snapshot() {
-    return { record: engine.record(), moves: engine.state().moves }
+    const { moves, over } = engine.state()
+    return { record: engine.record(), moves, over }
   }
 
   function seek(ply, main = false) {
     const before = snapshot()
     const source = main ? original : line ?? before
-    if (!source || ply < 0 || ply > source.moves.length) return false
+    if (!source?.record || !Number.isInteger(ply) || ply < 0 || ply > source.moves.length) return false
     if (source !== before && !engine.loadRecord(source.record)) return false
-    if (!engine.seek(ply)) {
+    // Replaying just the moves would lose resignation and agreed draws.
+    if (!(source.over && ply === source.moves.length) && !engine.seek(ply)) {
       if (!engine.loadRecord(before.record)) throw Error('Could not restore the position after review')
       return false
     }
@@ -180,6 +255,7 @@ export function createStudy(engine) {
   return {
     reset, seek, enterDrill, enterOpening, enterPgn,
     get active() { return !!original },
+    get originalOver() { return original?.over ?? false },
     get practice() { return practice },
     get variation() { return !!original && line !== original },
     get fork() {
@@ -710,7 +786,7 @@ export function createDrills(engine) {
     let added = 0
     for (const moment of moments) {
       if (added >= DRILL_HARVEST_PER_GAME) break
-      if (moment.kind !== 'TurningPoint' && moment.kind !== 'MissedChance') continue
+      if (!isReviewMistake(moment, moves?.[moment.ply])) continue
       const entry = buildEntry(record, moves, moment, nowSec)
       if (!entry) continue
       if (focusSide && entry.side !== focusSide) continue
@@ -989,16 +1065,14 @@ export function createProfile(engine) {
     const result = isDraw ? 0 : (humanWon ? 1 : -1)
     const moments = Array.isArray(reviewData?.moments) ? reviewData.moments : []
     const winPct = Array.isArray(reviewData?.winPct) ? reviewData.winPct : []
-    const isHumanPly = ply => (humanSide === 'W' ? ply % 2 === 0 : ply % 2 === 1)
     let blunders = 0
     let saves = 0
     let endgameDrops = 0
     let motif = ''
     const totalPlies = state.moves?.length ?? 0
-    for (const m of moments) {
-      if (!isHumanPly(m.ply)) continue
+    for (const m of postgameMoments(moments, state.moves ?? [], state.human)) {
       if (m.kind === 'ResourcefulSave') saves++
-      else if (m.kind === 'TurningPoint' || m.kind === 'MissedChance') {
+      else {
         blunders++
         if (!motif && m.title) motif = m.title
         if (m.ply >= Math.max(24, Math.floor(totalPlies * 0.65))) endgameDrops++

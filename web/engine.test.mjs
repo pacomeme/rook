@@ -69,6 +69,27 @@ test('Pages offers browser play, desktop builds and a standalone download', asyn
   }
 });
 
+for (const path of ['build/Rook.html', 'build/site/index.html']) {
+  test(`${path} exposes labeled navigation and connects each header dialog`, () => {
+    const page = readFileSync(path, 'utf8').split('<script>')[0];
+    const header = page.match(/<main><header>([\s\S]*?)<\/header>/)?.[1];
+    assert.ok(header, 'missing game header');
+    const nav = header.match(/<nav\b[^>]*aria-label="[^"]+"[^>]*>([\s\S]*?)<\/nav>/)?.[1];
+    assert.ok(nav, 'the game header should have its own navigation landmark');
+    const destinations = [...nav.matchAll(/<button\b[^>]*id="([^"]+)"[^>]*aria-controls="([^"]+)"[^>]*>([^<]+)/g)];
+    assert.deepEqual(destinations.map(match => match.slice(1)), [
+      ['play-nav', 'board', 'Play'],
+      ['drills-btn', 'drills', 'Learn'],
+      ['games', 'library', 'Games'],
+    ]);
+    assert.match(page, /<div id="board">/);
+    const dialogs = [...header.matchAll(/<button\b[^>]*aria-haspopup="dialog"[^>]*aria-controls="([^"]+)"/g)]
+      .map(match => match[1]);
+    assert.deepEqual(dialogs.sort(), ['drills', 'instructions', 'library', 'palette', 'shortcuts']);
+    for (const id of dialogs) assert.match(page, new RegExp(`<dialog id="${id}" aria-labelledby=`));
+  });
+}
+
 test('each suggested opening plays the advertised move on a fresh board', async t => {
   const home = readFileSync('build/site/index.html', 'utf8');
   const buttons = [...home.matchAll(/data-from="(\d+)" data-to="(\d+)"[^>]*>\s*<code>([^<]+)<\/code>/g)];

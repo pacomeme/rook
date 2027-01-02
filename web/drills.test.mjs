@@ -85,6 +85,22 @@ test('browser drill misses are recorded once even when followed by a solve or re
   assert.equal(clean.lastInterval, 'Next in 1 day');
 });
 
+test('Learn keeps scheduled mistakes playable without counting them as due on return', t => {
+  storage(t);
+  const [drills] = seed();
+  for (const moment of moments) assert.ok(drills.recordGrade(id(moment.ply), 'good', 1000));
+  const reopened = createDrills(engine);
+  assert.deepEqual(reopened.counts(1001), { total: 2, due: 0, mastered: 0 });
+  assert.deepEqual(reopened.dailyBreath(1001), []);
+  const saved = reopened.practiceQueue(1001, true);
+  assert.deepEqual(saved.map(d => d.id).sort(), [id(0), id(1)].sort());
+  for (const drill of saved) {
+    assert.match(reopened.statusLabel(drill, 1001), /^In /);
+    assert.equal(reopened.statusLabel(drill, drill.due), 'Due now');
+  }
+  assert.equal(reopened.dailyBreath(saved[0].due).length, 2);
+});
+
 test('two preloaded tabs retain progress on different drills', t => {
   storage(t);
   const [a, b] = seed();
