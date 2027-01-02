@@ -18,30 +18,23 @@ priv fn SaveSlot.drills_path(slot: SaveSlot) -> str {
 }
 
 // A missing notebook is normal; corrupted lines are skipped and flagged.
-fn SaveSlot.read_drills(slot: SaveSlot) -> (Vec<Drill>, bool) needs { std.sys.Fs } {
-    let path = slot.drills_path()
-    let exists = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => return ([], true) }
-    if !exists { return ([], false) }
-    let data = std.sys.Fs.read_regular_bounded_nofollow(path, DRILL_MAX_BYTES) catch {
-        std.sys.IoError { .. } => return ([], true)
-    }
-    let text = std.text.from_utf8_slice(data.view_of()) catch {
-        std.Malformed { .. } => return ([], true)
-    }
-    decode_drills(text)
+fn SaveSlot.read_drills(slot: SaveSlot) -> (Vec<Drill>, bool, StorageRevision) needs { std.sys.Fs } {
+    let revision = storage_revision(slot.drills_path(), DRILL_MAX_BYTES)
+    let .Some(text) = storage_text(revision) else { return ([], true, .Unavailable) }
+    let (drills, partial) = decode_drills(text)
+    (move drills, partial, if partial { .Unavailable } else { move revision })
 }
 
-fn SaveSlot.store_drills(slot: SaveSlot, deck: Vec<Drill>) -> bool needs { std.sys.Fs } {
-    std.sys.Fs.make_dir_all(slot.directory) catch { std.sys.IoError { .. } => return false }
-    let path = slot.drills_path()
-    let lock = std.sys.Fs.try_lock_path(path) catch { std.sys.IoError { .. } => return false }
-    let .Some(lock) = lock else { return false }
-    defer std.sys.Fs.Lock.release(move lock)
-    let encoded = encode_drills(deck)
-    std.sys.Fs.write_atomic(path, std.bytes.of_str(encoded).view_of()) catch {
-        std.sys.IoError { .. } => return false
-    }
-    true
+fn Board.persist_drills(mut b: Board, slot: SaveSlot) needs { std.sys.Fs } {
+    b.drills_dirty = !store_revision(slot.directory, slot.drills_path(), DRILL_MAX_BYTES,
+        mut b.drills_revision, encode_drills(b.drills))
+}
+
+fn Board.load_drills(mut b: Board, slot: SaveSlot) needs { std.sys.Fs } {
+    let (drills, partial, revision) = slot.read_drills()
+    b.drills = move drills
+    b.partial_drills = partial
+    b.drills_revision = move revision
 }
 
 fn Board.current_drill(b: Board) -> Option<Drill> {

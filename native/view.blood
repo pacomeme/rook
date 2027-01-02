@@ -1325,6 +1325,25 @@ priv fn paint(mut v: ui.View<Msg>, b: Board, studio: StudioLayout) {
     } else if b.game.position.outcome == .Playing && b.review.is_none() && b.update.banner() is .Some(info) {
         update_banner(mut v, info, grid)
     }
+    let warning = b.study_save_warning()
+    if !warning.is_empty() {
+        // Draw after panels so this status stays visible during review and
+        // game over. Keep the banner above the top-rank promotion controls.
+        let width = std.num.min(320.0, grid.side - 16.0)
+        let x = grid.x + (grid.side - width) / 2.0
+        let y = grid.y + 4.0
+        let risk = "Closing may lose unsaved changes."
+        block(mut v, "save-warning", x, y, width, 40.0, panel_style(mut v))
+        v.stack("save-warning-title", at(x + 12.0, y + 3.0)) { mut v =>
+            v.text("label", warning, text_style(mut v, 13.0, ui.FACE_MEDIUM, 0xFF9792))
+            v.describe_label("$warning $risk")
+            v.describe_live_polite()
+        }
+        v.stack("save-warning-risk", at(x + 12.0, y + 20.0)) { mut v =>
+            v.text("label", risk, text_style(mut v, 13.0, ui.FACE_MEDIUM, LABEL))
+            v.decorative()
+        }
+    }
 }
 
 fn tool_transition(b: Board) -> ui.Transition {

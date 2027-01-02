@@ -565,7 +565,12 @@ fn poll_board(mut window: ui.Window, mut events: [ui.engine.HostEvent], mut scen
                 messages.push(msg)
                 move cmds
             })
-        if !alive { return false }
+        if !alive {
+            // The host has requested close; make one final non-blocking,
+            // revision-checked attempt before the board is released.
+            board.persist_study()
+            return false
+        }
         for msg in pending { native_event(mut scene, mut board, msg, host) }
         pending.clear()
     }

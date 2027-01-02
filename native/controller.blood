@@ -122,6 +122,7 @@ struct Board {
     drills: Vec<Drill> = []
     partial_drills: bool = false
     drills_dirty: bool = false
+    drills_revision: StorageRevision = .Unavailable
     drill_session: Option<DrillSession> = .None
     harvest_pending: bool = false
     deferred_reviews: Vec<DeferredReview> = []
@@ -180,6 +181,9 @@ struct Board {
     triumphs: Vec<Triumph> = []
     profile_games: Vec<GameRecord> = []
     profile_dirty: bool = false
+    triumphs_dirty: bool = false
+    triumphs_revision: StorageRevision = .Unavailable
+    profile_revision: StorageRevision = .Unavailable
     profile_recorded: bool = false
     cooldown_prompt: Option<CoolDownPrompt> = .None
     cooldown_dismissed: bool = false
@@ -628,7 +632,7 @@ fn Board.finalize_review_story(mut b: Board, moments: Vec<Advice>, win_series: V
     let harvested = harvest_triumphs(src_pos, moments, focus, b.clock_sec)
     for t in harvested {
         if upsert_triumph(mut b.triumphs, t.clone()) {
-            b.profile_dirty = true
+            b.triumphs_dirty = true
         }
     }
     if !b.profile_recorded && b.source().mode == .Computer && src_pos.outcome != .Playing && src_pos.ply >= 4 {

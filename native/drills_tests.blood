@@ -1,9 +1,18 @@
 namespace rook
 
+// Fixture setup for native integration tests uses the same write boundary.
+fn SaveSlot.store_drills(slot: SaveSlot, deck: Vec<Drill>) -> bool needs { std.sys.Fs } {
+    let board = bot_board(true)
+    board.load_drills(slot)
+    board.drills = deck.clone()
+    board.persist_drills(slot)
+    !board.drills_dirty
+}
+
 test "drill notebook persists atomically and tolerates corrupt lines" {
     provide { std.sys.MemFs } {
         let slot = SaveSlot.in_directory("/rook")
-        let (empty, warn_empty) = slot.read_drills()
+        let (empty, warn_empty, _) = slot.read_drills()
         assert empty.is_empty() && !warn_empty
 
         let .Some(pos) = Position.from_fen("6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1") else { assert false; return }
@@ -24,7 +33,7 @@ test "drill notebook persists atomically and tolerates corrupt lines" {
         deck.push(move drill)
         assert slot.store_drills(deck)
 
-        let (loaded, warn_clean) = slot.read_drills()
+        let (loaded, warn_clean, _) = slot.read_drills()
         assert !warn_clean && loaded.len() == 1
         assert loaded[0].id == pos.layout.zobrist()
         assert loaded[0].motif == "Back-rank mate"
@@ -33,7 +42,7 @@ test "drill notebook persists atomically and tolerates corrupt lines" {
         let path = std.path.join_in(std.path.host_flavor(), slot.directory, "drills.save")
         let raw = "${encode_drills(loaded)}garbage|line\n"
         std.sys.Fs.write_atomic(path, std.bytes.of_str(raw)) catch { std.sys.IoError { .. } => { assert false; return } }
-        let (recovered, warn_corrupt) = slot.read_drills()
+        let (recovered, warn_corrupt, _) = slot.read_drills()
         assert warn_corrupt && recovered.len() == 1
         assert recovered[0].id == pos.layout.zobrist()
     }
